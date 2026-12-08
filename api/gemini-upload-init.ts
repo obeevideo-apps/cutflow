@@ -1,10 +1,10 @@
-import { mapAnalysisError, startGeminiResumableUpload } from '../lib/geminiStudio';
+import { mapAnalysisError, startGeminiResumableUpload } from '../lib/geminiStudio.js';
 import {
   readJsonBody,
   sendJson,
   type ServerlessRequest,
   type ServerlessResponse,
-} from '../lib/vercelHttp';
+} from '../lib/vercelHttp.js';
 
 export default async function handler(req: ServerlessRequest, res: ServerlessResponse) {
   if (req.method !== 'POST') {
