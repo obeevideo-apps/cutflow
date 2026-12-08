@@ -13,6 +13,8 @@
     background-color: #0B0E14;
     color: #F1F5F9;
     letter-spacing: 0.005em;
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   h1,

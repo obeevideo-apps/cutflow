@@ -587,9 +587,9 @@ export function PreviewMonitor({
   };
 
   return (
-    <section className="flex flex-col bg-[#0B0E14]">
+    <section className="flex flex-col bg-[#0B0E14] min-w-0">
       {/* Monitor Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-[#1F2735] bg-[#11161F]">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-5 py-3 border-b border-[#1F2735] bg-[#11161F]">
         <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
           <span className="font-semibold text-[#F1F5F9]">Monitor Pratinjau</span>
           {videoRes && (
@@ -660,7 +660,7 @@ export function PreviewMonitor({
           {/* 3-Mode Preview Quality & Local Proxy Compression (Asli | 360p Ringan | 540p) */}
           {videoUrl && (
             <div
-              className={`flex items-center p-0.5 rounded-md bg-[#0B0E14] border ${
+              className={`flex flex-wrap items-center p-0.5 rounded-md bg-[#0B0E14] border max-w-full ${
                 isHeavyFootage && previewQuality === 'original'
                   ? 'border-[#B45309]'
                   : 'border-[#1F2735]'
@@ -681,7 +681,7 @@ export function PreviewMonitor({
                     type="button"
                     onClick={() => handleSelectPreviewQuality(opt.id)}
                     disabled={isBuildingProxy || isRendering}
-                    className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                    className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                       active
                         ? opt.id === 'original'
                           ? 'bg-[#1D2534] text-white'
@@ -763,7 +763,7 @@ export function PreviewMonitor({
 
       {/* Proxy Build Progress / Active Compression Info */}
       {(isBuildingProxy || proxyError || activeProxyEntry) && (
-        <div className="px-5 py-2.5 border-b border-[#1F2735] bg-[#0E131B] text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-2.5 border-b border-[#1F2735] bg-[#0E131B] text-xs flex flex-wrap items-center justify-between gap-3">
           {isBuildingProxy ? (
             <>
               <span className="text-[#E2E8F0]">
@@ -807,10 +807,10 @@ export function PreviewMonitor({
 
       {/* Inline Render Progress / Result / Error Strip */}
       {(isRendering || renderedResult || renderError) && (
-        <div className="px-5 py-3 border-b border-[#1F2735] bg-[#0E131B]">
+        <div className="px-3.5 sm:px-5 py-3 border-b border-[#1F2735] bg-[#0E131B]">
           {isRendering && (
             <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs">
                 <span className="text-[#E2E8F0] font-medium">
                   Merender video ({aspectMode}) dari footage asli beserta motion kamera, caption, dan SFX...
                 </span>
@@ -890,7 +890,7 @@ export function PreviewMonitor({
       )}
 
       {/* Video / Cinema Canvas */}
-      <div className="px-5 py-6 flex items-center justify-center bg-[#080B10]">
+      <div className="px-3.5 sm:px-5 py-4 sm:py-6 flex items-center justify-center bg-[#080B10]">
         <div
           className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] ${
             aspectMode === '9:16'
@@ -1047,7 +1047,7 @@ export function PreviewMonitor({
       </div>
 
       {/* Transport Controls Bar */}
-      <div className="px-5 py-3 border-t border-b border-[#1F2735] bg-[#11161F] flex flex-col sm:flex-row items-center gap-4">
+      <div className="px-3.5 sm:px-5 py-3 border-t border-b border-[#1F2735] bg-[#11161F] flex flex-col sm:flex-row items-center gap-3 sm:gap-4">
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"

@@ -119,10 +119,10 @@ export function TimelineWorkbench({
   }, [totalDuration]);
 
   return (
-    <div className="flex flex-col flex-1 min-h-0">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full">
       {/* Multi-Track Timeline Grid */}
-      <div className="border-b border-[#1F2735] bg-[#0E131B] px-5 py-4 overflow-x-auto">
-        <div className="flex items-center justify-between gap-4 mb-3">
+      <div className="border-b border-[#1F2735] bg-[#0E131B] px-3.5 sm:px-5 py-4 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mb-3">
           <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
             <span className="font-semibold text-[#F1F5F9]">Timeline Multi-Track</span>
             <span aria-hidden="true">·</span>
@@ -131,11 +131,12 @@ export function TimelineWorkbench({
             <span className="font-mono tabular-nums">{formatTimecode(totalDuration)}</span>
           </div>
           <span className="text-xs text-[#64748B]">
-            Klik segmen untuk melompat & menyunting properti
+            Klik segmen untuk melompat &amp; menyunting properti
           </span>
         </div>
 
-        <div className="min-w-[780px]">
+        <div className="overflow-x-auto w-full">
+          <div className="min-w-[780px]">
           {/* Track Ruler + Playhead Container */}
           <div className="grid grid-cols-[120px_1fr] gap-3 items-stretch">
             {/* Track Labels Column */}
@@ -330,12 +331,13 @@ export function TimelineWorkbench({
               </div>
             </div>
           </div>
+          </div>
         </div>
       </div>
 
       {/* Selected Segment Inspector (Live Editable -> Updates JSON & Preview) */}
       {selectedSegment && (
-        <div className="p-5 bg-[#0B0E14]">
+        <div className="p-3.5 sm:p-5 bg-[#0B0E14] min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-white">
@@ -499,7 +501,7 @@ export function TimelineWorkbench({
               <button
                 type="button"
                 onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
-                className="text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
+                className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
               >
                 Terapkan posisi ({selectedSegment.caption.position}) ke semua segmen
               </button>

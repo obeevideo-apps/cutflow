@@ -51,9 +51,9 @@ export function JsonOutputPanel({ plan, onDownloadJson, onDownloadSrt }: JsonOut
   };
 
   return (
-    <section className="flex flex-col flex-1 min-h-0 bg-[#0B0E14]">
+    <section className="flex flex-col flex-1 min-h-0 min-w-0 bg-[#0B0E14]">
       {/* Toolbar & Clean Unboxed Compliance Metadata */}
-      <div className="px-5 py-3.5 border-b border-[#1F2735] bg-[#11161F] flex flex-wrap items-center justify-between gap-4">
+      <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#1F2735] bg-[#11161F] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#94A3B8]">
           <span className="font-semibold text-white">Output JSON Murni</span>
           <span aria-hidden="true">·</span>
@@ -131,7 +131,7 @@ export function JsonOutputPanel({ plan, onDownloadJson, onDownloadSrt }: JsonOut
       </div>
 
       {/* Pure JSON Code Canvas */}
-      <div className="flex-1 overflow-auto p-5 bg-[#080B10]">
+      <div className="flex-1 overflow-auto p-3.5 sm:p-5 bg-[#080B10] min-w-0">
         <pre className="font-mono text-xs leading-6 tabular-nums select-all">
           {minified ? (
             <code className="text-[#CBD5E1] break-all whitespace-pre-wrap">{jsonString}</code>
