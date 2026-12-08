@@ -175,6 +175,26 @@ export default function App() {
       reader.readAsDataURL(blob);
     });
 
+  const extractApiErrorMessage = (data: Record<string, unknown>, fallback: string): string => {
+    const raw = data?.error;
+    if (typeof raw === 'string' && raw.trim()) return raw;
+    if (raw && typeof raw === 'object') {
+      const errObj = raw as { message?: unknown; code?: unknown; error?: unknown };
+      if (typeof errObj.message === 'string' && errObj.message.trim()) return errObj.message;
+      if (errObj.error && typeof errObj.error === 'object') {
+        const nested = (errObj.error as { message?: unknown }).message;
+        if (typeof nested === 'string' && nested.trim()) return nested;
+      }
+      try {
+        return JSON.stringify(raw);
+      } catch {
+        return fallback;
+      }
+    }
+    if (typeof data?.message === 'string' && data.message.trim()) return data.message;
+    return fallback;
+  };
+
   const fetchApiJson = async (
     url: string,
     payload: Record<string, unknown>,
@@ -255,7 +275,7 @@ export default function App() {
         'inisialisasi unggahan'
       );
       if (!initRes.ok || typeof initRes.data.uploadToken !== 'string') {
-        throw new Error(String(initRes.data.error || 'Gagal memulai unggahan video.'));
+        throw new Error(extractApiErrorMessage(initRes.data, 'Gagal memulai unggahan video.'));
       }
       return {
         uploadToken: initRes.data.uploadToken,
@@ -327,7 +347,7 @@ export default function App() {
               );
               if (!resolveRes.ok) {
                 throw new Error(
-                  String(resolveRes.data.error || 'Gagal memfinalisasi unggahan video.')
+                  extractApiErrorMessage(resolveRes.data, 'Gagal memfinalisasi unggahan video.')
                 );
               }
               finalFileName = String(resolveRes.data.fileName || '');
@@ -368,7 +388,7 @@ export default function App() {
         'mengunggah video'
       );
       if (!chunkRes.ok) {
-        throw new Error(String(chunkRes.data.error || 'Gagal mengunggah video.'));
+        throw new Error(extractApiErrorMessage(chunkRes.data, 'Gagal mengunggah video.'));
       }
       setAnalysisStatus('Mengunggah video 100%...');
       finalFileName = String(chunkRes.data.fileName || '');
@@ -399,7 +419,9 @@ export default function App() {
         2
       );
       if (!statusRes.ok) {
-        throw new Error(String(statusRes.data.error || 'Gagal memeriksa status pemrosesan video.'));
+        throw new Error(
+          extractApiErrorMessage(statusRes.data, 'Gagal memeriksa status pemrosesan video.')
+        );
       }
       finalState = String(statusRes.data.state || 'PROCESSING');
       if (typeof statusRes.data.uri === 'string' && statusRes.data.uri) {
@@ -458,7 +480,7 @@ export default function App() {
       }
 
       if (!result.ok || !result.data.plan) {
-        throw new Error(String(result.data.error || 'Gagal menganalisis video.'));
+        throw new Error(extractApiErrorMessage(result.data, 'Gagal menganalisis video.'));
       }
 
       const nextPlan = result.data.plan as EditingPlan;
