@@ -238,7 +238,6 @@ export default function App() {
   const uploadVideoToGeminiResumable = async (
     file: File
   ): Promise<{ fileName: string; fileUri: string; mimeType: string }> => {
-    const FALLBACK_CHUNK_SIZE = 2 * 1024 * 1024;
     const maxBytes = 150 * 1024 * 1024;
     if (file.size > maxBytes) {
       throw new Error('Ukuran file melebihi batas maksimum 150 MB.');
@@ -271,94 +270,111 @@ export default function App() {
     let finalMimeType = file.type || 'video/mp4';
     let finalState = 'PROCESSING';
 
+    const EIGHT_MIB = 8 * 1024 * 1024;
+    const directChunkSize = session.chunkGranularity >= EIGHT_MIB ? session.chunkGranularity : EIGHT_MIB;
     let usedDirectUpload = false;
+
     if (session.uploadUrl) {
+      let directHttpError: string | null = null;
       try {
-        const directChunkSize = Math.max(256 * 1024, session.chunkGranularity);
         let offset = 0;
 
         while (offset < file.size) {
           const end = Math.min(file.size, offset + directChunkSize);
+          const isFinal = end >= file.size;
           const slice = file.slice(offset, end);
 
           const directRes = await fetch(session.uploadUrl, {
             method: 'POST',
             headers: {
               'X-Goog-Upload-Offset': String(offset),
-              'X-Goog-Upload-Command': 'upload',
+              'X-Goog-Upload-Command': isFinal ? 'upload, finalize' : 'upload',
             },
             body: slice,
           });
 
           if (!directRes.ok) {
-            throw new Error(`Direct chunk upload failed (${directRes.status})`);
+            const errText = await directRes.text().catch(() => '');
+            directHttpError = errText || `Unggahan ke Gemini ditolak (${directRes.status}).`;
+            throw new Error(directHttpError);
           }
 
           offset = end;
           const pct = Math.round((offset / file.size) * 100);
           setAnalysisStatus(`Mengunggah video ${pct}%...`);
+
+          if (isFinal) {
+            const bodyData = (await directRes.json().catch(() => null)) as {
+              file?: { name?: string; uri?: string; mimeType?: string; state?: string };
+            } | null;
+
+            if (bodyData?.file?.name && bodyData?.file?.uri) {
+              finalFileName = bodyData.file.name;
+              finalFileUri = bodyData.file.uri;
+              finalMimeType = bodyData.file.mimeType || finalMimeType;
+              finalState = bodyData.file.state || 'PROCESSING';
+            } else {
+              setAnalysisStatus('Menyelesaikan sesi unggahan video...');
+              const resolveRes = await fetchApiJson(
+                '/api/gemini-upload-chunk',
+                {
+                  upload_token: session.uploadToken,
+                  offset: file.size,
+                  is_final: true,
+                  resolve_only: true,
+                },
+                'finalisasi unggahan video'
+              );
+              if (!resolveRes.ok) {
+                throw new Error(
+                  String(resolveRes.data.error || 'Gagal memfinalisasi unggahan video.')
+                );
+              }
+              finalFileName = String(resolveRes.data.fileName || '');
+              finalFileUri = String(resolveRes.data.fileUri || '');
+              finalMimeType = String(resolveRes.data.mimeType || finalMimeType);
+              finalState = String(resolveRes.data.state || 'PROCESSING');
+            }
+          }
         }
 
-        setAnalysisStatus('Menyelesaikan sesi unggahan video...');
-        const resolveRes = await fetchApiJson(
-          '/api/gemini-upload-chunk',
-          {
-            upload_token: session.uploadToken,
-            offset: file.size,
-            is_final: true,
-            resolve_only: true,
-          },
-          'finalisasi unggahan video'
-        );
-        if (!resolveRes.ok) {
-          throw new Error(String(resolveRes.data.error || 'Gagal memfinalisasi unggahan video.'));
-        }
-
-        finalFileName = String(resolveRes.data.fileName || '');
-        finalFileUri = String(resolveRes.data.fileUri || '');
-        finalMimeType = String(resolveRes.data.mimeType || finalMimeType);
-        finalState = String(resolveRes.data.state || 'PROCESSING');
         usedDirectUpload = true;
       } catch (err) {
-        console.warn('Direct 8 MiB resumable upload unavailable, falling back to 2 MiB server proxy:', err);
+        if (directHttpError) {
+          throw err;
+        }
+        console.warn('Direct 8 MiB resumable upload failed:', err);
       }
     }
 
     if (!usedDirectUpload) {
-      // Fallback: 2 MiB exact multiple of 256 KiB via /api/gemini-upload-chunk (~2.67 MB JSON < 4.5 MB Vercel limit)
-      const fallbackSession = await startUploadSession();
-      let offset = 0;
-      while (offset < file.size) {
-        const end = Math.min(file.size, offset + FALLBACK_CHUNK_SIZE);
-        const isFinal = end >= file.size;
-        const slice = file.slice(offset, end);
-        const chunkBase64 = await blobToBase64(slice);
-
-        const chunkRes = await fetchApiJson(
-          '/api/gemini-upload-chunk',
-          {
-            upload_token: fallbackSession.uploadToken,
-            offset,
-            is_final: isFinal,
-            chunk_base64: chunkBase64,
-          },
-          'mengunggah potongan video'
+      // Single-chunk proxy fallback is only valid when the entire file fits in 1 final chunk (<= 3 MB)
+      // because Google Gemini File API requires 8 MiB (8388608 bytes) granularity for non-final chunks.
+      if (file.size > 3 * 1024 * 1024) {
+        throw new Error(
+          'Browser gagal mengunggah langsung potongan 8 MiB ke server Gemini (periksa pemblokir iklan/ekstensi browser, atau kompres video ke 360p Ringan terlebih dahulu).'
         );
-        if (!chunkRes.ok) {
-          throw new Error(String(chunkRes.data.error || 'Gagal mengunggah potongan video.'));
-        }
-
-        offset = end;
-        const pct = Math.round((offset / file.size) * 100);
-        setAnalysisStatus(`Mengunggah video ${pct}%...`);
-
-        if (isFinal) {
-          finalFileName = String(chunkRes.data.fileName || '');
-          finalFileUri = String(chunkRes.data.fileUri || '');
-          finalMimeType = String(chunkRes.data.mimeType || finalMimeType);
-          finalState = String(chunkRes.data.state || 'PROCESSING');
-        }
       }
+      const fallbackSession = await startUploadSession();
+      const chunkBase64 = await blobToBase64(file);
+      const chunkRes = await fetchApiJson(
+        '/api/gemini-upload-chunk',
+        {
+          upload_token: fallbackSession.uploadToken,
+          offset: 0,
+          is_final: true,
+          chunk_base64: chunkBase64,
+        },
+        'mengunggah video'
+      );
+      if (!chunkRes.ok) {
+        throw new Error(String(chunkRes.data.error || 'Gagal mengunggah video.'));
+      }
+      setAnalysisStatus('Mengunggah video 100%...');
+      finalFileName = String(chunkRes.data.fileName || '');
+      finalFileUri = String(chunkRes.data.fileUri || '');
+      finalMimeType = String(chunkRes.data.mimeType || finalMimeType);
+      finalState = String(chunkRes.data.state || 'PROCESSING');
     }
 
     if (!finalFileName || !finalFileUri) {
