@@ -1,6 +1,7 @@
-import type { EditingPlan, EditSegment } from '../types/editor';
+import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
 import { STYLE_PRESETS } from '../types/editor';
 import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
+import { buildCssFilterString } from './formatters';
 import { triggerSfxOnNode } from './sfxEngine';
 
 export interface BRollAsset {
@@ -12,6 +13,8 @@ export interface BRollAsset {
 export interface RenderOptions {
   plan: EditingPlan;
   videoUrl: string | null;
+  bgmUrl?: string | null;
+  audioMix?: AudioMixConfig;
   aspectMode: '16:9' | '9:16';
   sfxEnabled: boolean;
   brollAssets: Record<number, BRollAsset>;
@@ -117,7 +120,7 @@ function drawCover(
   ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
 }
 
-function computeCameraTransform(seg: EditSegment, segElapsed: number) {
+function computeCameraTransform(seg: EditSegment, segElapsed: number, canvasW: number) {
   const progress = Math.min(1, Math.max(0, segElapsed / Math.max(seg.duration, 0.2)));
   const easeOut = 1 - Math.pow(1 - progress, 3);
   const intensity = Math.min(1, Math.max(0.2, seg.camera_motion.intensity));
@@ -127,6 +130,8 @@ function computeCameraTransform(seg: EditSegment, segElapsed: number) {
   let ty = 0;
   let rot = 0;
   let glitchActive = false;
+  let fadeAlpha = 1;
+  let flashWhiteAlpha = 0;
 
   switch (seg.camera_motion.type) {
     case 'zoom_in':
@@ -157,7 +162,29 @@ function computeCameraTransform(seg: EditSegment, segElapsed: number) {
       break;
   }
 
-  return { scale, tx, ty, rot, glitchActive };
+  // CapCut-style entry transitions (first 0.26s of segment)
+  const trDur = 0.26;
+  if (seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
+    const tProg = Math.min(1, Math.max(0, segElapsed / trDur));
+    const tEase = 1 - Math.pow(1 - tProg, 3);
+    switch (seg.transition) {
+      case 'crossfade':
+        fadeAlpha = 0.2 + 0.8 * tEase;
+        break;
+      case 'whip_slide':
+        tx += (1 - tEase) * canvasW * 0.14;
+        break;
+      case 'flash_white':
+        flashWhiteAlpha = (1 - tProg) * 0.82;
+        break;
+      case 'zoom_blur':
+        scale *= 1 + (1 - tEase) * 0.22;
+        flashWhiteAlpha = (1 - tProg) * 0.22;
+        break;
+    }
+  }
+
+  return { scale, tx, ty, rot, glitchActive, fadeAlpha, flashWhiteAlpha };
 }
 
 function drawDynamicCaption(
@@ -210,7 +237,10 @@ function drawDynamicCaption(
       break;
   }
 
-  const baseFontSize = aspectMode === '9:16' ? Math.round(width * 0.082) : Math.round(height * 0.085);
+  const fontScale = Math.min(1.5, Math.max(0.75, seg.caption.font_scale ?? 1));
+  const baseFontSize = Math.round(
+    (aspectMode === '9:16' ? width * 0.082 : height * 0.085) * fontScale
+  );
   const fontFamily = '"Plus Jakarta Sans", sans-serif';
 
   ctx.save();
@@ -248,12 +278,41 @@ function drawDynamicCaption(
   ctx.scale(scale, scale);
 
   const spaceWidth = ctx.measureText(' ').width;
+  const lineWidths = lines.map((lineWords) => {
+    const widths = lineWords.map((w) => ctx.measureText(w).width);
+    return widths.reduce((acc, val) => acc + val, 0) + spaceWidth * Math.max(0, lineWords.length - 1);
+  });
+
+  // CapCut-style rounded caption box background if enabled
+  const boxStyle = seg.caption.box_style || 'none';
+  if (boxStyle !== 'none' && lineWidths.length > 0) {
+    const maxW = Math.max(...lineWidths);
+    const padX = baseFontSize * 0.48;
+    const padY = baseFontSize * 0.26;
+    const boxW = maxW + padX * 2;
+    const boxH = totalBlockHeight + padY * 2;
+    const r = Math.min(18, baseFontSize * 0.28);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(-boxW / 2 + r, -boxH / 2);
+    ctx.lineTo(boxW / 2 - r, -boxH / 2);
+    ctx.quadraticCurveTo(boxW / 2, -boxH / 2, boxW / 2, -boxH / 2 + r);
+    ctx.lineTo(boxW / 2, boxH / 2 - r);
+    ctx.quadraticCurveTo(boxW / 2, boxH / 2, boxW / 2 - r, boxH / 2);
+    ctx.lineTo(-boxW / 2 + r, boxH / 2);
+    ctx.quadraticCurveTo(-boxW / 2, boxH / 2, -boxW / 2, boxH / 2 - r);
+    ctx.lineTo(-boxW / 2, -boxH / 2 + r);
+    ctx.quadraticCurveTo(-boxW / 2, -boxH / 2, -boxW / 2 + r, -boxH / 2);
+    ctx.closePath();
+    ctx.fillStyle = boxStyle === 'accent_box' ? '#EA580C' : 'rgba(8, 11, 16, 0.82)';
+    ctx.fill();
+    ctx.restore();
+  }
 
   lines.forEach((lineWords, lineIdx) => {
     const y = (lineIdx - (lines.length - 1) / 2) * lineHeight;
     const widths = lineWords.map((w) => ctx.measureText(w).width);
-    const totalLineW =
-      widths.reduce((acc, val) => acc + val, 0) + spaceWidth * Math.max(0, lineWords.length - 1);
+    const totalLineW = lineWidths[lineIdx];
 
     let cursorX = -totalLineW / 2;
 
@@ -268,17 +327,28 @@ function drawDynamicCaption(
         ctx.scale(1.07, 1.07);
       }
 
-      // Crisp dark stroke + shadow for WCAG contrast over any video luminance
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(6, baseFontSize * 0.14);
-      ctx.strokeStyle = 'rgba(8, 11, 16, 0.92)';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-      ctx.shadowBlur = 16;
-      ctx.shadowOffsetY = 4;
+      if (boxStyle === 'none') {
+        // Crisp dark stroke + shadow for WCAG contrast over any video luminance
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = Math.max(6, baseFontSize * 0.14);
+        ctx.strokeStyle = 'rgba(8, 11, 16, 0.92)';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = 16;
+        ctx.shadowOffsetY = 4;
+        ctx.textAlign = 'center';
+        ctx.strokeText(word, 0, 0);
+      } else {
+        ctx.textAlign = 'center';
+      }
 
-      ctx.textAlign = 'center';
-      ctx.strokeText(word, 0, 0);
-      ctx.fillStyle = isHighlight ? highlightColor : primaryColor;
+      ctx.fillStyle =
+        boxStyle === 'accent_box'
+          ? isHighlight
+            ? '#FEF08A'
+            : '#FFFFFF'
+          : isHighlight
+          ? highlightColor
+          : primaryColor;
       ctx.fillText(word, 0, 0);
       ctx.restore();
 
@@ -297,6 +367,8 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   const {
     plan,
     videoUrl,
+    bgmUrl,
+    audioMix,
     aspectMode,
     sfxEnabled,
     brollAssets,
@@ -313,6 +385,10 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   const totalDuration = Math.max(1, plan.total_duration_sec || 10);
   const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
   const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
+  const voiceVolume = audioMix?.voiceVolume ?? 1;
+  const bgmVolume = audioMix?.bgmVolume ?? 0.28;
+  const sfxScale = audioMix?.sfxVolume ?? 0.85;
+  const cssColorFilter = buildCssFilterString(plan.color_filter);
 
   // Load main video or demo studio images first so we can match native source resolution (up to 1080p)
   let mainVideo: HTMLVideoElement | null = null;
@@ -359,7 +435,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     }
   }
 
-  // Set up Web Audio graph for mixing original video audio + synthesized SFX
+  // Set up Web Audio graph for mixing original video audio + BGM + synthesized SFX
   const AudioContextClass =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -380,9 +456,34 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   if (mainVideo) {
     try {
       const sourceNode = audioCtx.createMediaElementSource(mainVideo);
-      sourceNode.connect(audioDestination);
+      const voiceGain = audioCtx.createGain();
+      voiceGain.gain.value = Math.max(0, Math.min(1.5, voiceVolume));
+      sourceNode.connect(voiceGain);
+      voiceGain.connect(audioDestination);
     } catch {
       // Fallback if media element audio capture isn't supported
+    }
+  }
+
+  let bgmAudio: HTMLAudioElement | null = null;
+  let bgmGainNode: GainNode | null = null;
+  if (bgmUrl && bgmVolume > 0) {
+    try {
+      bgmAudio = document.createElement('audio');
+      bgmAudio.src = bgmUrl;
+      bgmAudio.loop = true;
+      bgmAudio.crossOrigin = 'anonymous';
+      const bgmSource = audioCtx.createMediaElementSource(bgmAudio);
+      bgmGainNode = audioCtx.createGain();
+      bgmGainNode.gain.setValueAtTime(0.001, audioCtx.currentTime);
+      bgmGainNode.gain.linearRampToValueAtTime(
+        Math.max(0.001, bgmVolume),
+        audioCtx.currentTime + Math.min(1.0, totalDuration * 0.2)
+      );
+      bgmSource.connect(bgmGainNode);
+      bgmGainNode.connect(audioDestination);
+    } catch {
+      bgmAudio = null;
     }
   }
 
@@ -412,6 +513,10 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     if (mainVideo) {
       mainVideo.pause();
       mainVideo.src = '';
+    }
+    if (bgmAudio) {
+      bgmAudio.pause();
+      bgmAudio.src = '';
     }
     if (activeBrollVideo) {
       activeBrollVideo.pause();
@@ -476,6 +581,10 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           mainVideo.currentTime = 0;
           await mainVideo.play();
         }
+        if (bgmAudio) {
+          bgmAudio.currentTime = 0;
+          bgmAudio.play().catch(() => {});
+        }
         recorder.start(250);
 
         const startedAt = performance.now();
@@ -494,12 +603,31 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
             plan.segments[plan.segments.length - 1];
 
-          // Trigger segment transition SFX + B-Roll playback sync
+          // Smooth BGM fade-out in final 1.2s
+          if (bgmGainNode && bgmVolume > 0 && totalDuration - clampedTime <= 1.2) {
+            const fadeFrac = Math.max(0.02, (totalDuration - clampedTime) / 1.2);
+            bgmGainNode.gain.setValueAtTime(bgmVolume * fadeFrac, audioCtx.currentTime);
+          }
+
+          // Trigger segment transition SFX + B-Roll playback sync + playbackRate
           if (activeSeg && lastTriggeredSegId !== activeSeg.segment_id) {
             lastTriggeredSegId = activeSeg.segment_id;
 
+            if (mainVideo) {
+              const rate = activeSeg.playback_rate ?? 1;
+              if (mainVideo.playbackRate !== rate) {
+                mainVideo.playbackRate = rate;
+              }
+            }
+
             if (sfxEnabled && activeSeg.sfx.type !== 'none') {
-              triggerSfxOnNode(audioCtx, audioDestination, activeSeg.sfx.type, activeSeg.sfx.volume_db);
+              triggerSfxOnNode(
+                audioCtx,
+                audioDestination,
+                activeSeg.sfx.type,
+                activeSeg.sfx.volume_db,
+                sfxScale
+              );
             }
 
             if (activeBrollVideo) {
@@ -538,24 +666,31 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             }
           }
 
+          let flashWhiteAlpha = 0;
           if (activeSeg && (useMotionGraphic || visualSource)) {
             const segElapsed = Math.max(0, clampedTime - activeSeg.start_time);
-            const { scale, tx, ty, rot, glitchActive } = computeCameraTransform(activeSeg, segElapsed);
+            const tf = computeCameraTransform(activeSeg, segElapsed, width);
+            flashWhiteAlpha = tf.flashWhiteAlpha;
 
             ctx.save();
-            ctx.translate(width / 2 + tx, height / 2 + ty);
-            if (rot !== 0) ctx.rotate(rot);
-            ctx.scale(scale, scale);
+            ctx.globalAlpha = tf.fadeAlpha;
+            ctx.translate(width / 2 + tf.tx, height / 2 + tf.ty);
+            if (tf.rot !== 0) ctx.rotate(tf.rot);
+            ctx.scale(tf.scale, tf.scale);
             ctx.translate(-width / 2, -height / 2);
 
             if (useMotionGraphic) {
               drawMotionGraphicBRoll(ctx, activeSeg, segElapsed, width, height, highlightColor);
             } else if (visualSource) {
+              if (cssColorFilter !== 'none') {
+                ctx.filter = cssColorFilter;
+              }
               drawCover(ctx, visualSource, width, height);
+              ctx.filter = 'none';
             }
 
             // Subtle glitch chromatic bar flash when glitchActive
-            if (glitchActive) {
+            if (tf.glitchActive) {
               ctx.globalCompositeOperation = 'screen';
               ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
               ctx.fillRect(0, height * 0.25, width, height * 0.08);
@@ -564,6 +699,11 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               ctx.globalCompositeOperation = 'source-over';
             }
             ctx.restore();
+          }
+
+          if (flashWhiteAlpha > 0.01) {
+            ctx.fillStyle = `rgba(255, 255, 255, ${flashWhiteAlpha.toFixed(3)})`;
+            ctx.fillRect(0, 0, width, height);
           }
 
           // Measured contrast scrim so captions stay legible on bright frames

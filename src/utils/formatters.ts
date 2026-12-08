@@ -1,4 +1,4 @@
-import type { EditingPlan, EditSegment } from '../types/editor';
+import { COLOR_FILTER_PRESETS, type ColorFilterConfig, type EditingPlan, type EditSegment } from '../types/editor';
 
 export function formatTimecode(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -23,6 +23,22 @@ export function serializePureJson(plan: EditingPlan, minified = false): string {
   return minified ? JSON.stringify(plan) : JSON.stringify(plan, null, 2);
 }
 
+export function buildCssFilterString(filter?: ColorFilterConfig | null): string {
+  if (!filter) return 'none';
+  const presetMeta = COLOR_FILTER_PRESETS.find((p) => p.id === filter.preset);
+  const b = Number.isFinite(filter.brightness) ? filter.brightness : 100;
+  const c = Number.isFinite(filter.contrast) ? filter.contrast : 100;
+  const s = Number.isFinite(filter.saturate) ? filter.saturate : 100;
+  const extra = presetMeta?.extraFilter || '';
+
+  if (filter.preset === 'none' && b === 100 && c === 100 && s === 100 && !extra) {
+    return 'none';
+  }
+  const parts = [`brightness(${b}%)`, `contrast(${c}%)`, `saturate(${s}%)`];
+  if (extra) parts.push(extra);
+  return parts.join(' ');
+}
+
 export function recalculateSegmentTimeline(rawSegments: EditSegment[]): {
   segments: EditSegment[];
   totalDuration: number;
@@ -30,7 +46,7 @@ export function recalculateSegmentTimeline(rawSegments: EditSegment[]): {
   let cursor = 0;
   const segments = rawSegments.map((seg, index) => {
     const safeDuration = Number(
-      Math.min(10, Math.max(1, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
+      Math.min(12, Math.max(0.5, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
     );
     const startTime = Number(cursor.toFixed(2));
     const endTime = Number((startTime + safeDuration).toFixed(2));

@@ -30,13 +30,15 @@ export function triggerSfxOnNode(
   ctx: AudioContext,
   destination: AudioNode,
   type: SfxType,
-  volumeDb = -8
+  volumeDb = -8,
+  sfxGainScale = 1
 ): void {
-  if (type === 'none') return;
+  if (type === 'none' || sfxGainScale <= 0) return;
 
   const now = ctx.currentTime;
   const masterGain = ctx.createGain();
-  masterGain.gain.setValueAtTime(dbToGain(volumeDb) * 0.55, now);
+  const safeScale = Math.max(0, Math.min(1.5, sfxGainScale));
+  masterGain.gain.setValueAtTime(dbToGain(volumeDb) * 0.55 * safeScale, now);
   masterGain.connect(destination);
 
   if (type === 'pop') {
@@ -119,9 +121,9 @@ export function triggerSfxOnNode(
 /**
  * Auditions a studio SFX cue directly to the browser's audio output.
  */
-export function playSfxCue(type: SfxType, volumeDb = -8): void {
-  if (type === 'none') return;
+export function playSfxCue(type: SfxType, volumeDb = -8, sfxGainScale = 1): void {
+  if (type === 'none' || sfxGainScale <= 0) return;
   const ctx = getAudioContext();
   if (!ctx) return;
-  triggerSfxOnNode(ctx, ctx.destination, type, volumeDb);
+  triggerSfxOnNode(ctx, ctx.destination, type, volumeDb, sfxGainScale);
 }

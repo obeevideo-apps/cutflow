@@ -298,6 +298,11 @@ export const EDITING_PLAN_SCHEMA = {
             },
             required: ['type', 'sync_point', 'volume_db'],
           },
+          transition: {
+            type: Type.STRING,
+            enum: ['none', 'crossfade', 'whip_slide', 'flash_white', 'zoom_blur'],
+            description: 'Efek transisi masuk segmen ala CapCut (gunakan variasi atau "none").',
+          },
         },
         required: [
           'segment_id',
@@ -321,6 +326,7 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
   const segmentsInput = Array.isArray(raw.segments) ? raw.segments : [];
   const validMotions = new Set(['zoom_in', 'zoom_out', 'shake', 'glitch', 'static']);
   const validSfx = new Set(['whoosh', 'pop', 'bass_drop', 'riser', 'none']);
+  const validTransitions = new Set(['none', 'crossfade', 'whip_slide', 'flash_white', 'zoom_blur']);
   const validMgTemplates = new Set([
     'none',
     'headline_highlight',
@@ -411,6 +417,8 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
         sync_point: String(sfxObj.sync_point ?? 'start'),
         volume_db: Number(sfxObj.volume_db ?? -8),
       },
+      transition: validTransitions.has(String(seg.transition)) ? String(seg.transition) : 'none',
+      playback_rate: 1,
     };
   });
 

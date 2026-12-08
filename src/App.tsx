@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Download, AlertCircle, Film, Sliders, FileCode2, ArrowRight, RotateCcw } from 'lucide-react';
 import {
   SAMPLE_BRIEFS,
+  type AudioMixConfig,
   type CaptionPosition,
+  type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
 } from './types/editor';
@@ -17,6 +19,7 @@ import {
 } from './utils/formatters';
 import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
 import { createManualEditingPlan } from './utils/manualStarterPlan';
+import { playbackBus } from './utils/playbackBus';
 
 type WorkspaceTab = 'studio' | 'timeline' | 'json';
 
@@ -30,7 +33,21 @@ interface StoredDraft {
   targetDuration?: number;
   directorNotes?: string;
   selectedSegmentId?: number | null;
+  audioMix?: AudioMixConfig;
 }
+
+interface HistorySnapshot {
+  plan: EditingPlan;
+  selectedSegmentId: number | null;
+}
+
+const DEFAULT_AUDIO_MIX: AudioMixConfig = {
+  voiceVolume: 1,
+  bgmVolume: 0.28,
+  sfxVolume: 0.85,
+};
+
+const MAX_HISTORY = 40;
 
 function loadSavedDraft(): StoredDraft {
   try {
@@ -90,6 +107,65 @@ export default function App() {
   const brollAssetsRef = useRef<Record<number, BRollAsset>>({});
   brollAssetsRef.current = brollAssets;
 
+  // BGM & Audio Mixer state
+  const [bgmFile, setBgmFile] = useState<File | null>(null);
+  const [bgmUrl, setBgmUrl] = useState<string | null>(null);
+  const [audioMix, setAudioMix] = useState<AudioMixConfig>(() => ({
+    voiceVolume: initialDraft.audioMix?.voiceVolume ?? DEFAULT_AUDIO_MIX.voiceVolume,
+    bgmVolume: initialDraft.audioMix?.bgmVolume ?? DEFAULT_AUDIO_MIX.bgmVolume,
+    sfxVolume: initialDraft.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
+  }));
+
+  // Undo / Redo history stacks
+  const planRef = useRef<EditingPlan | null>(plan);
+  planRef.current = plan;
+  const selectedSegmentIdRef = useRef<number | null>(selectedSegmentId);
+  selectedSegmentIdRef.current = selectedSegmentId;
+  const undoStackRef = useRef<HistorySnapshot[]>([]);
+  const redoStackRef = useRef<HistorySnapshot[]>([]);
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+
+  const syncHistoryCounts = useCallback(() => {
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    syncHistoryCounts();
+  }, [syncHistoryCounts]);
+
+  const commitPlan = useCallback(
+    (updater: EditingPlan | ((prev: EditingPlan) => EditingPlan), recordHistory = true) => {
+      const current = planRef.current;
+      const nextPlan =
+        typeof updater === 'function'
+          ? current
+            ? updater(current)
+            : null
+          : updater;
+      if (!nextPlan) return;
+
+      if (recordHistory && current) {
+        const snapshot: HistorySnapshot = {
+          plan: JSON.parse(JSON.stringify(current)) as EditingPlan,
+          selectedSegmentId: selectedSegmentIdRef.current,
+        };
+        undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY - 1)), snapshot];
+        redoStackRef.current = [];
+        syncHistoryCounts();
+      }
+      setPlan(nextPlan);
+    },
+    [syncHistoryCounts]
+  );
+
   // Persist editing plan and brief draft locally so page reloads never lose progress
   useEffect(() => {
     try {
@@ -101,12 +177,17 @@ export default function App() {
         targetDuration,
         directorNotes,
         selectedSegmentId,
+        audioMix: {
+          voiceVolume: audioMix.voiceVolume,
+          bgmVolume: audioMix.bgmVolume,
+          sfxVolume: audioMix.sfxVolume,
+        },
       };
       window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors
     }
-  }, [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, selectedSegmentId]);
+  }, [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, selectedSegmentId, audioMix]);
 
   // Manage Object URL lifecycle cleanly
   useEffect(() => {
@@ -121,6 +202,19 @@ export default function App() {
       URL.revokeObjectURL(url);
     };
   }, [videoFile]);
+
+  // Manage BGM Object URL lifecycle cleanly
+  useEffect(() => {
+    if (!bgmFile) {
+      setBgmUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(bgmFile);
+    setBgmUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [bgmFile]);
 
   // Revoke any attached B-Roll URLs on unmount
   useEffect(() => {
@@ -484,6 +578,7 @@ export default function App() {
       }
 
       const nextPlan = result.data.plan as EditingPlan;
+      clearHistory();
       setPlan(nextPlan);
       const firstId = nextPlan.segments[0]?.segment_id ?? null;
       setSelectedSegmentId(firstId);
@@ -504,6 +599,7 @@ export default function App() {
         : targetDuration || 18;
     const manualPlan = createManualEditingPlan(dur, selectedStyle);
     setErrorMsg(null);
+    clearHistory();
     setPlan(manualPlan);
     const firstId = manualPlan.segments[0]?.segment_id ?? null;
     setSelectedSegmentId(firstId);
@@ -514,15 +610,12 @@ export default function App() {
     segmentId: number,
     updater: (seg: EditSegment) => EditSegment
   ) => {
-    setPlan((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        segments: prev.segments.map((seg) =>
-          seg.segment_id === segmentId ? updater(seg) : seg
-        ),
-      };
-    });
+    commitPlan((prev) => ({
+      ...prev,
+      segments: prev.segments.map((seg) =>
+        seg.segment_id === segmentId ? updater(seg) : seg
+      ),
+    }));
   };
 
   const remapBrollAssetsByOldIds = (oldIdsInNewOrder: Array<number | null>) => {
@@ -545,8 +638,7 @@ export default function App() {
   };
 
   const handleChangeSegmentDuration = (segmentId: number, nextDuration: number) => {
-    setPlan((prev) => {
-      if (!prev) return prev;
+    commitPlan((prev) => {
       const updated = prev.segments.map((seg) =>
         seg.segment_id === segmentId ? { ...seg, duration: nextDuration } : seg
       );
@@ -571,11 +663,15 @@ export default function App() {
       duration: 3,
       transcript_excerpt: 'Segmen tambahan — sunting teks ucapan dan caption di Inspektor.',
       intonation_mood: 'transisi',
+      transition: 'none',
+      playback_rate: 1,
       caption: {
         text: 'POIN BARU INI',
         highlight_word: 'BARU',
         animation: 'pop_scale',
         position: plan.segments[idx].caption.position,
+        box_style: plan.segments[idx].caption.box_style ?? 'none',
+        font_scale: plan.segments[idx].caption.font_scale ?? 1,
       },
       camera_motion: {
         type: 'zoom_in',
@@ -617,7 +713,7 @@ export default function App() {
     ];
     const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
     remapBrollAssetsByOldIds(oldIdsInNewOrder);
-    setPlan({ ...plan, total_duration_sec: totalDuration, segments });
+    commitPlan({ ...plan, total_duration_sec: totalDuration, segments });
     const inserted = segments[idx + 1];
     if (inserted) {
       setSelectedSegmentId(inserted.segment_id);
@@ -644,7 +740,7 @@ export default function App() {
     ];
     const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
     remapBrollAssetsByOldIds(oldIdsInNewOrder);
-    setPlan({ ...plan, total_duration_sec: totalDuration, segments });
+    commitPlan({ ...plan, total_duration_sec: totalDuration, segments });
     const duplicated = segments[idx + 1];
     if (duplicated) {
       setSelectedSegmentId(duplicated.segment_id);
@@ -661,7 +757,7 @@ export default function App() {
     const oldIdsInNewOrder = remaining.map((s) => s.segment_id);
     const { segments, totalDuration } = recalculateSegmentTimeline(remaining);
     remapBrollAssetsByOldIds(oldIdsInNewOrder);
-    setPlan({ ...plan, total_duration_sec: totalDuration, segments });
+    commitPlan({ ...plan, total_duration_sec: totalDuration, segments });
     const nextFocus = segments[Math.min(idx, segments.length - 1)];
     if (nextFocus) {
       setSelectedSegmentId(nextFocus.segment_id);
@@ -669,17 +765,151 @@ export default function App() {
     }
   };
 
-  const handleApplyCaptionPositionToAll = (position: CaptionPosition) => {
-    setPlan((prev) => {
-      if (!prev) return prev;
-      return {
+  const handleSplitAtPlayhead = useCallback(() => {
+    const currentPlan = planRef.current;
+    if (!currentPlan || currentPlan.segments.length === 0) return;
+
+    const cursorTime = playbackBus.getTime();
+    let idx = currentPlan.segments.findIndex(
+      (s) => cursorTime >= s.start_time && cursorTime < s.end_time
+    );
+    if (idx < 0) {
+      const selId = selectedSegmentIdRef.current;
+      idx = selId
+        ? currentPlan.segments.findIndex((s) => s.segment_id === selId)
+        : 0;
+    }
+    if (idx < 0) idx = 0;
+
+    const targetSeg = currentPlan.segments[idx];
+    if (!targetSeg) return;
+
+    if (targetSeg.duration < 1.0) {
+      setErrorMsg('Durasi segmen minimal 1.0 detik agar bisa dipotong (Split).');
+      return;
+    }
+
+    const rawOffset = cursorTime - targetSeg.start_time;
+    // If playhead sits right on segment start/end edge, split cleanly in the middle
+    const splitOffset =
+      rawOffset >= 0.25 && rawOffset <= targetSeg.duration - 0.25
+        ? Math.min(targetSeg.duration - 0.5, Math.max(0.5, rawOffset))
+        : targetSeg.duration / 2;
+
+    const durA = Number(splitOffset.toFixed(2));
+    const durB = Number((targetSeg.duration - durA).toFixed(2));
+
+    const words = targetSeg.caption.text.trim().split(/\s+/).filter(Boolean);
+    const midWord = Math.ceil(words.length / 2);
+    const captionA = words.length >= 2 ? words.slice(0, midWord).join(' ') : targetSeg.caption.text;
+    const captionB = words.length >= 2 ? words.slice(midWord).join(' ') : targetSeg.caption.text;
+
+    const segA: EditSegment = {
+      ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
+      duration: durA,
+      caption: {
+        ...targetSeg.caption,
+        text: captionA,
+      },
+    };
+    const segB: EditSegment = {
+      ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
+      duration: durB,
+      caption: {
+        ...targetSeg.caption,
+        text: captionB,
+      },
+      sfx: {
+        ...targetSeg.sfx,
+        type: 'none',
+      },
+    };
+
+    const rawNext = [
+      ...currentPlan.segments.slice(0, idx),
+      segA,
+      segB,
+      ...currentPlan.segments.slice(idx + 1),
+    ];
+    const oldIdsInNewOrder: Array<number | null> = [
+      ...currentPlan.segments.slice(0, idx + 1).map((s) => s.segment_id),
+      null,
+      ...currentPlan.segments.slice(idx + 1).map((s) => s.segment_id),
+    ];
+
+    const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
+    remapBrollAssetsByOldIds(oldIdsInNewOrder);
+    commitPlan({ ...currentPlan, total_duration_sec: totalDuration, segments });
+
+    const createdSecond = segments[idx + 1];
+    if (createdSecond) {
+      setSelectedSegmentId(createdSecond.segment_id);
+      handleRequestSeek(createdSecond.start_time + 0.01, createdSecond.segment_id);
+    }
+  }, [commitPlan, handleRequestSeek]);
+
+  const handleUndo = useCallback(() => {
+    const current = planRef.current;
+    if (!current || undoStackRef.current.length === 0) return;
+
+    const prevSnapshot = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [
+      ...redoStackRef.current.slice(-(MAX_HISTORY - 1)),
+      {
+        plan: JSON.parse(JSON.stringify(current)) as EditingPlan,
+        selectedSegmentId: selectedSegmentIdRef.current,
+      },
+    ];
+    syncHistoryCounts();
+    setPlan(prevSnapshot.plan);
+    setSelectedSegmentId(prevSnapshot.selectedSegmentId);
+  }, [syncHistoryCounts]);
+
+  const handleRedo = useCallback(() => {
+    const current = planRef.current;
+    if (!current || redoStackRef.current.length === 0) return;
+
+    const nextSnapshot = redoStackRef.current[redoStackRef.current.length - 1];
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [
+      ...undoStackRef.current.slice(-(MAX_HISTORY - 1)),
+      {
+        plan: JSON.parse(JSON.stringify(current)) as EditingPlan,
+        selectedSegmentId: selectedSegmentIdRef.current,
+      },
+    ];
+    syncHistoryCounts();
+    setPlan(nextSnapshot.plan);
+    setSelectedSegmentId(nextSnapshot.selectedSegmentId);
+  }, [syncHistoryCounts]);
+
+  const handleUpdateColorFilter = useCallback(
+    (nextFilter: ColorFilterConfig) => {
+      commitPlan((prev) => ({
         ...prev,
-        segments: prev.segments.map((seg) => ({
-          ...seg,
-          caption: { ...seg.caption, position },
-        })),
-      };
-    });
+        color_filter: nextFilter,
+      }));
+    },
+    [commitPlan]
+  );
+
+  const handleSelectBgm = useCallback((file: File | null) => {
+    setBgmFile(file);
+    setAudioMix((prev) => ({
+      ...prev,
+      bgmName: file ? file.name : undefined,
+    }));
+  }, []);
+
+  const handleApplyCaptionPositionToAll = (position: CaptionPosition) => {
+    commitPlan((prev) => ({
+      ...prev,
+      segments: prev.segments.map((seg) => ({
+        ...seg,
+        caption: { ...seg.caption, position },
+      })),
+    }));
   };
 
   const handleResetDraft = () => {
@@ -688,6 +918,8 @@ export default function App() {
       URL.revokeObjectURL(asset.url);
     });
     setBrollAssets({});
+    setBgmFile(null);
+    clearHistory();
     setPlan(null);
     setSelectedSegmentId(null);
     setErrorMsg(null);
@@ -699,12 +931,27 @@ export default function App() {
     }
   };
 
-  // Studio keyboard shortcuts: Space (Play/Pause), ArrowLeft / ArrowRight (Step Segment)
+  // Studio keyboard shortcuts: Space (Play/Pause), ArrowLeft/Right (Step), Ctrl/Cmd+Z/Y (Undo/Redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
         return;
       }
 
@@ -726,7 +973,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, plan, videoUrl, selectedSegmentId, handleRequestSeek]);
+  }, [activeTab, plan, videoUrl, selectedSegmentId, handleRequestSeek, handleUndo, handleRedo]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
     setBrollAssets((prev) => {
@@ -939,6 +1186,8 @@ export default function App() {
               <PreviewMonitor
                 videoUrl={videoUrl}
                 videoFileSize={videoFile?.size ?? null}
+                bgmUrl={bgmUrl}
+                audioMix={audioMix}
                 plan={null}
                 isPlaying={isPlaying}
                 seekRequest={seekRequest}
@@ -1057,6 +1306,8 @@ export default function App() {
                   <PreviewMonitor
                     videoUrl={videoUrl}
                     videoFileSize={videoFile?.size ?? null}
+                    bgmUrl={bgmUrl}
+                    audioMix={audioMix}
                     plan={plan}
                     isPlaying={isPlaying}
                     seekRequest={seekRequest}
@@ -1083,9 +1334,19 @@ export default function App() {
                     onInsertSegmentAfter={handleInsertSegmentAfter}
                     onDuplicateSegment={handleDuplicateSegment}
                     onDeleteSegment={handleDeleteSegment}
+                    onSplitAtPlayhead={handleSplitAtPlayhead}
+                    canUndo={historyCounts.undo > 0}
+                    canRedo={historyCounts.redo > 0}
+                    onUndo={handleUndo}
+                    onRedo={handleRedo}
                     onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
                     brollAssets={brollAssets}
                     onAttachBroll={handleAttachBroll}
+                    bgmName={bgmFile?.name ?? null}
+                    onSelectBgm={handleSelectBgm}
+                    audioMix={audioMix}
+                    onAudioMixChange={setAudioMix}
+                    onUpdateColorFilter={handleUpdateColorFilter}
                   />
                 </>
               )}
@@ -1105,9 +1366,19 @@ export default function App() {
                   onInsertSegmentAfter={handleInsertSegmentAfter}
                   onDuplicateSegment={handleDuplicateSegment}
                   onDeleteSegment={handleDeleteSegment}
+                  onSplitAtPlayhead={handleSplitAtPlayhead}
+                  canUndo={historyCounts.undo > 0}
+                  canRedo={historyCounts.redo > 0}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
                   onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
                   brollAssets={brollAssets}
                   onAttachBroll={handleAttachBroll}
+                  bgmName={bgmFile?.name ?? null}
+                  onSelectBgm={handleSelectBgm}
+                  audioMix={audioMix}
+                  onAudioMixChange={setAudioMix}
+                  onUpdateColorFilter={handleUpdateColorFilter}
                 />
               )}
 

@@ -1,16 +1,40 @@
-import React, { useEffect, useRef } from 'react';
-import { Volume2, Film, Move, Type as TypeIcon, Layers, Upload, X, Plus, Copy, Trash2 } from 'lucide-react';
-import type {
-  BRollMotionGraphic,
-  CameraMotionType,
-  CaptionAnimation,
-  CaptionPosition,
-  ChartDirection,
-  EditingPlan,
-  EditSegment,
-  MotionGraphicTemplate,
-  SfxSyncPoint,
-  SfxType,
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Volume2,
+  Film,
+  Move,
+  Type as TypeIcon,
+  Layers,
+  Upload,
+  X,
+  Plus,
+  Copy,
+  Trash2,
+  Scissors,
+  Undo2,
+  Redo2,
+  ZoomIn,
+  Music,
+  Palette,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  COLOR_FILTER_PRESETS,
+  type AudioMixConfig,
+  type BRollMotionGraphic,
+  type CameraMotionType,
+  type CaptionAnimation,
+  type CaptionBoxStyle,
+  type CaptionPosition,
+  type ChartDirection,
+  type ColorFilterConfig,
+  type ColorFilterPreset,
+  type EditingPlan,
+  type EditSegment,
+  type MotionGraphicTemplate,
+  type SfxSyncPoint,
+  type SfxType,
+  type TransitionType,
 } from '../types/editor';
 import { countWords, formatTimecode } from '../utils/formatters';
 import { playSfxCue } from '../utils/sfxEngine';
@@ -27,12 +51,30 @@ interface TimelineWorkbenchProps {
   onInsertSegmentAfter: (segmentId: number) => void;
   onDuplicateSegment: (segmentId: number) => void;
   onDeleteSegment: (segmentId: number) => void;
+  onSplitAtPlayhead: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onApplyCaptionPositionToAll: (position: CaptionPosition) => void;
   brollAssets: Record<number, BRollAsset>;
   onAttachBroll: (segmentId: number, file: File | null) => void;
+  bgmName?: string | null;
+  onSelectBgm: (file: File | null) => void;
+  audioMix: AudioMixConfig;
+  onAudioMixChange: (next: AudioMixConfig) => void;
+  onUpdateColorFilter: (next: ColorFilterConfig) => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
+const TRANSITIONS: Array<{ value: TransitionType; label: string }> = [
+  { value: 'none', label: 'Potong Langsung (Cut)' },
+  { value: 'crossfade', label: 'Crossfade Halus' },
+  { value: 'whip_slide', label: 'Whip Slide' },
+  { value: 'flash_white', label: 'Flash Putih' },
+  { value: 'zoom_blur', label: 'Zoom Blur Burst' },
+];
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SFX_TYPES: SfxType[] = ['whoosh', 'pop', 'bass_drop', 'riser', 'none'];
 const SFX_SYNC_POINTS: SfxSyncPoint[] = ['start', 'caption_in', 'peak', 'transition'];
 const CAPTION_ANIMATIONS: CaptionAnimation[] = [
@@ -43,6 +85,11 @@ const CAPTION_ANIMATIONS: CaptionAnimation[] = [
   'punch_impact',
 ];
 const CAPTION_POSITIONS: CaptionPosition[] = ['center', 'lower_third', 'upper_center'];
+const CAPTION_BOX_STYLES: Array<{ value: CaptionBoxStyle; label: string }> = [
+  { value: 'none', label: 'Tanpa Kotak' },
+  { value: 'dark_box', label: 'Kotak Gelap' },
+  { value: 'accent_box', label: 'Kotak Aksen' },
+];
 
 const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
   { value: 'none', label: 'Tidak ada (Kamera / Stok)' },
@@ -103,16 +150,36 @@ export function TimelineWorkbench({
   onInsertSegmentAfter,
   onDuplicateSegment,
   onDeleteSegment,
+  onSplitAtPlayhead,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onApplyCaptionPositionToAll,
   brollAssets,
   onAttachBroll,
+  bgmName,
+  onSelectBgm,
+  audioMix,
+  onAudioMixChange,
+  onUpdateColorFilter,
 }: TimelineWorkbenchProps) {
   const brollInputRef = useRef<HTMLInputElement | null>(null);
+  const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
+  const [timelineZoom, setTimelineZoom] = useState<number>(1);
+  const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
+
   const totalDuration = Math.max(plan.total_duration_sec || 1, 1);
   const selectedSegment =
     plan.segments.find((s) => s.segment_id === selectedSegmentId) || plan.segments[0] || null;
   const selectedBrollAsset = selectedSegment ? brollAssets[selectedSegment.segment_id] : undefined;
+  const currentFilter: ColorFilterConfig = plan.color_filter || {
+    preset: 'none',
+    brightness: 100,
+    contrast: 100,
+    saturate: 100,
+  };
 
   // Smooth 60fps playhead needle via direct DOM update — zero React re-renders!
   useEffect(() => {
@@ -127,21 +194,84 @@ export function TimelineWorkbench({
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full">
       {/* Multi-Track Timeline Grid */}
       <div className="border-b border-[#1F2735] bg-[#0E131B] px-3.5 sm:px-5 py-4 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mb-3">
-          <div className="flex items-center gap-2 text-xs text-[#94A3B8]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
             <span className="font-semibold text-[#F1F5F9]">Timeline Multi-Track</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{plan.segments.length} segmen</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{formatTimecode(totalDuration)}</span>
           </div>
-          <span className="text-xs text-[#64748B]">
-            Klik segmen untuk melompat &amp; menyunting properti
-          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo (Ctrl+Z)"
+              className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#475569] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Undo2 className="w-3 h-3" />
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo (Ctrl+Shift+Z)"
+              className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#475569] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Redo2 className="w-3 h-3" />
+              Redo
+            </button>
+            <button
+              type="button"
+              onClick={onSplitAtPlayhead}
+              title="Belah segmen tepat di posisi jarum waktu"
+              className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#EA580C]/60 bg-[#EA580C]/10 hover:bg-[#EA580C]/20 text-[11px] font-medium text-[#FDBA74] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Scissors className="w-3 h-3" />
+              Split
+            </button>
+            <div className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
+              <ZoomIn className="w-3 h-3 text-[#64748B]" />
+              <select
+                aria-label="Zoom timeline"
+                value={timelineZoom}
+                onChange={(e) => setTimelineZoom(Number(e.target.value))}
+                className="bg-transparent text-[11px] font-mono text-white focus:outline-none cursor-pointer"
+              >
+                <option value={1} className="bg-[#11161F]">
+                  1x
+                </option>
+                <option value={1.5} className="bg-[#11161F]">
+                  1.5x
+                </option>
+                <option value={2} className="bg-[#11161F]">
+                  2x
+                </option>
+                <option value={3} className="bg-[#11161F]">
+                  3x
+                </option>
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowStudioExtras((prev) => !prev)}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                showStudioExtras || bgmName || currentFilter.preset !== 'none'
+                  ? 'border-[#334155] bg-[#161C27] text-white'
+                  : 'border-[#242E3F] bg-[#11161F] text-[#CBD5E1] hover:border-[#475569]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3 text-[#EA580C]" />
+              Audio &amp; Warna
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto w-full">
-          <div className="min-w-[780px]">
+          <div style={{ minWidth: `${Math.round(780 * timelineZoom)}px` }}>
           {/* Track Ruler + Playhead Container */}
           <div className="grid grid-cols-[120px_1fr] gap-3 items-stretch">
             {/* Track Labels Column */}
@@ -165,6 +295,10 @@ export function TimelineWorkbench({
               <div className="h-9 flex items-center gap-1.5">
                 <Volume2 className="w-3.5 h-3.5 text-[#64748B]" />
                 SFX Cues
+              </div>
+              <div className="h-8 flex items-center gap-1.5">
+                <Music className="w-3.5 h-3.5 text-[#64748B]" />
+                Musik Latar
               </div>
             </div>
 
@@ -308,7 +442,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 5: SFX */}
-              <div className="flex h-9 gap-1">
+              <div className="flex h-9 gap-1 mb-1.5">
                 {plan.segments.map((seg) => {
                   const widthPct = (seg.duration / totalDuration) * 100;
                   const hasSfx = seg.sfx.type !== 'none';
@@ -318,7 +452,7 @@ export function TimelineWorkbench({
                       type="button"
                       onClick={() => {
                         onSelectSegment(seg.segment_id, seg.start_time + 0.01);
-                        if (hasSfx) playSfxCue(seg.sfx.type, seg.sfx.volume_db);
+                        if (hasSfx) playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMix.sfxVolume);
                       }}
                       style={{ width: `${widthPct}%` }}
                       className={`h-full px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-pointer ${
@@ -334,11 +468,257 @@ export function TimelineWorkbench({
                   );
                 })}
               </div>
+
+              {/* Track 6: Background Music (BGM) */}
+              <div className="flex h-8">
+                <button
+                  type="button"
+                  onClick={() => setShowStudioExtras(true)}
+                  className={`w-full h-full px-2.5 rounded border text-left overflow-hidden flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    bgmName
+                      ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC] hover:border-[#22C55E]'
+                      : 'border-dashed border-[#242E3F] bg-[#0B0E14] text-[#64748B] hover:border-[#475569] hover:text-[#CBD5E1]'
+                  }`}
+                >
+                  <span className="text-[11px] font-mono truncate">
+                    {bgmName
+                      ? `BGM · ${bgmName} (${Math.round(audioMix.bgmVolume * 100)}%)`
+                      : '+ Klik untuk tambahkan Musik Latar (MP3 / WAV)'}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
           </div>
         </div>
       </div>
+
+      {/* Audio Mixer (BGM) & Color Grading Drawer */}
+      {showStudioExtras && (
+        <div className="border-b border-[#1F2735] bg-[#11161F] px-3.5 sm:px-5 py-4 min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <span className="text-xs font-semibold text-white">
+              Mixer Audio (BGM) &amp; Filter Warna
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowStudioExtras(false)}
+              className="text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* BGM & Audio Mixer Card */}
+            <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Music className="w-3.5 h-3.5 text-[#22C55E]" />
+                  Musik Latar &amp; Mixer Audio
+                </div>
+                <input
+                  ref={bgmInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file) onSelectBgm(file);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+                {bgmName ? (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono text-[11px] text-[#86EFAC] truncate max-w-[160px]">
+                      {bgmName}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onSelectBgm(null)}
+                      className="text-[#94A3B8] hover:text-[#FCA5A5] cursor-pointer"
+                      aria-label="Hapus BGM"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => bgmInputRef.current?.click()}
+                    className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-[#242E3F] bg-[#161C27] hover:border-[#475569] text-[11px] font-medium text-white cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Unggah MP3 / WAV
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Suara Asli</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {Math.round(audioMix.voiceVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={audioMix.voiceVolume}
+                    onChange={(e) =>
+                      onAudioMixChange({ ...audioMix, voiceVolume: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#EA580C] cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Musik Latar</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {Math.round(audioMix.bgmVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={audioMix.bgmVolume}
+                    onChange={(e) =>
+                      onAudioMixChange({ ...audioMix, bgmVolume: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#22C55E] cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Volume SFX</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {Math.round(audioMix.sfxVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={audioMix.sfxVolume}
+                    onChange={(e) =>
+                      onAudioMixChange({ ...audioMix, sfxVolume: Number(e.target.value) })
+                    }
+                    className="w-full accent-[#F59E0B] cursor-pointer"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Color Filter & Grading Card */}
+            <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Palette className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  Filter Warna (Color Grading)
+                </div>
+                <select
+                  aria-label="Preset filter warna"
+                  value={currentFilter.preset}
+                  onChange={(e) => {
+                    const presetId = e.target.value as ColorFilterPreset;
+                    const found = COLOR_FILTER_PRESETS.find((p) => p.id === presetId);
+                    if (found) {
+                      onUpdateColorFilter({
+                        preset: found.id,
+                        brightness: found.brightness,
+                        contrast: found.contrast,
+                        saturate: found.saturate,
+                      });
+                    }
+                  }}
+                  className="rounded border border-[#242E3F] bg-[#161C27] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                >
+                  {COLOR_FILTER_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Kecerahan</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {currentFilter.brightness}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={70}
+                    max={130}
+                    step={2}
+                    value={currentFilter.brightness}
+                    onChange={(e) =>
+                      onUpdateColorFilter({
+                        ...currentFilter,
+                        brightness: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#38BDF8] cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Kontras</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {currentFilter.contrast}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={70}
+                    max={140}
+                    step={2}
+                    value={currentFilter.contrast}
+                    onChange={(e) =>
+                      onUpdateColorFilter({
+                        ...currentFilter,
+                        contrast: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#38BDF8] cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Saturasi</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {currentFilter.saturate}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={160}
+                    step={5}
+                    value={currentFilter.saturate}
+                    onChange={(e) =>
+                      onUpdateColorFilter({
+                        ...currentFilter,
+                        saturate: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#38BDF8] cursor-pointer"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Selected Segment Inspector (Live Editable -> Updates JSON & Preview) */}
       {selectedSegment && (
@@ -358,19 +738,40 @@ export function TimelineWorkbench({
                 <span>Durasi</span>
                 <input
                   type="number"
-                  min={1}
-                  max={10}
+                  min={0.5}
+                  max={12}
                   step={0.25}
                   value={selectedSegment.duration}
                   onChange={(e) => {
                     const val = Number(e.target.value);
-                    if (Number.isFinite(val) && val >= 1) {
+                    if (Number.isFinite(val) && val >= 0.5) {
                       onChangeSegmentDuration(selectedSegment.segment_id, val);
                     }
                   }}
                   className="w-14 bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
                 />
                 <span>s</span>
+              </label>
+              <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#242E3F] bg-[#11161F] text-xs text-[#94A3B8]">
+                <span>Speed</span>
+                <select
+                  aria-label="Kecepatan segmen"
+                  value={selectedSegment.playback_rate ?? 1}
+                  onChange={(e) => {
+                    const rate = Number(e.target.value);
+                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                      ...seg,
+                      playback_rate: rate,
+                    }));
+                  }}
+                  className="bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                >
+                  {PLAYBACK_RATES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}x
+                    </option>
+                  ))}
+                </select>
               </label>
               <button
                 type="button"
@@ -400,7 +801,13 @@ export function TimelineWorkbench({
               {selectedSegment.sfx.type !== 'none' && (
                 <button
                   type="button"
-                  onClick={() => playSfxCue(selectedSegment.sfx.type, selectedSegment.sfx.volume_db)}
+                  onClick={() =>
+                    playSfxCue(
+                      selectedSegment.sfx.type,
+                      selectedSegment.sfx.volume_db,
+                      audioMix.sfxVolume
+                    )
+                  }
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-xs font-medium text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Volume2 className="w-3.5 h-3.5 text-[#F59E0B]" />
@@ -503,6 +910,49 @@ export function TimelineWorkbench({
                   </select>
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">Gaya Latar</label>
+                  <select
+                    value={selectedSegment.caption.box_style || 'none'}
+                    onChange={(e) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        caption: { ...seg.caption, box_style: e.target.value as CaptionBoxStyle },
+                      }))
+                    }
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                  >
+                    {CAPTION_BOX_STYLES.map((b) => (
+                      <option key={b.value} value={b.value}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Ukuran</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {(selectedSegment.caption.font_scale ?? 1).toFixed(1)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={1.4}
+                    step={0.1}
+                    value={selectedSegment.caption.font_scale ?? 1}
+                    onChange={(e) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        caption: { ...seg.caption, font_scale: Number(e.target.value) },
+                      }))
+                    }
+                    className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
+                  />
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
@@ -512,11 +962,11 @@ export function TimelineWorkbench({
               </button>
             </div>
 
-            {/* Camera Motion Controls */}
+            {/* Camera Motion & Transition Controls */}
             <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
-              <span className="block text-xs font-semibold text-white">Motion Camera</span>
+              <span className="block text-xs font-semibold text-white">Motion &amp; Transisi</span>
               <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">Jenis Gerakan</label>
+                <label className="block text-[11px] text-[#94A3B8] mb-1">Gerakan Kamera</label>
                 <select
                   value={selectedSegment.camera_motion.type}
                   onChange={(e) =>
@@ -538,8 +988,27 @@ export function TimelineWorkbench({
                 </select>
               </div>
               <div>
+                <label className="block text-[11px] text-[#94A3B8] mb-1">Transisi Masuk</label>
+                <select
+                  value={selectedSegment.transition || 'none'}
+                  onChange={(e) =>
+                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                      ...seg,
+                      transition: e.target.value as TransitionType,
+                    }))
+                  }
+                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                >
+                  {TRANSITIONS.map((tr) => (
+                    <option key={tr.value} value={tr.value}>
+                      {tr.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
-                  <span>Intensitas</span>
+                  <span>Intensitas Motion</span>
                   <span className="font-mono tabular-nums text-white">
                     {selectedSegment.camera_motion.intensity.toFixed(1)}
                   </span>

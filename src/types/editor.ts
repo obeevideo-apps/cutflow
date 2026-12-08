@@ -13,6 +13,67 @@ export type CaptionAnimation =
 
 export type CaptionPosition = 'center' | 'lower_third' | 'upper_center';
 
+export type CaptionBoxStyle = 'none' | 'dark_box' | 'accent_box';
+
+export type TransitionType = 'none' | 'crossfade' | 'whip_slide' | 'flash_white' | 'zoom_blur';
+
+export type ColorFilterPreset =
+  | 'none'
+  | 'cinematic_teal'
+  | 'vibrant_reels'
+  | 'warm_story'
+  | 'bw_doc';
+
+export interface ColorFilterConfig {
+  preset: ColorFilterPreset;
+  brightness: number; // 70 - 130 (%)
+  contrast: number;   // 70 - 140 (%)
+  saturate: number;   // 0 - 160 (%)
+}
+
+export interface AudioMixConfig {
+  voiceVolume: number; // 0 - 1
+  bgmVolume: number;   // 0 - 1
+  sfxVolume: number;   // 0 - 1
+  bgmName?: string;
+}
+
+export const COLOR_FILTER_PRESETS: Array<{
+  id: ColorFilterPreset;
+  label: string;
+  brightness: number;
+  contrast: number;
+  saturate: number;
+  extraFilter?: string;
+}> = [
+  { id: 'none', label: 'Asli (Netral)', brightness: 100, contrast: 100, saturate: 100 },
+  {
+    id: 'cinematic_teal',
+    label: 'Cinematic Moody',
+    brightness: 98,
+    contrast: 114,
+    saturate: 108,
+    extraFilter: 'hue-rotate(-6deg)',
+  },
+  { id: 'vibrant_reels', label: 'Vibrant Reels', brightness: 104, contrast: 110, saturate: 130 },
+  {
+    id: 'warm_story',
+    label: 'Warm Sunset',
+    brightness: 103,
+    contrast: 105,
+    saturate: 116,
+    extraFilter: 'sepia(14%)',
+  },
+  {
+    id: 'bw_doc',
+    label: 'Mono Dokumenter',
+    brightness: 100,
+    contrast: 122,
+    saturate: 0,
+    extraFilter: 'grayscale(100%)',
+  },
+];
+
 export type MotionGraphicTemplate =
   | 'none'
   | 'headline_highlight'
@@ -44,6 +105,8 @@ export interface CaptionConfig {
   highlight_word: string;
   animation: CaptionAnimation;
   position: CaptionPosition;
+  box_style?: CaptionBoxStyle;
+  font_scale?: number;
 }
 
 export interface CameraMotionConfig {
@@ -76,6 +139,8 @@ export interface EditSegment {
   camera_motion: CameraMotionConfig;
   b_roll: BRollConfig;
   sfx: SfxConfig;
+  transition?: TransitionType;
+  playback_rate?: number;
 }
 
 export interface StyleProfile {
@@ -91,6 +156,8 @@ export interface EditingPlan {
   total_duration_sec: number;
   style_profile: StyleProfile;
   segments: EditSegment[];
+  color_filter?: ColorFilterConfig;
+  audio_mix?: AudioMixConfig;
 }
 
 export interface StylePreset {

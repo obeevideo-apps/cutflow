@@ -19,9 +19,9 @@ import {
   Subtitles,
   Zap,
 } from 'lucide-react';
-import type { EditingPlan, EditSegment } from '../types/editor';
+import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
 import { STYLE_PRESETS } from '../types/editor';
-import { formatFileSize, formatTimecode } from '../utils/formatters';
+import { buildCssFilterString, formatFileSize, formatTimecode } from '../utils/formatters';
 import { playSfxCue } from '../utils/sfxEngine';
 import { playbackBus } from '../utils/playbackBus';
 import { generatePreviewProxy, type ProxyPreset } from '../utils/proxyGenerator';
@@ -46,6 +46,8 @@ export interface SeekRequest {
 interface PreviewMonitorProps {
   videoUrl: string | null;
   videoFileSize?: number | null;
+  bgmUrl?: string | null;
+  audioMix?: AudioMixConfig;
   plan: EditingPlan | null;
   isPlaying: boolean;
   seekRequest: SeekRequest | null;
@@ -73,13 +75,16 @@ function findSegmentAtTime(plan: EditingPlan | null, t: number): EditSegment | n
 function applyMotionTransform(
   el: HTMLDivElement | null,
   glitchOverlay: HTMLDivElement | null,
+  flashOverlay: HTMLDivElement | null,
   seg: EditSegment | null,
   t: number
 ) {
   if (!el) return;
-  if (!seg || seg.camera_motion.type === 'static') {
+  if (!seg) {
     el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+    el.style.opacity = '1';
     if (glitchOverlay) glitchOverlay.style.opacity = '0';
+    if (flashOverlay) flashOverlay.style.opacity = '0';
     return;
   }
 
@@ -93,6 +98,8 @@ function applyMotionTransform(
   let ty = 0;
   let rot = 0;
   let glitchOpacity = 0;
+  let layerOpacity = 1;
+  let flashOpacity = 0;
 
   switch (seg.camera_motion.type) {
     case 'zoom_in':
@@ -120,15 +127,43 @@ function applyMotionTransform(
     }
   }
 
+  // CapCut-style entry transitions (first 0.26s)
+  const trDur = 0.26;
+  if (seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
+    const tProg = Math.min(1, Math.max(0, segElapsed / trDur));
+    const tEase = 1 - Math.pow(1 - tProg, 3);
+    switch (seg.transition) {
+      case 'crossfade':
+        layerOpacity = 0.2 + 0.8 * tEase;
+        break;
+      case 'whip_slide':
+        tx += (1 - tEase) * 56;
+        break;
+      case 'flash_white':
+        flashOpacity = (1 - tProg) * 0.82;
+        break;
+      case 'zoom_blur':
+        scale *= 1 + (1 - tEase) * 0.22;
+        flashOpacity = (1 - tProg) * 0.22;
+        break;
+    }
+  }
+
+  el.style.opacity = String(layerOpacity);
   el.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`;
   if (glitchOverlay) {
     glitchOverlay.style.opacity = String(glitchOpacity);
+  }
+  if (flashOverlay) {
+    flashOverlay.style.opacity = String(flashOpacity);
   }
 }
 
 export function PreviewMonitor({
   videoUrl,
   videoFileSize,
+  bgmUrl,
+  audioMix,
   plan,
   isPlaying,
   seekRequest,
@@ -142,10 +177,12 @@ export function PreviewMonitor({
   onProxyFileReady,
 }: PreviewMonitorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const brollVideoRef = useRef<HTMLVideoElement | null>(null);
   const mgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const motionLayerRef = useRef<HTMLDivElement | null>(null);
   const glitchOverlayRef = useRef<HTMLDivElement | null>(null);
+  const flashOverlayRef = useRef<HTMLDivElement | null>(null);
   const scrubberRef = useRef<HTMLInputElement | null>(null);
   const overlayTimecodeRef = useRef<HTMLDivElement | null>(null);
   const barTimecodeRef = useRef<HTMLSpanElement | null>(null);
@@ -155,6 +192,8 @@ export function PreviewMonitor({
   const brollAssetsRef = useRef<Record<number, BRollAsset>>(brollAssets);
   brollAssetsRef.current = brollAssets;
   const sfxEnabledRef = useRef(true);
+  const audioMixRef = useRef<AudioMixConfig | undefined>(audioMix);
+  audioMixRef.current = audioMix;
   const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
   const lastSfxSegIdRef = useRef<number | null>(null);
   const isScrubbingRef = useRef(false);
@@ -302,13 +341,30 @@ export function PreviewMonitor({
     }
     updateTimeDom(clamped);
     const seg = findSegmentAtTime(planRef.current, clamped);
-    applyMotionTransform(motionLayerRef.current, glitchOverlayRef.current, seg, clamped);
+    if (video) {
+      video.playbackRate = seg?.playback_rate ?? 1;
+    }
+    const bgmEl = bgmAudioRef.current;
+    if (bgmEl && bgmUrl) {
+      try {
+        bgmEl.currentTime = clamped % Math.max(1, bgmEl.duration || 60);
+      } catch {
+        // Ignore if BGM metadata not yet loaded
+      }
+    }
+    applyMotionTransform(
+      motionLayerRef.current,
+      glitchOverlayRef.current,
+      flashOverlayRef.current,
+      seg,
+      clamped
+    );
     renderMotionGraphicPreview(seg, clamped);
     if (seg && seg.segment_id !== activeSegIdRef.current) {
       activeSegIdRef.current = seg.segment_id;
       onActiveSegmentChange(seg.segment_id);
     }
-  }, [seekRequest, playbackVideoUrl, onActiveSegmentChange]);
+  }, [seekRequest, playbackVideoUrl, bgmUrl, onActiveSegmentChange]);
 
   // Sync HTML5 video play/pause cleanly
   useEffect(() => {
@@ -323,6 +379,26 @@ export function PreviewMonitor({
       lastSfxSegIdRef.current = null;
     }
   }, [isPlaying, playbackVideoUrl, onPlayStateChange]);
+
+  // Sync voice & BGM audio volumes + BGM play/pause
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.volume = Math.max(0, Math.min(1, audioMix?.voiceVolume ?? 1));
+    }
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.volume = Math.max(0, Math.min(1, audioMix?.bgmVolume ?? 0.28));
+    }
+  }, [audioMix?.voiceVolume, audioMix?.bgmVolume, playbackVideoUrl, bgmUrl]);
+
+  useEffect(() => {
+    const bgmEl = bgmAudioRef.current;
+    if (!bgmEl || !bgmUrl) return;
+    if (isPlaying) {
+      bgmEl.play().catch(() => {});
+    } else {
+      bgmEl.pause();
+    }
+  }, [isPlaying, bgmUrl]);
 
   // Sync attached B-Roll video preview play/pause
   const attachedBroll = activeSegment ? brollAssets[activeSegment.segment_id] : undefined;
@@ -374,7 +450,19 @@ export function PreviewMonitor({
       updateTimeDom(t);
       const currentPlan = planRef.current;
       const seg = findSegmentAtTime(currentPlan, t);
-      applyMotionTransform(motionLayerRef.current, glitchOverlayRef.current, seg, t);
+      if (video && seg) {
+        const rate = seg.playback_rate ?? 1;
+        if (video.playbackRate !== rate) {
+          video.playbackRate = rate;
+        }
+      }
+      applyMotionTransform(
+        motionLayerRef.current,
+        glitchOverlayRef.current,
+        flashOverlayRef.current,
+        seg,
+        t
+      );
       renderMotionGraphicPreview(seg, t);
 
       if (seg && seg.segment_id !== activeSegIdRef.current) {
@@ -383,7 +471,7 @@ export function PreviewMonitor({
 
         if (sfxEnabledRef.current && seg.sfx.type !== 'none' && lastSfxSegIdRef.current !== seg.segment_id) {
           lastSfxSegIdRef.current = seg.segment_id;
-          playSfxCue(seg.sfx.type, seg.sfx.volume_db);
+          playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
         }
       }
 
@@ -400,7 +488,13 @@ export function PreviewMonitor({
     const t = virtualTimeRef.current;
     updateTimeDom(t);
     const seg = findSegmentAtTime(plan, t);
-    applyMotionTransform(motionLayerRef.current, glitchOverlayRef.current, seg, t);
+    applyMotionTransform(
+      motionLayerRef.current,
+      glitchOverlayRef.current,
+      flashOverlayRef.current,
+      seg,
+      t
+    );
     renderMotionGraphicPreview(seg, t);
   }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets]);
 
@@ -497,6 +591,8 @@ export function PreviewMonitor({
       const result = await renderEditedVideo({
         plan,
         videoUrl,
+        bgmUrl,
+        audioMix,
         aspectMode,
         sfxEnabled,
         brollAssets,
@@ -550,23 +646,37 @@ export function PreviewMonitor({
     }
   })();
 
+  const cssColorFilter = buildCssFilterString(plan?.color_filter);
+
   const renderStyledCaption = (seg: EditSegment) => {
     const words = seg.caption.text.split(/\s+/).filter(Boolean);
     const hl = seg.caption.highlight_word.toLowerCase().replace(/[^a-z0-9]/gi, '');
     const animClass = `caption-${seg.caption.animation || 'pop_scale'}`;
+    const boxStyle = seg.caption.box_style || 'none';
+    const fontScale = Math.min(1.4, Math.max(0.75, seg.caption.font_scale ?? 1));
+
+    const boxClass =
+      boxStyle === 'accent_box'
+        ? 'bg-[#EA580C] rounded-lg px-3.5 py-1.5 shadow-lg'
+        : boxStyle === 'dark_box'
+        ? 'bg-[#080B10]/85 border border-white/10 rounded-lg px-3.5 py-1.5 shadow-lg'
+        : 'px-4 py-2';
 
     return (
       <div
         key={`cap-${seg.segment_id}`}
-        className={`${animClass} text-center max-w-[88%] px-4 py-2`}
+        className={`${animClass} text-center max-w-[88%] ${boxClass}`}
       >
         <p
-          className={`font-display leading-tight tracking-tight [text-shadow:0_2px_10px_rgba(0,0,0,0.95)] ${
-            aspectMode === '9:16' ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'
-          } ${activePreset?.fontWeight || 'font-extrabold'} ${
-            activePreset?.captionCase === 'title' ? '' : 'uppercase'
-          }`}
-          style={{ color: primaryColor }}
+          className={`font-display leading-tight tracking-tight ${
+            boxStyle === 'none' ? '[text-shadow:0_2px_10px_rgba(0,0,0,0.95)]' : ''
+          } ${aspectMode === '9:16' ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'} ${
+            activePreset?.fontWeight || 'font-extrabold'
+          } ${activePreset?.captionCase === 'title' ? '' : 'uppercase'}`}
+          style={{
+            color: boxStyle === 'accent_box' ? '#FFFFFF' : primaryColor,
+            fontSize: fontScale !== 1 ? `${(fontScale * 100).toFixed(0)}%` : undefined,
+          }}
         >
           {words.map((word, idx) => {
             const cleanWord = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
@@ -574,7 +684,11 @@ export function PreviewMonitor({
             return (
               <span
                 key={`${word}-${idx}`}
-                style={isMatch ? { color: highlightColor } : undefined}
+                style={
+                  isMatch
+                    ? { color: boxStyle === 'accent_box' ? '#FEF08A' : highlightColor }
+                    : undefined
+                }
                 className={isMatch ? 'inline-block scale-[1.06] mx-1' : 'inline-block mx-1'}
               >
                 {word}
@@ -900,6 +1014,7 @@ export function PreviewMonitor({
         >
           {/* Stable GPU-accelerated Motion Layer — NEVER keyed by segment_id so <video> never remounts! */}
           <div ref={motionLayerRef} className="w-full h-full gpu-video-layer">
+            {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" />}
             {playbackVideoUrl && (
               <video
                 ref={videoRef}
@@ -919,13 +1034,17 @@ export function PreviewMonitor({
                   }
                 }}
                 onEnded={() => onPlayStateChange(false)}
+                style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
                 className={`w-full h-full object-cover ${hasCustomBrollVisible ? 'opacity-0' : 'opacity-100'}`}
               />
             )}
 
             {/* Attached Custom B-Roll Layer */}
             {hasCustomBrollVisible && attachedBroll && (
-              <div className="absolute inset-0">
+              <div
+                className="absolute inset-0"
+                style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
+              >
                 {attachedBroll.kind === 'video' ? (
                   <video
                     ref={brollVideoRef}
@@ -962,6 +1081,7 @@ export function PreviewMonitor({
                     alt="Pratinjau cutaway B-Roll studio"
                     referrerPolicy="no-referrer"
                     onError={() => setBrollImgError(true)}
+                    style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
                     className="w-full h-full object-cover"
                   />
                 )
@@ -976,12 +1096,13 @@ export function PreviewMonitor({
                   alt="Frame studio pembicara untuk pratinjau motion dan caption"
                   referrerPolicy="no-referrer"
                   onError={() => setCreatorImgError(true)}
+                  style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
                   className="w-full h-full object-cover"
                 />
               )
             )}
 
-            {/* 60fps Canvas Motion Graphic B-Roll Layer (Raymond Chin Explainer Templates) */}
+            {/* 60fps Canvas Motion Graphic B-Roll Layer */}
             <canvas
               ref={mgCanvasRef}
               style={{ opacity: 0 }}
@@ -989,11 +1110,18 @@ export function PreviewMonitor({
             />
           </div>
 
-          {/* Pure GPU opacity-only Glitch Flash Overlay (no filter readback!) */}
+          {/* Pure GPU opacity-only Glitch Flash Overlay */}
           <div
             ref={glitchOverlayRef}
             style={{ opacity: 0 }}
             className="pointer-events-none absolute inset-0 bg-gradient-to-b from-transparent via-[#EA580C]/40 to-[#38BDF8]/30 mix-blend-screen"
+          />
+
+          {/* Pure GPU opacity-only CapCut White Flash Transition Overlay */}
+          <div
+            ref={flashOverlayRef}
+            style={{ opacity: 0 }}
+            className="pointer-events-none absolute inset-0 bg-white"
           />
 
           {/* Measured Scrim for Caption Contrast */}
