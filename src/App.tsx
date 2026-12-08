@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, AlertCircle, Film, Sliders, FileCode2, ArrowRight } from 'lucide-react';
+import { Download, AlertCircle, Film, Sliders, FileCode2, ArrowRight, RotateCcw } from 'lucide-react';
 import {
   SAMPLE_BRIEFS,
+  type CaptionPosition,
   type EditingPlan,
   type EditSegment,
 } from './types/editor';
@@ -9,13 +10,42 @@ import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
 import { TimelineWorkbench } from './components/TimelineWorkbench';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
-import { serializePureJson, validateEditingPlan } from './utils/formatters';
+import {
+  recalculateSegmentTimeline,
+  serializePureJson,
+  validateEditingPlan,
+} from './utils/formatters';
 import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
 import { createManualEditingPlan } from './utils/manualStarterPlan';
 
 type WorkspaceTab = 'studio' | 'timeline' | 'json';
 
+const DRAFT_STORAGE_KEY = 'cutflow_studio_draft_v1';
+
+interface StoredDraft {
+  plan?: EditingPlan | null;
+  selectedStyle?: string;
+  transcript?: string;
+  visualContext?: string;
+  targetDuration?: number;
+  directorNotes?: string;
+  selectedSegmentId?: number | null;
+}
+
+function loadSavedDraft(): StoredDraft {
+  try {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredDraft;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
+  const initialDraft = useMemo(() => loadSavedDraft(), []);
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
   const [inputMode, setInputMode] = useState<InputMode>('video');
 
@@ -25,28 +55,58 @@ export default function App() {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
 
-  // Transcript / brief state (pre-populated with first Indonesian sample brief for instant testing)
-  const [transcript, setTranscript] = useState<string>(SAMPLE_BRIEFS[0].transcript);
-  const [visualContext, setVisualContext] = useState<string>(SAMPLE_BRIEFS[0].visualContext);
-  const [targetDuration, setTargetDuration] = useState<number>(SAMPLE_BRIEFS[0].durationSec);
+  // Transcript / brief state (restored from draft or first Indonesian sample brief)
+  const [transcript, setTranscript] = useState<string>(
+    initialDraft.transcript || SAMPLE_BRIEFS[0].transcript
+  );
+  const [visualContext, setVisualContext] = useState<string>(
+    initialDraft.visualContext || SAMPLE_BRIEFS[0].visualContext
+  );
+  const [targetDuration, setTargetDuration] = useState<number>(
+    typeof initialDraft.targetDuration === 'number'
+      ? initialDraft.targetDuration
+      : SAMPLE_BRIEFS[0].durationSec
+  );
 
   // Editing parameters
-  const [selectedStyle, setSelectedStyle] = useState<string>('viral_retention');
-  const [directorNotes, setDirectorNotes] = useState<string>('');
+  const [selectedStyle, setSelectedStyle] = useState<string>(
+    initialDraft.selectedStyle || 'viral_retention'
+  );
+  const [directorNotes, setDirectorNotes] = useState<string>(initialDraft.directorNotes || '');
 
   // Analysis & Playback state
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [analysisStatus, setAnalysisStatus] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [plan, setPlan] = useState<EditingPlan | null>(null);
+  const [plan, setPlan] = useState<EditingPlan | null>(initialDraft.plan ?? null);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [selectedSegmentId, setSelectedSegmentId] = useState<number | null>(null);
+  const [selectedSegmentId, setSelectedSegmentId] = useState<number | null>(
+    initialDraft.selectedSegmentId ?? initialDraft.plan?.segments?.[0]?.segment_id ?? null
+  );
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const seekSeqRef = useRef<number>(0);
   const [brollAssets, setBrollAssets] = useState<Record<number, BRollAsset>>({});
   const brollAssetsRef = useRef<Record<number, BRollAsset>>({});
   brollAssetsRef.current = brollAssets;
+
+  // Persist editing plan and brief draft locally so page reloads never lose progress
+  useEffect(() => {
+    try {
+      const payload: StoredDraft = {
+        plan,
+        selectedStyle,
+        transcript,
+        visualContext,
+        targetDuration,
+        directorNotes,
+        selectedSegmentId,
+      };
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, selectedSegmentId]);
 
   // Manage Object URL lifecycle cleanly
   useEffect(() => {
@@ -178,63 +238,126 @@ export default function App() {
   const uploadVideoToGeminiResumable = async (
     file: File
   ): Promise<{ fileName: string; fileUri: string; mimeType: string }> => {
-    // 2 MiB exact multiple of 256 KiB (required by Google Resumable Upload) -> ~2.67 MB JSON (< 4.5 MB Vercel limit)
-    const CHUNK_SIZE = 2 * 1024 * 1024;
+    const FALLBACK_CHUNK_SIZE = 2 * 1024 * 1024;
     const maxBytes = 150 * 1024 * 1024;
     if (file.size > maxBytes) {
       throw new Error('Ukuran file melebihi batas maksimum 150 MB.');
     }
 
-    setAnalysisStatus('Menyiapkan sesi unggahan video...');
-    const initRes = await fetchApiJson(
-      '/api/gemini-upload-init',
-      {
-        file_name: file.name,
-        mime_type: file.type || 'video/mp4',
-        total_size: file.size,
-      },
-      'inisialisasi unggahan'
-    );
-    if (!initRes.ok || typeof initRes.data.uploadToken !== 'string') {
-      throw new Error(String(initRes.data.error || 'Gagal memulai unggahan video.'));
-    }
+    const startUploadSession = async () => {
+      setAnalysisStatus('Menyiapkan sesi unggahan video...');
+      const initRes = await fetchApiJson(
+        '/api/gemini-upload-init',
+        {
+          file_name: file.name,
+          mime_type: file.type || 'video/mp4',
+          total_size: file.size,
+        },
+        'inisialisasi unggahan'
+      );
+      if (!initRes.ok || typeof initRes.data.uploadToken !== 'string') {
+        throw new Error(String(initRes.data.error || 'Gagal memulai unggahan video.'));
+      }
+      return {
+        uploadToken: initRes.data.uploadToken,
+        uploadUrl: typeof initRes.data.uploadUrl === 'string' ? initRes.data.uploadUrl : '',
+        chunkGranularity: Number(initRes.data.chunkGranularity) || 8 * 1024 * 1024,
+      };
+    };
 
-    const uploadToken = initRes.data.uploadToken;
-    let offset = 0;
+    const session = await startUploadSession();
     let finalFileName = '';
     let finalFileUri = '';
     let finalMimeType = file.type || 'video/mp4';
     let finalState = 'PROCESSING';
 
-    while (offset < file.size) {
-      const end = Math.min(file.size, offset + CHUNK_SIZE);
-      const isFinal = end >= file.size;
-      const slice = file.slice(offset, end);
-      const chunkBase64 = await blobToBase64(slice);
+    let usedDirectUpload = false;
+    if (session.uploadUrl) {
+      try {
+        const directChunkSize = Math.max(256 * 1024, session.chunkGranularity);
+        let offset = 0;
 
-      const chunkRes = await fetchApiJson(
-        '/api/gemini-upload-chunk',
-        {
-          upload_token: uploadToken,
-          offset,
-          is_final: isFinal,
-          chunk_base64: chunkBase64,
-        },
-        'mengunggah potongan video'
-      );
-      if (!chunkRes.ok) {
-        throw new Error(String(chunkRes.data.error || 'Gagal mengunggah potongan video.'));
+        while (offset < file.size) {
+          const end = Math.min(file.size, offset + directChunkSize);
+          const slice = file.slice(offset, end);
+
+          const directRes = await fetch(session.uploadUrl, {
+            method: 'POST',
+            headers: {
+              'X-Goog-Upload-Offset': String(offset),
+              'X-Goog-Upload-Command': 'upload',
+            },
+            body: slice,
+          });
+
+          if (!directRes.ok) {
+            throw new Error(`Direct chunk upload failed (${directRes.status})`);
+          }
+
+          offset = end;
+          const pct = Math.round((offset / file.size) * 100);
+          setAnalysisStatus(`Mengunggah video ${pct}%...`);
+        }
+
+        setAnalysisStatus('Menyelesaikan sesi unggahan video...');
+        const resolveRes = await fetchApiJson(
+          '/api/gemini-upload-chunk',
+          {
+            upload_token: session.uploadToken,
+            offset: file.size,
+            is_final: true,
+            resolve_only: true,
+          },
+          'finalisasi unggahan video'
+        );
+        if (!resolveRes.ok) {
+          throw new Error(String(resolveRes.data.error || 'Gagal memfinalisasi unggahan video.'));
+        }
+
+        finalFileName = String(resolveRes.data.fileName || '');
+        finalFileUri = String(resolveRes.data.fileUri || '');
+        finalMimeType = String(resolveRes.data.mimeType || finalMimeType);
+        finalState = String(resolveRes.data.state || 'PROCESSING');
+        usedDirectUpload = true;
+      } catch (err) {
+        console.warn('Direct 8 MiB resumable upload unavailable, falling back to 2 MiB server proxy:', err);
       }
+    }
 
-      offset = end;
-      const pct = Math.round((offset / file.size) * 100);
-      setAnalysisStatus(`Mengunggah video ${pct}%...`);
+    if (!usedDirectUpload) {
+      // Fallback: 2 MiB exact multiple of 256 KiB via /api/gemini-upload-chunk (~2.67 MB JSON < 4.5 MB Vercel limit)
+      const fallbackSession = await startUploadSession();
+      let offset = 0;
+      while (offset < file.size) {
+        const end = Math.min(file.size, offset + FALLBACK_CHUNK_SIZE);
+        const isFinal = end >= file.size;
+        const slice = file.slice(offset, end);
+        const chunkBase64 = await blobToBase64(slice);
 
-      if (isFinal) {
-        finalFileName = String(chunkRes.data.fileName || '');
-        finalFileUri = String(chunkRes.data.fileUri || '');
-        finalMimeType = String(chunkRes.data.mimeType || finalMimeType);
-        finalState = String(chunkRes.data.state || 'PROCESSING');
+        const chunkRes = await fetchApiJson(
+          '/api/gemini-upload-chunk',
+          {
+            upload_token: fallbackSession.uploadToken,
+            offset,
+            is_final: isFinal,
+            chunk_base64: chunkBase64,
+          },
+          'mengunggah potongan video'
+        );
+        if (!chunkRes.ok) {
+          throw new Error(String(chunkRes.data.error || 'Gagal mengunggah potongan video.'));
+        }
+
+        offset = end;
+        const pct = Math.round((offset / file.size) * 100);
+        setAnalysisStatus(`Mengunggah video ${pct}%...`);
+
+        if (isFinal) {
+          finalFileName = String(chunkRes.data.fileName || '');
+          finalFileUri = String(chunkRes.data.fileUri || '');
+          finalMimeType = String(chunkRes.data.mimeType || finalMimeType);
+          finalState = String(chunkRes.data.state || 'PROCESSING');
+        }
       }
     }
 
@@ -363,6 +486,209 @@ export default function App() {
       };
     });
   };
+
+  const remapBrollAssetsByOldIds = (oldIdsInNewOrder: Array<number | null>) => {
+    setBrollAssets((prev) => {
+      const next: Record<number, BRollAsset> = {};
+      const keptOldIds = new Set<number>();
+      oldIdsInNewOrder.forEach((oldId, idx) => {
+        if (oldId !== null && prev[oldId]) {
+          next[idx + 1] = prev[oldId];
+          keptOldIds.add(oldId);
+        }
+      });
+      Object.entries(prev).forEach(([idStr, asset]) => {
+        if (!keptOldIds.has(Number(idStr))) {
+          URL.revokeObjectURL(asset.url);
+        }
+      });
+      return next;
+    });
+  };
+
+  const handleChangeSegmentDuration = (segmentId: number, nextDuration: number) => {
+    setPlan((prev) => {
+      if (!prev) return prev;
+      const updated = prev.segments.map((seg) =>
+        seg.segment_id === segmentId ? { ...seg, duration: nextDuration } : seg
+      );
+      const { segments, totalDuration } = recalculateSegmentTimeline(updated);
+      return {
+        ...prev,
+        total_duration_sec: totalDuration,
+        segments,
+      };
+    });
+  };
+
+  const handleInsertSegmentAfter = (segmentId: number) => {
+    if (!plan) return;
+    const idx = plan.segments.findIndex((s) => s.segment_id === segmentId);
+    if (idx < 0) return;
+
+    const newSeg: EditSegment = {
+      segment_id: 0,
+      start_time: 0,
+      end_time: 3,
+      duration: 3,
+      transcript_excerpt: 'Segmen tambahan — sunting teks ucapan dan caption di Inspektor.',
+      intonation_mood: 'transisi',
+      caption: {
+        text: 'POIN BARU INI',
+        highlight_word: 'BARU',
+        animation: 'pop_scale',
+        position: plan.segments[idx].caption.position,
+      },
+      camera_motion: {
+        type: 'zoom_in',
+        intensity: 0.6,
+        trigger_reason: 'Segmen sisipan manual.',
+      },
+      b_roll: {
+        needed: false,
+        stock_search_query_en: '',
+        visual_note: 'Kamera pembicara utama.',
+        motion_graphic: {
+          template: 'none',
+          kicker: '',
+          title: '',
+          highlight_text: '',
+          metric_value: '',
+          metric_label: '',
+          chart_direction: 'up',
+          compare_left: '',
+          compare_right: '',
+        },
+      },
+      sfx: {
+        type: 'whoosh',
+        sync_point: 'start',
+        volume_db: -8,
+      },
+    };
+
+    const rawNext = [
+      ...plan.segments.slice(0, idx + 1),
+      newSeg,
+      ...plan.segments.slice(idx + 1),
+    ];
+    const oldIdsInNewOrder: Array<number | null> = [
+      ...plan.segments.slice(0, idx + 1).map((s) => s.segment_id),
+      null,
+      ...plan.segments.slice(idx + 1).map((s) => s.segment_id),
+    ];
+    const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
+    remapBrollAssetsByOldIds(oldIdsInNewOrder);
+    setPlan({ ...plan, total_duration_sec: totalDuration, segments });
+    const inserted = segments[idx + 1];
+    if (inserted) {
+      setSelectedSegmentId(inserted.segment_id);
+      handleRequestSeek(inserted.start_time + 0.01, inserted.segment_id);
+    }
+  };
+
+  const handleDuplicateSegment = (segmentId: number) => {
+    if (!plan) return;
+    const idx = plan.segments.findIndex((s) => s.segment_id === segmentId);
+    if (idx < 0) return;
+
+    const source = plan.segments[idx];
+    const copySeg: EditSegment = JSON.parse(JSON.stringify(source)) as EditSegment;
+    const rawNext = [
+      ...plan.segments.slice(0, idx + 1),
+      copySeg,
+      ...plan.segments.slice(idx + 1),
+    ];
+    const oldIdsInNewOrder: Array<number | null> = [
+      ...plan.segments.slice(0, idx + 1).map((s) => s.segment_id),
+      null,
+      ...plan.segments.slice(idx + 1).map((s) => s.segment_id),
+    ];
+    const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
+    remapBrollAssetsByOldIds(oldIdsInNewOrder);
+    setPlan({ ...plan, total_duration_sec: totalDuration, segments });
+    const duplicated = segments[idx + 1];
+    if (duplicated) {
+      setSelectedSegmentId(duplicated.segment_id);
+      handleRequestSeek(duplicated.start_time + 0.01, duplicated.segment_id);
+    }
+  };
+
+  const handleDeleteSegment = (segmentId: number) => {
+    if (!plan || plan.segments.length <= 1) return;
+    const idx = plan.segments.findIndex((s) => s.segment_id === segmentId);
+    if (idx < 0) return;
+
+    const remaining = plan.segments.filter((s) => s.segment_id !== segmentId);
+    const oldIdsInNewOrder = remaining.map((s) => s.segment_id);
+    const { segments, totalDuration } = recalculateSegmentTimeline(remaining);
+    remapBrollAssetsByOldIds(oldIdsInNewOrder);
+    setPlan({ ...plan, total_duration_sec: totalDuration, segments });
+    const nextFocus = segments[Math.min(idx, segments.length - 1)];
+    if (nextFocus) {
+      setSelectedSegmentId(nextFocus.segment_id);
+      handleRequestSeek(nextFocus.start_time + 0.01, nextFocus.segment_id);
+    }
+  };
+
+  const handleApplyCaptionPositionToAll = (position: CaptionPosition) => {
+    setPlan((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        segments: prev.segments.map((seg) => ({
+          ...seg,
+          caption: { ...seg.caption, position },
+        })),
+      };
+    });
+  };
+
+  const handleResetDraft = () => {
+    setIsPlaying(false);
+    Object.values(brollAssetsRef.current).forEach((asset) => {
+      URL.revokeObjectURL(asset.url);
+    });
+    setBrollAssets({});
+    setPlan(null);
+    setSelectedSegmentId(null);
+    setErrorMsg(null);
+    setActiveTab('studio');
+    try {
+      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Studio keyboard shortcuts: Space (Play/Pause), ArrowLeft / ArrowRight (Step Segment)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      if (e.code === 'Space' && tag !== 'BUTTON' && activeTab === 'studio' && (plan || videoUrl)) {
+        e.preventDefault();
+        setIsPlaying((prev) => !prev);
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && plan && plan.segments.length > 0) {
+        e.preventDefault();
+        const dir = e.key === 'ArrowLeft' ? -1 : 1;
+        const currIdx = selectedSegmentId
+          ? plan.segments.findIndex((s) => s.segment_id === selectedSegmentId)
+          : 0;
+        const nextIdx = Math.max(0, Math.min(plan.segments.length - 1, currIdx + dir));
+        const nextSeg = plan.segments[nextIdx];
+        if (nextSeg) {
+          handleRequestSeek(nextSeg.start_time + 0.01, nextSeg.segment_id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, plan, videoUrl, selectedSegmentId, handleRequestSeek]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
     setBrollAssets((prev) => {
@@ -669,13 +995,23 @@ export default function App() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setActiveTab(activeTab === 'json' ? 'studio' : 'json')}
-                  className="text-xs font-medium text-[#EA580C] hover:text-[#F97316] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {activeTab === 'json' ? 'Kembali ke Studio' : 'Lihat JSON Murni'}
-                </button>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleResetDraft}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset Draf
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(activeTab === 'json' ? 'studio' : 'json')}
+                    className="text-xs font-medium text-[#EA580C] hover:text-[#F97316] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {activeTab === 'json' ? 'Kembali ke Studio' : 'Lihat JSON Murni'}
+                  </button>
+                </div>
               </div>
 
               {activeTab === 'studio' && (
@@ -705,6 +1041,11 @@ export default function App() {
                       }
                     }}
                     onUpdateSegment={handleUpdateSegment}
+                    onChangeSegmentDuration={handleChangeSegmentDuration}
+                    onInsertSegmentAfter={handleInsertSegmentAfter}
+                    onDuplicateSegment={handleDuplicateSegment}
+                    onDeleteSegment={handleDeleteSegment}
+                    onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
                     brollAssets={brollAssets}
                     onAttachBroll={handleAttachBroll}
                   />
@@ -722,6 +1063,11 @@ export default function App() {
                     }
                   }}
                   onUpdateSegment={handleUpdateSegment}
+                  onChangeSegmentDuration={handleChangeSegmentDuration}
+                  onInsertSegmentAfter={handleInsertSegmentAfter}
+                  onDuplicateSegment={handleDuplicateSegment}
+                  onDeleteSegment={handleDeleteSegment}
+                  onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
                   brollAssets={brollAssets}
                   onAttachBroll={handleAttachBroll}
                 />

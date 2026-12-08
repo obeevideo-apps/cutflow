@@ -1,4 +1,4 @@
-import type { EditingPlan } from '../types/editor';
+import type { EditingPlan, EditSegment } from '../types/editor';
 
 export function formatTimecode(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -21,6 +21,32 @@ export function countWords(text: string): number {
 
 export function serializePureJson(plan: EditingPlan, minified = false): string {
   return minified ? JSON.stringify(plan) : JSON.stringify(plan, null, 2);
+}
+
+export function recalculateSegmentTimeline(rawSegments: EditSegment[]): {
+  segments: EditSegment[];
+  totalDuration: number;
+} {
+  let cursor = 0;
+  const segments = rawSegments.map((seg, index) => {
+    const safeDuration = Number(
+      Math.min(10, Math.max(1, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
+    );
+    const startTime = Number(cursor.toFixed(2));
+    const endTime = Number((startTime + safeDuration).toFixed(2));
+    cursor = endTime;
+    return {
+      ...seg,
+      segment_id: index + 1,
+      start_time: startTime,
+      end_time: endTime,
+      duration: safeDuration,
+    };
+  });
+  return {
+    segments,
+    totalDuration: Number(cursor.toFixed(2)),
+  };
 }
 
 export interface PlanValidationSummary {

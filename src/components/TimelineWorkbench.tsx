@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Volume2, Film, Move, Type as TypeIcon, Layers, Upload, X } from 'lucide-react';
+import { Volume2, Film, Move, Type as TypeIcon, Layers, Upload, X, Plus, Copy, Trash2 } from 'lucide-react';
 import type {
   BRollMotionGraphic,
   CameraMotionType,
@@ -23,6 +23,11 @@ interface TimelineWorkbenchProps {
   selectedSegmentId: number | null;
   onSelectSegment: (segmentId: number, seekTime?: number) => void;
   onUpdateSegment: (segmentId: number, updater: (seg: EditSegment) => EditSegment) => void;
+  onChangeSegmentDuration: (segmentId: number, duration: number) => void;
+  onInsertSegmentAfter: (segmentId: number) => void;
+  onDuplicateSegment: (segmentId: number) => void;
+  onDeleteSegment: (segmentId: number) => void;
+  onApplyCaptionPositionToAll: (position: CaptionPosition) => void;
   brollAssets: Record<number, BRollAsset>;
   onAttachBroll: (segmentId: number, file: File | null) => void;
 }
@@ -89,6 +94,11 @@ export function TimelineWorkbench({
   selectedSegmentId,
   onSelectSegment,
   onUpdateSegment,
+  onChangeSegmentDuration,
+  onInsertSegmentAfter,
+  onDuplicateSegment,
+  onDeleteSegment,
+  onApplyCaptionPositionToAll,
   brollAssets,
   onAttachBroll,
 }: TimelineWorkbenchProps) {
@@ -336,16 +346,61 @@ export function TimelineWorkbench({
                 {selectedSegment.duration.toFixed(2)}s · {selectedSegment.intonation_mood}
               </p>
             </div>
-            {selectedSegment.sfx.type !== 'none' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#242E3F] bg-[#11161F] text-xs text-[#94A3B8]">
+                <span>Durasi</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  step={0.25}
+                  value={selectedSegment.duration}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val) && val >= 1) {
+                      onChangeSegmentDuration(selectedSegment.segment_id, val);
+                    }
+                  }}
+                  className="w-14 bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                />
+                <span>s</span>
+              </label>
               <button
                 type="button"
-                onClick={() => playSfxCue(selectedSegment.sfx.type, selectedSegment.sfx.volume_db)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-xs font-medium text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => onInsertSegmentAfter(selectedSegment.segment_id)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Volume2 className="w-3.5 h-3.5 text-[#F59E0B]" />
-                Putar SFX ({selectedSegment.sfx.type})
+                <Plus className="w-3.5 h-3.5" />
+                Sisipkan
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => onDuplicateSegment(selectedSegment.segment_id)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Duplikat
+              </button>
+              <button
+                type="button"
+                disabled={plan.segments.length <= 1}
+                onClick={() => onDeleteSegment(selectedSegment.segment_id)}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-40 text-xs font-medium text-[#94A3B8] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus
+              </button>
+              {selectedSegment.sfx.type !== 'none' && (
+                <button
+                  type="button"
+                  onClick={() => playSfxCue(selectedSegment.sfx.type, selectedSegment.sfx.volume_db)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-xs font-medium text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  Putar SFX ({selectedSegment.sfx.type})
+                </button>
+              )}
+            </div>
           </div>
 
           {selectedSegment.transcript_excerpt && (
@@ -441,6 +496,13 @@ export function TimelineWorkbench({
                   </select>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
+                className="text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
+              >
+                Terapkan posisi ({selectedSegment.caption.position}) ke semua segmen
+              </button>
             </div>
 
             {/* Camera Motion Controls */}

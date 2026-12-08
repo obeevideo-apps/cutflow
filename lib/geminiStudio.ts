@@ -507,7 +507,7 @@ export async function startGeminiResumableUpload(params: {
   fileName: string;
   mimeType: string;
   totalSize: number;
-}): Promise<{ uploadToken: string }> {
+}): Promise<{ uploadToken: string; uploadUrl: string; chunkGranularity: number }> {
   const mimeType = String(params.mimeType || 'video/mp4').trim();
   const fileName = String(params.fileName || 'video.mp4').slice(0, 120);
   const totalSize = Number(params.totalSize || 0);
@@ -555,14 +555,26 @@ export async function startGeminiResumableUpload(params: {
     throw new Error('Server Gemini tidak mengembalikan URL sesi unggahan.');
   }
 
-  return { uploadToken: signUploadUrl(uploadUrl) };
+  const rawGranularity = Number(res.headers.get('x-goog-upload-chunk-granularity') || 0);
+  const EIGHT_MIB = 8 * 1024 * 1024;
+  const chunkGranularity =
+    Number.isFinite(rawGranularity) && rawGranularity >= 256 * 1024
+      ? rawGranularity
+      : EIGHT_MIB;
+
+  return {
+    uploadToken: signUploadUrl(uploadUrl),
+    uploadUrl,
+    chunkGranularity,
+  };
 }
 
 export async function forwardGeminiResumableChunk(params: {
   uploadToken: string;
   offset: number;
   isFinal: boolean;
-  chunkBase64: string;
+  resolveOnly?: boolean;
+  chunkBase64?: string;
 }): Promise<{
   ok: true;
   uploadStatus: string;
@@ -577,6 +589,45 @@ export async function forwardGeminiResumableChunk(params: {
     const err = new Error('Offset potongan unggahan tidak valid.');
     (err as unknown as { status: number }).status = 400;
     throw err;
+  }
+
+  if (params.resolveOnly) {
+    const finalizeRes = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: {
+        'User-Agent': 'aistudio-build',
+        'Content-Length': '0',
+        'X-Goog-Upload-Offset': String(offset),
+        'X-Goog-Upload-Command': 'finalize',
+      },
+    });
+
+    if (!finalizeRes.ok) {
+      const errText = await finalizeRes.text();
+      const err = new Error(
+        errText || `Gagal menyelesaikan sesi unggahan di Gemini (${finalizeRes.status}).`
+      );
+      (err as unknown as { status: number }).status = finalizeRes.status;
+      throw err;
+    }
+
+    const uploadStatus = finalizeRes.headers.get('x-goog-upload-status') || 'final';
+    const data = (await finalizeRes.json()) as {
+      file?: { name?: string; uri?: string; mimeType?: string; state?: string };
+    };
+    const file = data?.file;
+    if (!file?.name || !file?.uri) {
+      throw new Error('Server Gemini tidak mengembalikan referensi file setelah finalisasi.');
+    }
+
+    return {
+      ok: true,
+      uploadStatus,
+      fileName: file.name,
+      fileUri: file.uri,
+      mimeType: file.mimeType || 'video/mp4',
+      state: file.state || 'PROCESSING',
+    };
   }
 
   const chunk = Buffer.from(String(params.chunkBase64 || ''), 'base64');

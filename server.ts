@@ -45,6 +45,7 @@ async function startServer() {
         uploadToken: String(body.upload_token || ''),
         offset: Number(body.offset ?? 0),
         isFinal: Boolean(body.is_final),
+        resolveOnly: Boolean(body.resolve_only),
         chunkBase64: String(body.chunk_base64 || ''),
       });
       res.json(result);
