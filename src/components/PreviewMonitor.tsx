@@ -1,0 +1,1134 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  Film,
+  Copy,
+  Check,
+  Monitor,
+  Smartphone,
+  Clapperboard,
+  Download,
+  Loader2,
+  X,
+  Subtitles,
+  Zap,
+} from 'lucide-react';
+import type { EditingPlan, EditSegment } from '../types/editor';
+import { STYLE_PRESETS } from '../types/editor';
+import { formatFileSize, formatTimecode } from '../utils/formatters';
+import { playSfxCue } from '../utils/sfxEngine';
+import { playbackBus } from '../utils/playbackBus';
+import { generatePreviewProxy, type ProxyPreset } from '../utils/proxyGenerator';
+import {
+  renderEditedVideo,
+  type BRollAsset,
+  type RenderResult,
+} from '../utils/videoRenderer';
+import {
+  drawMotionGraphicBRoll,
+  hasActiveMotionGraphic,
+} from '../utils/brollMotionGraphics';
+
+const DEMO_CREATOR_FRAME = '/src/assets/images/demo_creator_frame_1796439966328.jpg';
+const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
+
+export interface SeekRequest {
+  time: number;
+  seq: number;
+}
+
+interface PreviewMonitorProps {
+  videoUrl: string | null;
+  videoFileSize?: number | null;
+  plan: EditingPlan | null;
+  isPlaying: boolean;
+  seekRequest: SeekRequest | null;
+  onPlayStateChange: (playing: boolean) => void;
+  onVideoDurationDetected: (duration: number) => void;
+  activeSegment: EditSegment | null;
+  onActiveSegmentChange: (segmentId: number) => void;
+  onRequestSeek: (time: number, segmentId?: number) => void;
+  brollAssets: Record<number, BRollAsset>;
+  onDownloadSrt: () => void;
+  onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
+}
+
+function findSegmentAtTime(plan: EditingPlan | null, t: number): EditSegment | null {
+  if (!plan || plan.segments.length === 0) return null;
+  for (let i = 0; i < plan.segments.length; i++) {
+    const s = plan.segments[i];
+    if (t >= s.start_time && t < s.end_time) return s;
+  }
+  return t >= plan.segments[plan.segments.length - 1].end_time
+    ? plan.segments[plan.segments.length - 1]
+    : plan.segments[0];
+}
+
+function applyMotionTransform(
+  el: HTMLDivElement | null,
+  glitchOverlay: HTMLDivElement | null,
+  seg: EditSegment | null,
+  t: number
+) {
+  if (!el) return;
+  if (!seg || seg.camera_motion.type === 'static') {
+    el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+    if (glitchOverlay) glitchOverlay.style.opacity = '0';
+    return;
+  }
+
+  const segElapsed = Math.max(0, t - seg.start_time);
+  const progress = Math.min(1, segElapsed / Math.max(seg.duration, 0.2));
+  const easeOut = 1 - Math.pow(1 - progress, 3);
+  const intensity = Math.min(1, Math.max(0.2, seg.camera_motion.intensity));
+
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let rot = 0;
+  let glitchOpacity = 0;
+
+  switch (seg.camera_motion.type) {
+    case 'zoom_in':
+      scale = 1 + 0.14 * intensity * easeOut;
+      break;
+    case 'zoom_out':
+      scale = 1 + 0.14 * intensity * (1 - easeOut);
+      break;
+    case 'shake': {
+      const decay = Math.max(0, 1 - segElapsed / 0.8);
+      scale = 1.05;
+      tx = Math.sin(segElapsed * 44) * 7 * intensity * decay;
+      ty = Math.cos(segElapsed * 52) * 5 * intensity * decay;
+      rot = Math.sin(segElapsed * 38) * 0.9 * intensity * decay;
+      break;
+    }
+    case 'glitch': {
+      scale = 1.03;
+      const pulse = (segElapsed % 0.85) < 0.16;
+      if (pulse) {
+        tx = (Math.sin(segElapsed * 110) > 0 ? 1 : -1) * 6 * intensity;
+        glitchOpacity = 0.22;
+      }
+      break;
+    }
+  }
+
+  el.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(4)}) rotate(${rot.toFixed(2)}deg)`;
+  if (glitchOverlay) {
+    glitchOverlay.style.opacity = String(glitchOpacity);
+  }
+}
+
+export function PreviewMonitor({
+  videoUrl,
+  videoFileSize,
+  plan,
+  isPlaying,
+  seekRequest,
+  onPlayStateChange,
+  onVideoDurationDetected,
+  activeSegment,
+  onActiveSegmentChange,
+  onRequestSeek,
+  brollAssets,
+  onDownloadSrt,
+  onProxyFileReady,
+}: PreviewMonitorProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const brollVideoRef = useRef<HTMLVideoElement | null>(null);
+  const mgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const motionLayerRef = useRef<HTMLDivElement | null>(null);
+  const glitchOverlayRef = useRef<HTMLDivElement | null>(null);
+  const scrubberRef = useRef<HTMLInputElement | null>(null);
+  const overlayTimecodeRef = useRef<HTMLDivElement | null>(null);
+  const barTimecodeRef = useRef<HTMLSpanElement | null>(null);
+
+  const planRef = useRef<EditingPlan | null>(plan);
+  planRef.current = plan;
+  const brollAssetsRef = useRef<Record<number, BRollAsset>>(brollAssets);
+  brollAssetsRef.current = brollAssets;
+  const sfxEnabledRef = useRef(true);
+  const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
+  const lastSfxSegIdRef = useRef<number | null>(null);
+  const isScrubbingRef = useRef(false);
+  const virtualTimeRef = useRef(0);
+
+  const abortRenderRef = useRef<AbortController | null>(null);
+  const abortProxyRef = useRef<AbortController | null>(null);
+
+  const [aspectMode, setAspectMode] = useState<'16:9' | '9:16'>('16:9');
+  const aspectModeRef = useRef<'16:9' | '9:16'>(aspectMode);
+  aspectModeRef.current = aspectMode;
+  const [sfxEnabled, setSfxEnabled] = useState(true);
+  sfxEnabledRef.current = sfxEnabled;
+  const [showBrollPreview, setShowBrollPreview] = useState(true);
+  const showBrollPreviewRef = useRef(true);
+  showBrollPreviewRef.current = showBrollPreview;
+  const [copiedQuery, setCopiedQuery] = useState(false);
+  const [creatorImgError, setCreatorImgError] = useState(false);
+  const [brollImgError, setBrollImgError] = useState(false);
+  const [videoRes, setVideoRes] = useState<{ w: number; h: number } | null>(null);
+  const [detectedDuration, setDetectedDuration] = useState<number>(18);
+
+  // Preview quality & compressed proxy state (original footage is ALWAYS preserved for final render)
+  const [previewQuality, setPreviewQuality] = useState<'original' | ProxyPreset>('original');
+  const [proxyCache, setProxyCache] = useState<
+    Partial<Record<ProxyPreset, { url: string; file: File; sizeBytes: number }>>
+  >({});
+  const proxyCacheRef = useRef(proxyCache);
+  proxyCacheRef.current = proxyCache;
+  const [buildingPreset, setBuildingPreset] = useState<ProxyPreset | null>(null);
+  const [proxyProgress, setProxyProgress] = useState(0);
+  const [proxyError, setProxyError] = useState<string | null>(null);
+
+  // Render pipeline state
+  const [isRendering, setIsRendering] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
+  const [renderTimeSec, setRenderTimeSec] = useState(0);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderedResult, setRenderedResult] = useState<RenderResult | null>(null);
+
+  const totalDuration = plan?.total_duration_sec || detectedDuration || 18;
+  const totalDurationRef = useRef(totalDuration);
+  totalDurationRef.current = totalDuration;
+
+  const activeProxyEntry =
+    previewQuality === 'original' ? undefined : proxyCache[previewQuality];
+  const useProxy = Boolean(activeProxyEntry);
+  const isBuildingProxy = buildingPreset !== null;
+  const playbackVideoUrl = activeProxyEntry ? activeProxyEntry.url : videoUrl;
+
+  // Reset proxies when user uploads a new video file
+  useEffect(() => {
+    abortProxyRef.current?.abort();
+    Object.values(proxyCacheRef.current).forEach((entry) => {
+      if (entry?.url) URL.revokeObjectURL(entry.url);
+    });
+    setProxyCache({});
+    setPreviewQuality('original');
+    setBuildingPreset(null);
+    setProxyError(null);
+    setVideoRes(null);
+    onProxyFileReady?.(null, null);
+    virtualTimeRef.current = 0;
+    playbackBus.emit(0);
+  }, [videoUrl, onProxyFileReady]);
+
+  // Cleanup URLs and controllers on unmount
+  useEffect(() => {
+    return () => {
+      abortRenderRef.current?.abort();
+      abortProxyRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (renderedResult?.url) URL.revokeObjectURL(renderedResult.url);
+    };
+  }, [renderedResult]);
+
+  // Helper to update DOM time indicators directly without React re-renders
+  const updateTimeDom = (t: number) => {
+    const dur = totalDurationRef.current;
+    const clamped = Math.max(0, Math.min(dur, t));
+    const tc = formatTimecode(clamped);
+    if (overlayTimecodeRef.current) {
+      overlayTimecodeRef.current.textContent = `${tc} / ${formatTimecode(dur)}`;
+    }
+    if (barTimecodeRef.current) {
+      barTimecodeRef.current.textContent = tc;
+    }
+    if (scrubberRef.current && !isScrubbingRef.current) {
+      scrubberRef.current.value = String(clamped);
+    }
+    playbackBus.emit(clamped);
+  };
+
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  // Direct Canvas renderer for Raymond Chin-style Motion Graphic B-Roll (60fps, zero React re-renders)
+  const renderMotionGraphicPreview = (seg: EditSegment | null, t: number) => {
+    const canvas = mgCanvasRef.current;
+    if (!canvas) return;
+    const attached = seg ? brollAssetsRef.current[seg.segment_id] : undefined;
+    const shouldShow = Boolean(
+      showBrollPreviewRef.current && seg && !attached && hasActiveMotionGraphic(seg)
+    );
+    if (!shouldShow || !seg) {
+      canvas.style.opacity = '0';
+      return;
+    }
+
+    const targetW = aspectModeRef.current === '9:16' ? 540 : 960;
+    const targetH = aspectModeRef.current === '9:16' ? 960 : 540;
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const currentPlan = planRef.current;
+    const preset = STYLE_PRESETS.find((p) => p.id === currentPlan?.selected_style);
+    const accent = currentPlan?.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
+    const rawElapsed = Math.max(0, t - seg.start_time);
+    const segElapsed = isPlayingRef.current ? rawElapsed : Math.max(rawElapsed, 0.95);
+
+    drawMotionGraphicBRoll(ctx, seg, segElapsed, targetW, targetH, accent);
+    canvas.style.opacity = '1';
+  };
+
+  // Explicit imperative seek (ONLY runs when user clicks timeline, step buttons, or reset)
+  useEffect(() => {
+    if (!seekRequest) return;
+    const clamped = Math.max(0, Math.min(totalDurationRef.current, seekRequest.time));
+    virtualTimeRef.current = clamped;
+    const video = videoRef.current;
+    if (video && playbackVideoUrl) {
+      try {
+        video.currentTime = clamped;
+      } catch {
+        // Ignore if metadata not yet loaded
+      }
+    }
+    updateTimeDom(clamped);
+    const seg = findSegmentAtTime(planRef.current, clamped);
+    applyMotionTransform(motionLayerRef.current, glitchOverlayRef.current, seg, clamped);
+    renderMotionGraphicPreview(seg, clamped);
+    if (seg && seg.segment_id !== activeSegIdRef.current) {
+      activeSegIdRef.current = seg.segment_id;
+      onActiveSegmentChange(seg.segment_id);
+    }
+  }, [seekRequest, playbackVideoUrl, onActiveSegmentChange]);
+
+  // Sync HTML5 video play/pause cleanly
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !playbackVideoUrl) return;
+    if (isPlaying) {
+      video.play().catch(() => {
+        onPlayStateChange(false);
+      });
+    } else {
+      video.pause();
+      lastSfxSegIdRef.current = null;
+    }
+  }, [isPlaying, playbackVideoUrl, onPlayStateChange]);
+
+  // Sync attached B-Roll video preview play/pause
+  const attachedBroll = activeSegment ? brollAssets[activeSegment.segment_id] : undefined;
+  useEffect(() => {
+    const bVid = brollVideoRef.current;
+    if (!bVid || !attachedBroll || attachedBroll.kind !== 'video') return;
+    if (isPlaying) {
+      bVid.currentTime = 0;
+      bVid.play().catch(() => {});
+    } else {
+      bVid.pause();
+    }
+  }, [isPlaying, attachedBroll, activeSegment?.segment_id]);
+
+  // Single stable 60fps GPU loop: ZERO React re-renders per frame!
+  // Only triggers React state update once every 2–4 seconds when entering a new segment.
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    let rafId = 0;
+    let lastNow = performance.now();
+
+    const tick = (now: number) => {
+      const video = videoRef.current;
+      let t: number;
+
+      if (video && playbackVideoUrl) {
+        t = video.currentTime;
+        virtualTimeRef.current = t;
+        if (video.ended) {
+          updateTimeDom(totalDurationRef.current);
+          onPlayStateChange(false);
+          return;
+        }
+      } else {
+        const dt = (now - lastNow) / 1000;
+        lastNow = now;
+        t = virtualTimeRef.current + dt;
+        if (t >= totalDurationRef.current) {
+          virtualTimeRef.current = totalDurationRef.current;
+          updateTimeDom(totalDurationRef.current);
+          onPlayStateChange(false);
+          return;
+        }
+        virtualTimeRef.current = t;
+      }
+
+      // Direct DOM updates (scrubber, timecodes, timeline playhead, GPU transform, motion graphic canvas)
+      updateTimeDom(t);
+      const currentPlan = planRef.current;
+      const seg = findSegmentAtTime(currentPlan, t);
+      applyMotionTransform(motionLayerRef.current, glitchOverlayRef.current, seg, t);
+      renderMotionGraphicPreview(seg, t);
+
+      if (seg && seg.segment_id !== activeSegIdRef.current) {
+        activeSegIdRef.current = seg.segment_id;
+        onActiveSegmentChange(seg.segment_id);
+
+        if (sfxEnabledRef.current && seg.sfx.type !== 'none' && lastSfxSegIdRef.current !== seg.segment_id) {
+          lastSfxSegIdRef.current = seg.segment_id;
+          playSfxCue(seg.sfx.type, seg.sfx.volume_db);
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, playbackVideoUrl, onPlayStateChange, onActiveSegmentChange]);
+
+  // Keep timecode, transform & motion graphic preview aligned when paused and plan/controls update
+  useEffect(() => {
+    if (isPlaying) return;
+    const t = virtualTimeRef.current;
+    updateTimeDom(t);
+    const seg = findSegmentAtTime(plan, t);
+    applyMotionTransform(motionLayerRef.current, glitchOverlayRef.current, seg, t);
+    renderMotionGraphicPreview(seg, t);
+  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets]);
+
+  const handleStepSegment = (direction: -1 | 1) => {
+    if (!plan || plan.segments.length === 0) return;
+    const currentIdx = activeSegment
+      ? plan.segments.findIndex((s) => s.segment_id === activeSegment.segment_id)
+      : 0;
+    const nextIdx = Math.max(0, Math.min(plan.segments.length - 1, currentIdx + direction));
+    const target = plan.segments[nextIdx];
+    onRequestSeek(target.start_time + 0.01, target.segment_id);
+  };
+
+  const handleCopyBroll = () => {
+    if (!activeSegment?.b_roll.stock_search_query_en) return;
+    navigator.clipboard?.writeText(activeSegment.b_roll.stock_search_query_en).catch(() => {});
+    setCopiedQuery(true);
+    setTimeout(() => setCopiedQuery(false), 1600);
+  };
+
+  const handleSelectPreviewQuality = async (target: 'original' | ProxyPreset) => {
+    if (!videoUrl || isBuildingProxy || isRendering) return;
+    setProxyError(null);
+
+    if (target === 'original') {
+      const t = virtualTimeRef.current;
+      setPreviewQuality('original');
+      onRequestSeek(t);
+      return;
+    }
+
+    // Reuse cached compressed proxy instantly if already generated
+    const existing = proxyCache[target];
+    if (existing) {
+      const t = virtualTimeRef.current;
+      setPreviewQuality(target);
+      onProxyFileReady?.(existing.file, target);
+      onRequestSeek(t);
+      return;
+    }
+
+    onPlayStateChange(false);
+    setProxyProgress(0);
+    const controller = new AbortController();
+    abortProxyRef.current = controller;
+    setBuildingPreset(target);
+
+    try {
+      const res = await generatePreviewProxy(videoUrl, target, controller.signal, (p) =>
+        setProxyProgress(p)
+      );
+      setProxyCache((prev) => {
+        const old = prev[target];
+        if (old?.url) URL.revokeObjectURL(old.url);
+        return {
+          ...prev,
+          [target]: { url: res.url, file: res.file, sizeBytes: res.sizeBytes },
+        };
+      });
+      setPreviewQuality(target);
+      onProxyFileReady?.(res.file, target);
+    } catch (err: unknown) {
+      setProxyError(err instanceof Error ? err.message : `Gagal mengompres proxy ${target}.`);
+    } finally {
+      setBuildingPreset(null);
+      abortProxyRef.current = null;
+    }
+  };
+
+  const triggerDownloadRendered = (res: RenderResult) => {
+    const a = document.createElement('a');
+    a.href = res.url;
+    a.download = `cutflow-${plan?.selected_style || 'edited'}-${aspectMode.replace(':', 'x')}.${res.extension}`;
+    a.click();
+  };
+
+  const handleStartRender = async () => {
+    if (!plan || isRendering) return;
+    onPlayStateChange(false);
+    setRenderError(null);
+    setRenderProgress(0);
+    setRenderTimeSec(0);
+    if (renderedResult?.url) {
+      URL.revokeObjectURL(renderedResult.url);
+      setRenderedResult(null);
+    }
+
+    const controller = new AbortController();
+    abortRenderRef.current = controller;
+    setIsRendering(true);
+
+    try {
+      // Always render from the original full-quality videoUrl (never the 540p preview proxy)
+      const result = await renderEditedVideo({
+        plan,
+        videoUrl,
+        aspectMode,
+        sfxEnabled,
+        brollAssets,
+        fallbackCreatorImageUrl: DEMO_CREATOR_FRAME,
+        fallbackBrollImageUrl: DEMO_BROLL_FRAME,
+        signal: controller.signal,
+        onProgress: (p, sec) => {
+          setRenderProgress(p);
+          setRenderTimeSec(sec);
+        },
+      });
+      setRenderedResult(result);
+      triggerDownloadRendered(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal merender video.';
+      setRenderError(msg);
+    } finally {
+      setIsRendering(false);
+      abortRenderRef.current = null;
+    }
+  };
+
+  const activePreset = STYLE_PRESETS.find((p) => p.id === plan?.selected_style);
+  const highlightColor = plan?.style_profile?.highlight_color || activePreset?.accentHex || '#FACC15';
+  const primaryColor = plan?.style_profile?.primary_color || '#FFFFFF';
+
+  const isBrollCueActive = Boolean(
+    showBrollPreview && activeSegment?.b_roll.needed && activeSegment.b_roll.stock_search_query_en
+  );
+  const hasCustomBrollVisible = Boolean(
+    showBrollPreview && activeSegment?.b_roll.needed && attachedBroll
+  );
+  const hasMotionGraphicVisible = Boolean(
+    showBrollPreview && !attachedBroll && hasActiveMotionGraphic(activeSegment)
+  );
+
+  const isHeavyFootage = Boolean(
+    videoUrl &&
+      ((videoRes && Math.max(videoRes.w, videoRes.h) > 1280) ||
+        (videoFileSize && videoFileSize > 15 * 1024 * 1024))
+  );
+
+  const captionPositionClass = (() => {
+    switch (activeSegment?.caption.position) {
+      case 'upper_center':
+        return 'items-start pt-10';
+      case 'lower_third':
+        return 'items-end pb-12';
+      default:
+        return 'items-center';
+    }
+  })();
+
+  const renderStyledCaption = (seg: EditSegment) => {
+    const words = seg.caption.text.split(/\s+/).filter(Boolean);
+    const hl = seg.caption.highlight_word.toLowerCase().replace(/[^a-z0-9]/gi, '');
+    const animClass = `caption-${seg.caption.animation || 'pop_scale'}`;
+
+    return (
+      <div
+        key={`cap-${seg.segment_id}`}
+        className={`${animClass} text-center max-w-[88%] px-4 py-2`}
+      >
+        <p
+          className={`font-display leading-tight tracking-tight [text-shadow:0_2px_10px_rgba(0,0,0,0.95)] ${
+            aspectMode === '9:16' ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'
+          } ${activePreset?.fontWeight || 'font-extrabold'} ${
+            activePreset?.captionCase === 'title' ? '' : 'uppercase'
+          }`}
+          style={{ color: primaryColor }}
+        >
+          {words.map((word, idx) => {
+            const cleanWord = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
+            const isMatch = hl && cleanWord === hl;
+            return (
+              <span
+                key={`${word}-${idx}`}
+                style={isMatch ? { color: highlightColor } : undefined}
+                className={isMatch ? 'inline-block scale-[1.06] mx-1' : 'inline-block mx-1'}
+              >
+                {word}
+              </span>
+            );
+          })}
+        </p>
+      </div>
+    );
+  };
+
+  return (
+    <section className="flex flex-col bg-[#0B0E14]">
+      {/* Monitor Header Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-[#1F2735] bg-[#11161F]">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
+          <span className="font-semibold text-[#F1F5F9]">Monitor Pratinjau</span>
+          {videoRes && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-[#94A3B8]">
+                {useProxy ? `Proxy ${previewQuality}` : `${videoRes.w}×${videoRes.h}`}
+              </span>
+            </>
+          )}
+          {activeSegment && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-[#E2E8F0]">
+                Segmen {activeSegment.segment_id}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[#E2E8F0]">
+                {activeSegment.camera_motion.type}
+              </span>
+              {activeSegment.sfx.type !== 'none' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#F59E0B]">
+                    sfx:{activeSegment.sfx.type}
+                  </span>
+                </>
+              )}
+              {hasMotionGraphicVisible && activeSegment.b_roll.motion_graphic && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#FACC15]">
+                    mg:{activeSegment.b_roll.motion_graphic.template}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Aspect Ratio Switch */}
+          <div className="flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]">
+            <button
+              type="button"
+              onClick={() => setAspectMode('16:9')}
+              disabled={isRendering}
+              className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+                aspectMode === '16:9' ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              16:9
+            </button>
+            <button
+              type="button"
+              onClick={() => setAspectMode('9:16')}
+              disabled={isRendering}
+              className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+                aspectMode === '9:16' ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              9:16
+            </button>
+          </div>
+
+          {/* 3-Mode Preview Quality & Local Proxy Compression (Asli | 360p Ringan | 540p) */}
+          {videoUrl && (
+            <div
+              className={`flex items-center p-0.5 rounded-md bg-[#0B0E14] border ${
+                isHeavyFootage && previewQuality === 'original'
+                  ? 'border-[#B45309]'
+                  : 'border-[#1F2735]'
+              }`}
+            >
+              {(
+                [
+                  { id: 'original', label: 'Asli' },
+                  { id: '360p', label: '360p Ringan' },
+                  { id: '540p', label: '540p' },
+                ] as const
+              ).map((opt) => {
+                const active = previewQuality === opt.id;
+                const buildingThis = buildingPreset === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectPreviewQuality(opt.id)}
+                    disabled={isBuildingProxy || isRendering}
+                    className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                      active
+                        ? opt.id === 'original'
+                          ? 'bg-[#1D2534] text-white'
+                          : 'bg-[#0B2416] text-[#86EFAC]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    {buildingThis ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : opt.id === '360p' ? (
+                      <Zap className="w-3 h-3" />
+                    ) : null}
+                    {buildingThis ? `${Math.round(proxyProgress * 100)}%` : opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowBrollPreview((p) => !p)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              showBrollPreview
+                ? 'border-[#334155] bg-[#161C27] text-[#F1F5F9]'
+                : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5" />
+            B-Roll
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSfxEnabled((p) => !p)}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              sfxEnabled
+                ? 'border-[#334155] bg-[#161C27] text-[#F1F5F9]'
+                : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
+            }`}
+          >
+            {sfxEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            SFX
+          </button>
+
+          {plan && (
+            <>
+              <button
+                type="button"
+                onClick={onDownloadSrt}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Subtitles className="w-3.5 h-3.5" />
+                Unduh .srt
+              </button>
+
+              <button
+                type="button"
+                onClick={handleStartRender}
+                disabled={isRendering || isBuildingProxy}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {isRendering ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Merender...
+                  </>
+                ) : (
+                  <>
+                    <Clapperboard className="w-3.5 h-3.5" />
+                    Render Video
+                  </>
+                )}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Proxy Build Progress / Active Compression Info */}
+      {(isBuildingProxy || proxyError || activeProxyEntry) && (
+        <div className="px-5 py-2.5 border-b border-[#1F2735] bg-[#0E131B] text-xs flex flex-wrap items-center justify-between gap-3">
+          {isBuildingProxy ? (
+            <>
+              <span className="text-[#E2E8F0]">
+                Mengompres video ke proxy <span className="font-mono">{buildingPreset}</span> ringan untuk pratinjau &amp; analisis cepat (render akhir tetap kualitas asli)...
+              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="font-mono tabular-nums text-[#94A3B8]">
+                  {Math.round(proxyProgress * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => abortProxyRef.current?.abort()}
+                  className="text-[#F87171] hover:text-[#FCA5A5] cursor-pointer"
+                >
+                  Batalkan
+                </button>
+              </div>
+            </>
+          ) : proxyError ? (
+            <>
+              <span className="text-[#FCA5A5]">{proxyError}</span>
+              <button
+                type="button"
+                onClick={() => setProxyError(null)}
+                className="text-[#CBD5E1] hover:text-white cursor-pointer"
+              >
+                Tutup
+              </button>
+            </>
+          ) : activeProxyEntry ? (
+            <span className="text-[#94A3B8]">
+              Pratinjau <span className="text-[#86EFAC] font-medium">{previewQuality} Ringan</span>{' '}
+              <span className="font-mono tabular-nums">
+                ({videoFileSize ? `${formatFileSize(videoFileSize)} → ` : ''}{formatFileSize(activeProxyEntry.sizeBytes)})
+              </span>{' '}
+              · Analisis AI lebih cepat &amp; Render Video tetap menggunakan kualitas asli.
+            </span>
+          ) : null}
+        </div>
+      )}
+
+      {/* Inline Render Progress / Result / Error Strip */}
+      {(isRendering || renderedResult || renderError) && (
+        <div className="px-5 py-3 border-b border-[#1F2735] bg-[#0E131B]">
+          {isRendering && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="text-[#E2E8F0] font-medium">
+                  Merender video ({aspectMode}) dari footage asli beserta motion kamera, caption, dan SFX...
+                </span>
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="font-mono tabular-nums text-[#94A3B8]">
+                    {formatTimecode(renderTimeSec)} / {formatTimecode(totalDuration)} ·{' '}
+                    {Math.round(renderProgress * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => abortRenderRef.current?.abort()}
+                    className="text-xs font-medium text-[#F87171] hover:text-[#FCA5A5] cursor-pointer whitespace-nowrap"
+                  >
+                    Batalkan
+                  </button>
+                </div>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#1D2534] overflow-hidden">
+                <div
+                  className="h-full bg-[#EA580C] transition-[width] duration-150"
+                  style={{ width: `${Math.round(renderProgress * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {!isRendering && renderedResult && (
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-[#CBD5E1]">
+                <Check className="w-4 h-4 text-[#22C55E] shrink-0" />
+                <span>
+                  Video selesai dirender ({aspectMode}, format{' '}
+                  <span className="font-mono text-white">.{renderedResult.extension}</span>,{' '}
+                  <span className="font-mono tabular-nums">
+                    {(renderedResult.blob.size / (1024 * 1024)).toFixed(1)} MB
+                  </span>
+                  ).
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => triggerDownloadRendered(renderedResult)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh Video (.{renderedResult.extension})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    URL.revokeObjectURL(renderedResult.url);
+                    setRenderedResult(null);
+                  }}
+                  aria-label="Tutup pemberitahuan render"
+                  className="p-1.5 text-[#94A3B8] hover:text-white rounded hover:bg-[#1D2534] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!isRendering && renderError && (
+            <div className="flex items-center justify-between gap-3 text-xs text-[#FCA5A5]">
+              <span>{renderError}</span>
+              <button
+                type="button"
+                onClick={() => setRenderError(null)}
+                className="text-[#CBD5E1] hover:text-white cursor-pointer shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Video / Cinema Canvas */}
+      <div className="px-5 py-6 flex items-center justify-center bg-[#080B10]">
+        <div
+          className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] ${
+            aspectMode === '9:16'
+              ? 'w-[240px] sm:w-[270px] aspect-[9/16]'
+              : 'w-full max-w-[740px] aspect-video'
+          }`}
+        >
+          {/* Stable GPU-accelerated Motion Layer — NEVER keyed by segment_id so <video> never remounts! */}
+          <div ref={motionLayerRef} className="w-full h-full gpu-video-layer">
+            {playbackVideoUrl && (
+              <video
+                ref={videoRef}
+                src={playbackVideoUrl}
+                playsInline
+                preload="auto"
+                disablePictureInPicture
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    setDetectedDuration(vid.duration);
+                    onVideoDurationDetected(vid.duration);
+                  }
+                  if (vid.videoWidth && vid.videoHeight && !useProxy) {
+                    setVideoRes({ w: vid.videoWidth, h: vid.videoHeight });
+                    setAspectMode(vid.videoHeight > vid.videoWidth ? '9:16' : '16:9');
+                  }
+                }}
+                onEnded={() => onPlayStateChange(false)}
+                className={`w-full h-full object-cover ${hasCustomBrollVisible ? 'opacity-0' : 'opacity-100'}`}
+              />
+            )}
+
+            {/* Attached Custom B-Roll Layer */}
+            {hasCustomBrollVisible && attachedBroll && (
+              <div className="absolute inset-0">
+                {attachedBroll.kind === 'video' ? (
+                  <video
+                    ref={brollVideoRef}
+                    src={attachedBroll.url}
+                    muted
+                    loop
+                    playsInline
+                    preload="auto"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={attachedBroll.url}
+                    alt={`Klip B-Roll segmen ${activeSegment?.segment_id ?? ''}`}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Demo Studio Frames when no user video is uploaded */}
+            {!playbackVideoUrl && !hasCustomBrollVisible && (
+              isBrollCueActive ? (
+                brollImgError ? (
+                  <div className="w-full h-full bg-gradient-to-br from-[#161F2D] to-[#0B0E14] flex flex-col items-center justify-center p-6 text-center">
+                    <Film className="w-8 h-8 text-[#94A3B8] mb-2" />
+                    <p className="text-xs font-mono text-[#CBD5E1]">
+                      {activeSegment?.b_roll.stock_search_query_en}
+                    </p>
+                  </div>
+                ) : (
+                  <img
+                    src={DEMO_BROLL_FRAME}
+                    alt="Pratinjau cutaway B-Roll studio"
+                    referrerPolicy="no-referrer"
+                    onError={() => setBrollImgError(true)}
+                    className="w-full h-full object-cover"
+                  />
+                )
+              ) : creatorImgError ? (
+                <div className="w-full h-full bg-gradient-to-br from-[#141B26] to-[#0B0E14] flex flex-col items-center justify-center p-6 text-center">
+                  <Monitor className="w-8 h-8 text-[#64748B] mb-2" />
+                  <p className="text-xs text-[#94A3B8]">Pratinjau Studio Siap</p>
+                </div>
+              ) : (
+                <img
+                  src={DEMO_CREATOR_FRAME}
+                  alt="Frame studio pembicara untuk pratinjau motion dan caption"
+                  referrerPolicy="no-referrer"
+                  onError={() => setCreatorImgError(true)}
+                  className="w-full h-full object-cover"
+                />
+              )
+            )}
+
+            {/* 60fps Canvas Motion Graphic B-Roll Layer (Raymond Chin Explainer Templates) */}
+            <canvas
+              ref={mgCanvasRef}
+              style={{ opacity: 0 }}
+              className="pointer-events-none absolute inset-0 w-full h-full"
+            />
+          </div>
+
+          {/* Pure GPU opacity-only Glitch Flash Overlay (no filter readback!) */}
+          <div
+            ref={glitchOverlayRef}
+            style={{ opacity: 0 }}
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-transparent via-[#EA580C]/40 to-[#38BDF8]/30 mix-blend-screen"
+          />
+
+          {/* Measured Scrim for Caption Contrast */}
+          <div
+            className={`pointer-events-none absolute inset-0 bg-gradient-to-t ${
+              hasMotionGraphicVisible
+                ? 'from-black/55 via-transparent to-transparent'
+                : 'from-black/75 via-black/20 to-black/30'
+            }`}
+          />
+
+          {/* Active B-Roll Cutaway Overlay Banner (shown for stock cues & attached files; hidden during clean Motion Graphic B-Roll) */}
+          {isBrollCueActive && !hasMotionGraphicVisible && activeSegment && (
+            <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0B0E14]/90 border border-white/10">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-[#94A3B8]">
+                  {attachedBroll
+                    ? `B-Roll Terpasang · ${attachedBroll.file.name}`
+                    : 'B-Roll Cutaway · Kata Kunci Stok (EN)'}
+                </p>
+                <p className="text-xs font-mono text-white truncate">
+                  {activeSegment.b_roll.stock_search_query_en}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyBroll}
+                className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#E2E8F0] hover:text-white bg-white/10 hover:bg-white/15 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {copiedQuery ? <Check className="w-3 h-3 text-[#22C55E]" /> : <Copy className="w-3 h-3" />}
+                {copiedQuery ? 'Disalin' : 'Salin'}
+              </button>
+            </div>
+          )}
+
+          {/* Live Dynamic Caption Layer */}
+          {activeSegment && (
+            <div className={`pointer-events-none absolute inset-0 flex justify-center ${captionPositionClass}`}>
+              {renderStyledCaption(activeSegment)}
+            </div>
+          )}
+
+          {/* Direct DOM-updated Timecode Readout */}
+          <div
+            ref={overlayTimecodeRef}
+            className="pointer-events-none absolute bottom-3 left-3 text-[11px] font-mono tabular-nums text-white/85 bg-black/70 px-2 py-0.5 rounded"
+          >
+            00:00.0 / {formatTimecode(totalDuration)}
+          </div>
+        </div>
+      </div>
+
+      {/* Transport Controls Bar */}
+      <div className="px-5 py-3 border-t border-b border-[#1F2735] bg-[#11161F] flex flex-col sm:flex-row items-center gap-4">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleStepSegment(-1)}
+            disabled={!plan || isRendering}
+            aria-label="Segmen sebelumnya"
+            className="p-2 rounded-md text-[#CBD5E1] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
+          >
+            <SkipBack className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (virtualTimeRef.current >= totalDuration - 0.05) {
+                onRequestSeek(0);
+              }
+              onPlayStateChange(!isPlaying);
+            }}
+            disabled={(!plan && !playbackVideoUrl) || isRendering || isBuildingProxy}
+            aria-label={isPlaying ? 'Jeda pratinjau' : 'Putar pratinjau'}
+            className="flex items-center justify-center w-9 h-9 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-40 text-white transition-colors cursor-pointer"
+          >
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleStepSegment(1)}
+            disabled={!plan || isRendering}
+            aria-label="Segmen berikutnya"
+            className="p-2 rounded-md text-[#CBD5E1] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
+          >
+            <SkipForward className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onPlayStateChange(false);
+              onRequestSeek(0, plan?.segments[0]?.segment_id);
+            }}
+            disabled={(!plan && !playbackVideoUrl) || isRendering}
+            aria-label="Ulang dari awal"
+            className="p-2 rounded-md text-[#94A3B8] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Uncontrolled Direct-DOM Scrubber (zero React re-renders during playback!) */}
+        <div className="flex-1 w-full flex items-center gap-3">
+          <input
+            ref={scrubberRef}
+            type="range"
+            min={0}
+            max={totalDuration || 1}
+            step={0.05}
+            defaultValue={0}
+            onPointerDown={() => {
+              isScrubbingRef.current = true;
+            }}
+            onPointerUp={() => {
+              isScrubbingRef.current = false;
+            }}
+            onChange={(e) => {
+              const nextT = Number(e.target.value);
+              onRequestSeek(nextT);
+            }}
+            disabled={(!plan && !playbackVideoUrl) || isRendering}
+            aria-label="Scrubber waktu video"
+            className="w-full accent-[#EA580C] cursor-pointer disabled:opacity-40"
+          />
+          <span
+            ref={barTimecodeRef}
+            className="text-xs font-mono tabular-nums text-[#94A3B8] shrink-0"
+          >
+            00:00.0
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}

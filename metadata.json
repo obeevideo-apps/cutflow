@@ -1,0 +1,6 @@
+{
+  "name": "CutFlow Studio",
+  "description": "AI Video Editor & Motion Director otomatis untuk menganalisis video mentah menjadi rencana editing dinamis dalam format JSON murni.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

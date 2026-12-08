@@ -1,0 +1,122 @@
+import express from 'express';
+import path from 'path';
+import dotenv from 'dotenv';
+import { createServer as createViteServer } from 'vite';
+import {
+  forwardGeminiResumableChunk,
+  getGeminiFileStatus,
+  mapAnalysisError,
+  runStatelessAnalysis,
+  startGeminiResumableUpload,
+} from './lib/geminiStudio.ts';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT) || 3000;
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '6mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, runtime: 'express-dev' });
+  });
+
+  app.post('/api/gemini-upload-init', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await startGeminiResumableUpload({
+        fileName: String(body.file_name || 'video.mp4'),
+        mimeType: String(body.mime_type || 'video/mp4'),
+        totalSize: Number(body.total_size || 0),
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/gemini-upload-init:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/gemini-upload-chunk', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await forwardGeminiResumableChunk({
+        uploadToken: String(body.upload_token || ''),
+        offset: Number(body.offset ?? 0),
+        isFinal: Boolean(body.is_final),
+        chunkBase64: String(body.chunk_base64 || ''),
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/gemini-upload-chunk:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/gemini-file-status', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await getGeminiFileStatus(String(body.file_name || ''));
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/gemini-file-status:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/analyze-video', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await runStatelessAnalysis(body);
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/analyze-video:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  // Block unmatched /api/* routes from falling through to Vite SPA HTML
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  // Structured JSON error handler for /api/* middleware errors
+  app.use((err: Error, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith('/api/')) {
+      console.error('Unhandled /api error:', err);
+      res.status(500).json({
+        error: err.message || 'Terjadi kesalahan internal pada server API.',
+      });
+      return;
+    }
+    next(err);
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`CutFlow Studio server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start CutFlow Studio server:', err);
+  process.exit(1);
+});

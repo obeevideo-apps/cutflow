@@ -1,0 +1,610 @@
+import type { EditingPlan, EditSegment } from '../types/editor';
+import { STYLE_PRESETS } from '../types/editor';
+import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
+import { triggerSfxOnNode } from './sfxEngine';
+
+export interface BRollAsset {
+  file: File;
+  url: string;
+  kind: 'video' | 'image';
+}
+
+export interface RenderOptions {
+  plan: EditingPlan;
+  videoUrl: string | null;
+  aspectMode: '16:9' | '9:16';
+  sfxEnabled: boolean;
+  brollAssets: Record<number, BRollAsset>;
+  fallbackCreatorImageUrl: string;
+  fallbackBrollImageUrl: string;
+  signal: AbortSignal;
+  onProgress: (progress01: number, currentSec: number, totalSec: number) => void;
+}
+
+export interface RenderResult {
+  blob: Blob;
+  url: string;
+  extension: 'mp4' | 'webm';
+  mimeType: string;
+}
+
+function formatSrtTimestamp(seconds: number): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const ms = Math.floor((safe % 1) * 1000);
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+export function generateSrtContent(plan: EditingPlan): string {
+  return plan.segments
+    .map((seg, index) => {
+      const start = formatSrtTimestamp(seg.start_time);
+      const end = formatSrtTimestamp(seg.end_time);
+      return `${index + 1}\n${start} --> ${end}\n${seg.caption.text.trim()}\n`;
+    })
+    .join('\n');
+}
+
+function pickSupportedMimeType(): { mimeType: string; extension: 'mp4' | 'webm' } {
+  const candidates: Array<{ mimeType: string; extension: 'mp4' | 'webm' }> = [
+    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', extension: 'mp4' },
+    { mimeType: 'video/mp4', extension: 'mp4' },
+    { mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm' },
+    { mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm' },
+    { mimeType: 'video/webm', extension: 'webm' },
+  ];
+  for (const c of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mimeType)) {
+      return c;
+    }
+  }
+  return { mimeType: 'video/webm', extension: 'webm' };
+}
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function loadVideoElement(src: string, muted: boolean): Promise<HTMLVideoElement> {
+  return new Promise((resolve, reject) => {
+    const vid = document.createElement('video');
+    vid.src = src;
+    vid.crossOrigin = 'anonymous';
+    vid.playsInline = true;
+    vid.muted = muted;
+    vid.preload = 'auto';
+    vid.onloadedmetadata = () => resolve(vid);
+    vid.onerror = () => reject(new Error('Gagal memuat sumber video untuk proses render.'));
+  });
+}
+
+function drawCover(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLVideoElement | HTMLImageElement,
+  canvasW: number,
+  canvasH: number
+) {
+  const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+  const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+  if (!srcW || !srcH) return;
+
+  const srcRatio = srcW / srcH;
+  const dstRatio = canvasW / canvasH;
+
+  let drawW = canvasW;
+  let drawH = canvasH;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (srcRatio > dstRatio) {
+    drawH = canvasH;
+    drawW = canvasH * srcRatio;
+    offsetX = (canvasW - drawW) / 2;
+  } else {
+    drawW = canvasW;
+    drawH = canvasW / srcRatio;
+    offsetY = (canvasH - drawH) / 2;
+  }
+
+  ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
+}
+
+function computeCameraTransform(seg: EditSegment, segElapsed: number) {
+  const progress = Math.min(1, Math.max(0, segElapsed / Math.max(seg.duration, 0.2)));
+  const easeOut = 1 - Math.pow(1 - progress, 3);
+  const intensity = Math.min(1, Math.max(0.2, seg.camera_motion.intensity));
+
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let rot = 0;
+  let glitchActive = false;
+
+  switch (seg.camera_motion.type) {
+    case 'zoom_in':
+      scale = 1 + 0.16 * intensity * easeOut;
+      break;
+    case 'zoom_out':
+      scale = 1 + 0.16 * intensity * (1 - easeOut);
+      break;
+    case 'shake': {
+      const decay = Math.max(0, 1 - segElapsed / 0.85);
+      scale = 1.06;
+      tx = Math.sin(segElapsed * 48) * 14 * intensity * decay;
+      ty = Math.cos(segElapsed * 56) * 9 * intensity * decay;
+      rot = Math.sin(segElapsed * 42) * 0.018 * intensity * decay;
+      break;
+    }
+    case 'glitch': {
+      scale = 1.04;
+      const pulse = (segElapsed % 0.85) < 0.18;
+      if (pulse) {
+        glitchActive = true;
+        tx = (Math.sin(segElapsed * 120) > 0 ? 1 : -1) * 12 * intensity;
+      }
+      break;
+    }
+    default:
+      scale = 1;
+      break;
+  }
+
+  return { scale, tx, ty, rot, glitchActive };
+}
+
+function drawDynamicCaption(
+  ctx: CanvasRenderingContext2D,
+  seg: EditSegment,
+  segElapsed: number,
+  width: number,
+  height: number,
+  plan: EditingPlan,
+  aspectMode: '16:9' | '9:16'
+) {
+  const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
+  const primaryColor = plan.style_profile?.primary_color || '#FFFFFF';
+  const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
+  const isUppercase = preset?.captionCase !== 'title';
+
+  const rawWords = seg.caption.text.trim().split(/\s+/).filter(Boolean).slice(0, 4);
+  if (rawWords.length === 0) return;
+
+  const displayWords = rawWords.map((w) => (isUppercase ? w.toUpperCase() : w));
+  const hlNorm = seg.caption.highlight_word.toLowerCase().replace(/[^a-z0-9]/gi, '');
+
+  // Entry animation progress (first 0.22s)
+  const animT = Math.min(1, Math.max(0, segElapsed / 0.22));
+  const ease = 1 - Math.pow(1 - animT, 3);
+  let alpha = 1;
+  let scale = 1;
+  let offsetY = 0;
+
+  switch (seg.caption.animation) {
+    case 'pop_scale':
+      alpha = ease;
+      scale = 0.8 + 0.2 * ease;
+      offsetY = (1 - ease) * 14;
+      break;
+    case 'slide_up':
+      alpha = ease;
+      offsetY = (1 - ease) * 28;
+      break;
+    case 'punch_impact':
+      alpha = ease;
+      scale = 1.24 - 0.24 * ease;
+      break;
+    case 'fade_clean':
+      alpha = ease;
+      break;
+    case 'glitch_reveal':
+      alpha = animT < 0.4 ? 0.65 : 1;
+      scale = 0.92 + 0.08 * ease;
+      break;
+  }
+
+  const baseFontSize = aspectMode === '9:16' ? Math.round(width * 0.082) : Math.round(height * 0.085);
+  const fontFamily = '"Plus Jakarta Sans", sans-serif';
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `800 ${baseFontSize}px ${fontFamily}`;
+  ctx.textBaseline = 'middle';
+
+  // Split into 1 or 2 balanced lines if wide
+  const maxLineWidth = width * 0.84;
+  const lines: string[][] = [];
+  let currentLine: string[] = [];
+
+  for (const w of displayWords) {
+    const testStr = [...currentLine, w].join(' ');
+    if (currentLine.length > 0 && ctx.measureText(testStr).width > maxLineWidth) {
+      lines.push(currentLine);
+      currentLine = [w];
+    } else {
+      currentLine.push(w);
+    }
+  }
+  if (currentLine.length > 0) lines.push(currentLine);
+
+  const lineHeight = baseFontSize * 1.22;
+  const totalBlockHeight = lines.length * lineHeight;
+
+  let anchorY = height * 0.5;
+  if (seg.caption.position === 'upper_center') {
+    anchorY = height * 0.24;
+  } else if (seg.caption.position === 'lower_third') {
+    anchorY = height * 0.78;
+  }
+
+  ctx.translate(width / 2, anchorY + offsetY);
+  ctx.scale(scale, scale);
+
+  const spaceWidth = ctx.measureText(' ').width;
+
+  lines.forEach((lineWords, lineIdx) => {
+    const y = (lineIdx - (lines.length - 1) / 2) * lineHeight;
+    const widths = lineWords.map((w) => ctx.measureText(w).width);
+    const totalLineW =
+      widths.reduce((acc, val) => acc + val, 0) + spaceWidth * Math.max(0, lineWords.length - 1);
+
+    let cursorX = -totalLineW / 2;
+
+    lineWords.forEach((word, wordIdx) => {
+      const clean = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
+      const isHighlight = Boolean(hlNorm && clean === hlNorm);
+      const wordW = widths[wordIdx];
+
+      ctx.save();
+      ctx.translate(cursorX + wordW / 2, y);
+      if (isHighlight) {
+        ctx.scale(1.07, 1.07);
+      }
+
+      // Crisp dark stroke + shadow for WCAG contrast over any video luminance
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(6, baseFontSize * 0.14);
+      ctx.strokeStyle = 'rgba(8, 11, 16, 0.92)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 4;
+
+      ctx.textAlign = 'center';
+      ctx.strokeText(word, 0, 0);
+      ctx.fillStyle = isHighlight ? highlightColor : primaryColor;
+      ctx.fillText(word, 0, 0);
+      ctx.restore();
+
+      cursorX += wordW + spaceWidth;
+    });
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Renders the full edited video in-browser (Canvas 30fps + Web Audio mix + MediaRecorder)
+ * burning in camera motions, <=4-word captions, attached B-Roll cutaways, and synthesized SFX.
+ */
+export async function renderEditedVideo(options: RenderOptions): Promise<RenderResult> {
+  const {
+    plan,
+    videoUrl,
+    aspectMode,
+    sfxEnabled,
+    brollAssets,
+    fallbackCreatorImageUrl,
+    fallbackBrollImageUrl,
+    signal,
+    onProgress,
+  } = options;
+
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Browser Anda tidak mendukung MediaRecorder untuk ekspor video.');
+  }
+
+  const totalDuration = Math.max(1, plan.total_duration_sec || 10);
+  const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
+  const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
+
+  // Load main video or demo studio images first so we can match native source resolution (up to 1080p)
+  let mainVideo: HTMLVideoElement | null = null;
+  let creatorFallbackImg: HTMLImageElement | null = null;
+  let brollFallbackImg: HTMLImageElement | null = null;
+
+  if (videoUrl) {
+    mainVideo = await loadVideoElement(videoUrl, false);
+  } else {
+    [creatorFallbackImg, brollFallbackImg] = await Promise.all([
+      loadImage(fallbackCreatorImageUrl),
+      loadImage(fallbackBrollImageUrl),
+    ]);
+  }
+
+  const srcMaxDim = mainVideo ? Math.max(mainVideo.videoWidth || 0, mainVideo.videoHeight || 0) : 1280;
+  const useFullHd = srcMaxDim >= 1600;
+  const width = aspectMode === '9:16' ? (useFullHd ? 1080 : 720) : useFullHd ? 1920 : 1280;
+  const height = aspectMode === '9:16' ? (useFullHd ? 1920 : 1280) : useFullHd ? 1080 : 720;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Gagal menginisialisasi Canvas 2D untuk render video.');
+  }
+
+  // Preload user-attached B-Roll assets per segment
+  const loadedBrollMap = new Map<number, HTMLVideoElement | HTMLImageElement>();
+  for (const [segIdStr, asset] of Object.entries(brollAssets)) {
+    const segId = Number(segIdStr);
+    if (asset.kind === 'image') {
+      const img = await loadImage(asset.url);
+      if (img) loadedBrollMap.set(segId, img);
+    } else {
+      try {
+        const bVid = await loadVideoElement(asset.url, true);
+        bVid.loop = true;
+        loadedBrollMap.set(segId, bVid);
+      } catch {
+        // Ignore broken B-Roll video and fallback gracefully
+      }
+    }
+  }
+
+  // Set up Web Audio graph for mixing original video audio + synthesized SFX
+  const AudioContextClass =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const audioCtx = new AudioContextClass();
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+  }
+  const audioDestination = audioCtx.createMediaStreamDestination();
+
+  // Keep audio track alive even during silence with a silent constant oscillator gain = 0
+  const silentGain = audioCtx.createGain();
+  silentGain.gain.value = 0;
+  const silentOsc = audioCtx.createOscillator();
+  silentOsc.connect(silentGain);
+  silentGain.connect(audioDestination);
+  silentOsc.start();
+
+  if (mainVideo) {
+    try {
+      const sourceNode = audioCtx.createMediaElementSource(mainVideo);
+      sourceNode.connect(audioDestination);
+    } catch {
+      // Fallback if media element audio capture isn't supported
+    }
+  }
+
+  const canvasStream = canvas.captureStream(30);
+  const combinedStream = new MediaStream([
+    ...canvasStream.getVideoTracks(),
+    ...audioDestination.stream.getAudioTracks(),
+  ]);
+
+  const { mimeType, extension } = pickSupportedMimeType();
+  const recorder = new MediaRecorder(combinedStream, {
+    mimeType,
+    videoBitsPerSecond: useFullHd ? 8_000_000 : 5_000_000,
+  });
+
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  };
+
+  let rafId = 0;
+  let activeBrollVideo: HTMLVideoElement | null = null;
+  let lastTriggeredSegId: number | null = null;
+
+  const cleanup = () => {
+    cancelAnimationFrame(rafId);
+    if (mainVideo) {
+      mainVideo.pause();
+      mainVideo.src = '';
+    }
+    if (activeBrollVideo) {
+      activeBrollVideo.pause();
+    }
+    loadedBrollMap.forEach((media) => {
+      if (media instanceof HTMLVideoElement) {
+        media.pause();
+        media.src = '';
+      }
+    });
+    try {
+      silentOsc.stop();
+    } catch {
+      // ignore
+    }
+    audioCtx.close().catch(() => {});
+  };
+
+  return new Promise<RenderResult>((resolve, reject) => {
+    let settled = false;
+
+    const handleAbort = () => {
+      if (settled) return;
+      settled = true;
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanup();
+      reject(new Error('Proses render dibatalkan oleh pengguna.'));
+    };
+
+    if (signal.aborted) {
+      handleAbort();
+      return;
+    }
+    signal.addEventListener('abort', handleAbort, { once: true });
+
+    recorder.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('MediaRecorder mengalami kendala saat merekam frame video.'));
+    };
+
+    recorder.onstop = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', handleAbort);
+      cleanup();
+      const blob = new Blob(chunks, { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      resolve({ blob, url, extension, mimeType });
+    };
+
+    const startRenderLoop = async () => {
+      try {
+        if (mainVideo) {
+          mainVideo.currentTime = 0;
+          await mainVideo.play();
+        }
+        recorder.start(250);
+
+        const startedAt = performance.now();
+
+        const renderFrame = (now: number) => {
+          if (settled || signal.aborted) return;
+
+          const elapsed = mainVideo
+            ? mainVideo.currentTime
+            : (now - startedAt) / 1000;
+
+          const clampedTime = Math.min(totalDuration, elapsed);
+          onProgress(Math.min(1, clampedTime / totalDuration), clampedTime, totalDuration);
+
+          const activeSeg =
+            plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
+            plan.segments[plan.segments.length - 1];
+
+          // Trigger segment transition SFX + B-Roll playback sync
+          if (activeSeg && lastTriggeredSegId !== activeSeg.segment_id) {
+            lastTriggeredSegId = activeSeg.segment_id;
+
+            if (sfxEnabled && activeSeg.sfx.type !== 'none') {
+              triggerSfxOnNode(audioCtx, audioDestination, activeSeg.sfx.type, activeSeg.sfx.volume_db);
+            }
+
+            if (activeBrollVideo) {
+              activeBrollVideo.pause();
+              activeBrollVideo = null;
+            }
+            const nextBroll = loadedBrollMap.get(activeSeg.segment_id);
+            if (activeSeg.b_roll.needed && nextBroll instanceof HTMLVideoElement) {
+              nextBroll.currentTime = 0;
+              nextBroll.play().catch(() => {});
+              activeBrollVideo = nextBroll;
+            }
+          }
+
+          // Clear canvas background
+          ctx.fillStyle = '#080B10';
+          ctx.fillRect(0, 0, width, height);
+
+          // Determine active visual source (custom B-Roll -> Motion Graphic B-Roll -> mainVideo -> demo frame)
+          const attachedBroll = activeSeg ? loadedBrollMap.get(activeSeg.segment_id) : undefined;
+          const useMotionGraphic = Boolean(
+            activeSeg && !attachedBroll && hasActiveMotionGraphic(activeSeg)
+          );
+
+          let visualSource: HTMLVideoElement | HTMLImageElement | null = null;
+          if (!useMotionGraphic) {
+            if (activeSeg?.b_roll.needed) {
+              if (attachedBroll) {
+                visualSource = attachedBroll;
+              } else if (!mainVideo && brollFallbackImg) {
+                visualSource = brollFallbackImg;
+              }
+            }
+            if (!visualSource) {
+              visualSource = mainVideo || creatorFallbackImg;
+            }
+          }
+
+          if (activeSeg && (useMotionGraphic || visualSource)) {
+            const segElapsed = Math.max(0, clampedTime - activeSeg.start_time);
+            const { scale, tx, ty, rot, glitchActive } = computeCameraTransform(activeSeg, segElapsed);
+
+            ctx.save();
+            ctx.translate(width / 2 + tx, height / 2 + ty);
+            if (rot !== 0) ctx.rotate(rot);
+            ctx.scale(scale, scale);
+            ctx.translate(-width / 2, -height / 2);
+
+            if (useMotionGraphic) {
+              drawMotionGraphicBRoll(ctx, activeSeg, segElapsed, width, height, highlightColor);
+            } else if (visualSource) {
+              drawCover(ctx, visualSource, width, height);
+            }
+
+            // Subtle glitch chromatic bar flash when glitchActive
+            if (glitchActive) {
+              ctx.globalCompositeOperation = 'screen';
+              ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
+              ctx.fillRect(0, height * 0.25, width, height * 0.08);
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+              ctx.fillRect(0, height * 0.62, width, height * 0.06);
+              ctx.globalCompositeOperation = 'source-over';
+            }
+            ctx.restore();
+          }
+
+          // Measured contrast scrim so captions stay legible on bright frames
+          const scrim = ctx.createLinearGradient(0, 0, 0, height);
+          scrim.addColorStop(0, useMotionGraphic ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.22)');
+          scrim.addColorStop(0.5, useMotionGraphic ? 'rgba(0, 0, 0, 0.05)' : 'rgba(0, 0, 0, 0.18)');
+          scrim.addColorStop(1, useMotionGraphic ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.68)');
+          ctx.fillStyle = scrim;
+          ctx.fillRect(0, 0, width, height);
+
+          // Burn-in dynamic caption (<=4 words)
+          if (activeSeg) {
+            const segElapsed = Math.max(0, clampedTime - activeSeg.start_time);
+            drawDynamicCaption(ctx, activeSeg, segElapsed, width, height, plan, aspectMode);
+          }
+
+          const finished =
+            clampedTime >= totalDuration ||
+            Boolean(mainVideo && mainVideo.ended);
+
+          if (finished) {
+            onProgress(1, totalDuration, totalDuration);
+            if (recorder.state !== 'inactive') {
+              recorder.stop();
+            }
+            return;
+          }
+
+          rafId = requestAnimationFrame(renderFrame);
+        };
+
+        rafId = requestAnimationFrame(renderFrame);
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err instanceof Error ? err : new Error('Gagal memulai proses render video.'));
+        }
+      }
+    };
+
+    startRenderLoop();
+  });
+}

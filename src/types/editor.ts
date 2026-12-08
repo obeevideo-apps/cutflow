@@ -1,0 +1,198 @@
+export type CameraMotionType = 'zoom_in' | 'zoom_out' | 'shake' | 'glitch' | 'static';
+
+export type SfxType = 'whoosh' | 'pop' | 'bass_drop' | 'riser' | 'none';
+
+export type SfxSyncPoint = 'start' | 'caption_in' | 'peak' | 'transition';
+
+export type CaptionAnimation =
+  | 'pop_scale'
+  | 'slide_up'
+  | 'glitch_reveal'
+  | 'fade_clean'
+  | 'punch_impact';
+
+export type CaptionPosition = 'center' | 'lower_third' | 'upper_center';
+
+export type MotionGraphicTemplate =
+  | 'none'
+  | 'headline_highlight'
+  | 'trend_chart'
+  | 'big_stat'
+  | 'comparison_card';
+
+export type ChartDirection = 'up' | 'down' | 'volatile';
+
+export interface BRollMotionGraphic {
+  template: MotionGraphicTemplate;
+  kicker: string;
+  title: string;
+  highlight_text: string;
+  metric_value: string;
+  metric_label: string;
+  chart_direction: ChartDirection;
+  compare_left: string;
+  compare_right: string;
+}
+
+export interface CaptionConfig {
+  text: string;
+  highlight_word: string;
+  animation: CaptionAnimation;
+  position: CaptionPosition;
+}
+
+export interface CameraMotionConfig {
+  type: CameraMotionType;
+  intensity: number;
+  trigger_reason: string;
+}
+
+export interface BRollConfig {
+  needed: boolean;
+  stock_search_query_en: string;
+  visual_note: string;
+  motion_graphic?: BRollMotionGraphic;
+}
+
+export interface SfxConfig {
+  type: SfxType;
+  sync_point: SfxSyncPoint;
+  volume_db: number;
+}
+
+export interface EditSegment {
+  segment_id: number;
+  start_time: number;
+  end_time: number;
+  duration: number;
+  transcript_excerpt: string;
+  intonation_mood: string;
+  caption: CaptionConfig;
+  camera_motion: CameraMotionConfig;
+  b_roll: BRollConfig;
+  sfx: SfxConfig;
+}
+
+export interface StyleProfile {
+  font_style: string;
+  primary_color: string;
+  highlight_color: string;
+  pacing_rhythm: string;
+}
+
+export interface EditingPlan {
+  selected_style: string;
+  video_summary: string;
+  total_duration_sec: number;
+  style_profile: StyleProfile;
+  segments: EditSegment[];
+}
+
+export interface StylePreset {
+  id: string;
+  label: string;
+  pacing: string;
+  description: string;
+  accentHex: string;
+  captionCase: 'uppercase' | 'title';
+  fontWeight: string;
+}
+
+export const STYLE_PRESETS: StylePreset[] = [
+  {
+    id: 'raymond_explainer',
+    label: 'Raymond Chin Explainer',
+    pacing: '2.5–3.5 detik / potong',
+    description: 'B-Roll kolase headline ber-stabilo kuning, grafik tren animasi, angka statistik besar, dan kartu perbandingan.',
+    accentHex: '#FACC15',
+    captionCase: 'uppercase',
+    fontWeight: 'font-extrabold',
+  },
+  {
+    id: 'viral_retention',
+    label: 'Viral Retention',
+    pacing: '2–3 detik / potong',
+    description: 'Hook agresif, variasi zoom dan glitch cepat, highlight kontras tinggi untuk Reels dan TikTok.',
+    accentHex: '#FACC15',
+    captionCase: 'uppercase',
+    fontWeight: 'font-extrabold',
+  },
+  {
+    id: 'hormozi_kinetic',
+    label: 'Hormozi Kinetic',
+    pacing: '2–3 detik / potong',
+    description: 'Teks tebal berenergi tinggi, penekanan punchline dengan zoom_in, shake, dan SFX pop rapat.',
+    accentHex: '#22C55E',
+    captionCase: 'uppercase',
+    fontWeight: 'font-extrabold',
+  },
+  {
+    id: 'cinematic_doc',
+    label: 'Cinematic Documentary',
+    pacing: '3–4 detik / potong',
+    description: 'Pacing atmosferik, zoom halus atau static, banyak B-Roll sinematik dengan riser dan bass_drop.',
+    accentHex: '#F59E0B',
+    captionCase: 'title',
+    fontWeight: 'font-semibold',
+  },
+  {
+    id: 'clean_minimal',
+    label: 'Clean Minimal Tech',
+    pacing: '2.5–4 detik / potong',
+    description: 'Tipografi rapi bergaya editorial teknologi, gerak kamera terkendali, transisi whoosh lembut.',
+    accentHex: '#38BDF8',
+    captionCase: 'title',
+    fontWeight: 'font-bold',
+  },
+  {
+    id: 'podcast_clip',
+    label: 'Podcast Dynamic Clip',
+    pacing: '2.5–3.5 detik / potong',
+    description: 'Mengikuti intonasi dan jeda pembicara, zoom_in pada kutipan utama, B-Roll ilustratif selektif.',
+    accentHex: '#FB7185',
+    captionCase: 'uppercase',
+    fontWeight: 'font-bold',
+  },
+];
+
+export interface SampleBrief {
+  id: string;
+  title: string;
+  durationSec: number;
+  recommendedStyle: string;
+  transcript: string;
+  visualContext: string;
+}
+
+export const SAMPLE_BRIEFS: SampleBrief[] = [
+  {
+    id: 'raymond_business',
+    title: 'Analisis Bisnis: Kenapa 80% Startup Gagal?',
+    durationSec: 20,
+    recommendedStyle: 'raymond_explainer',
+    transcript:
+      'Tahukah kamu, hampir 80 persen bisnis baru tutup sebelum tahun ketiga? Masalahnya bukan di produk yang jelek, tapi arus kas yang bocor! Lihat bedanya: bisnis amatir fokus bakar uang untuk iklan, sedangkan bisnis tahan banting fokus menjaga margin bersih naik minimal 25 persen setiap kuartal. Kalau cashflow sehat, krisis pun bisa jadi peluang.',
+    visualContext:
+      'Pembicara menjelaskan analisis bisnis langsung ke kamera bergaya edukasi finansial Raymond Chin. Intonasi tajam saat menyebut 80 persen, jeda singkat sebelum mengungkap penyebab arus kas, lalu membandingkan bisnis amatir vs bisnis tahan banting, serta menyebut kenaikan margin 25 persen.',
+  },
+  {
+    id: 'retention_hook',
+    title: 'Rahasia Retensi 3 Detik Pertama',
+    durationSec: 18,
+    recommendedStyle: 'viral_retention',
+    transcript:
+      'Kebanyakan kreator kehilangan 70 persen penonton di tiga detik pertama! Kenapa? Karena pembukaannya terlalu lambat dan visualnya datar. Mulai hari ini, ubah ritme potongmu jadi dua sampai empat detik. Tambahkan zoom cepat saat penekanan emosi, sisipkan B-Roll saat menjelaskan konsep, dan kunci perhatian mereka dengan efek suara whoosh yang presisi!',
+    visualContext:
+      'Pembicara berbicara langsung ke kamera di studio gelap dengan mikrofon boom arm. Intonasi tinggi dan tegas pada kalimat pembuka, jeda 0.5 detik setelah "Kenapa?", lalu tempo meningkat saat menyebut angka dan langkah teknis. Latar belakang statis sehingga butuh B-Roll ketika menjelaskan konsep retensi, timeline editing, dan grafik penonton.',
+  },
+  {
+    id: 'coffee_story',
+    title: 'Cerita Bisnis Kedai Kopi Lokal',
+    durationSec: 20,
+    recommendedStyle: 'cinematic_doc',
+    transcript:
+      'Dulu kedai kecil ini cuma punya dua meja kayu dan satu mesin espresso bekas. Banyak orang bilang kami bakal tutup dalam tiga bulan. Tapi kami fokus pada satu hal: kualitas biji kopi lokal dari petani Gayo. Perlahan antrean mulai memanjang setiap pagi, sampai akhirnya hari ini kami membuka cabang keempat.',
+    visualContext:
+      'Pendiri kedai duduk di dekat jendela dengan cahaya sore hangat. Intonasi reflektif dan melambat di awal, lalu menguat penuh kebanggaan saat menyebut petani Gayo dan cabang keempat. Visual berbicara di satu sudut statis sehingga memerlukan B-Roll biji kopi sangrai, mesin espresso, petani kopi, dan antrean pelanggan pagi.',
+  },
+];

@@ -1,0 +1,821 @@
+import crypto from 'crypto';
+import { GoogleGenAI, Type } from '@google/genai';
+
+export const MAX_VIDEO_BYTES = 150 * 1024 * 1024; // 150 MB via 2 MB stateless resumable chunks
+const GEMINI_UPLOAD_ORIGIN = 'https://generativelanguage.googleapis.com';
+const FILE_NAME_RE = /^files\/[a-z0-9-]+$/i;
+
+const dailyQuotaExhaustedUntil = new Map<string, number>();
+
+export function getGeminiApiKey(): string {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error(
+      'GEMINI_API_KEY belum tersedia di environment server. Pastikan GEMINI_API_KEY sudah diisi di Vercel Environment Variables (atau Settings > Secrets).'
+    );
+  }
+  return apiKey;
+}
+
+export function getGeminiClient(): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey: getGeminiApiKey(),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function getSigningSecret(): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`cutflow-resumable-v1:${getGeminiApiKey()}`)
+    .digest();
+}
+
+export function signUploadUrl(uploadUrl: string): string {
+  const payload = Buffer.from(uploadUrl, 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyUploadToken(token: string): string {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error('Token unggahan tidak valid.');
+  }
+  const [payload, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(payload)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    throw new Error('Tanda tangan token unggahan tidak valid.');
+  }
+
+  const decodedUrl = Buffer.from(payload, 'base64url').toString('utf8');
+  let parsed: URL;
+  try {
+    parsed = new URL(decodedUrl);
+  } catch {
+    throw new Error('URL sesi unggahan tidak valid.');
+  }
+
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'generativelanguage.googleapis.com' ||
+    !parsed.pathname.startsWith('/upload/v1beta/files')
+  ) {
+    throw new Error('Tujuan unggahan tidak diizinkan.');
+  }
+  return parsed.toString();
+}
+
+export function assertValidGeminiFileName(fileName: string): string {
+  const clean = String(fileName || '').trim();
+  if (!FILE_NAME_RE.test(clean)) {
+    throw new Error('Identifier file Gemini tidak valid.');
+  }
+  return clean;
+}
+
+export function assertValidGeminiFileUri(fileUri: string): string {
+  const clean = String(fileUri || '').trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error('URI file Gemini tidak valid.');
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== 'generativelanguage.googleapis.com' ||
+    !parsed.pathname.startsWith('/v1beta/files/')
+  ) {
+    throw new Error('URI file Gemini tidak diizinkan.');
+  }
+  return parsed.toString();
+}
+
+export const SYSTEM_INSTRUCTION = `Kamu adalah AI Video Editor & Motion Director otomatis. Tugasmu adalah menganalisis video mentah (ucapan, intonasi, jeda, dan konteks visual) lalu menghasilkan rencana editing dinamis dalam format JSON murni tanpa teks pengantar atau penutup.
+
+Aturan Analisis WAJIB:
+1. Segmentasi Waktu: Pecah seluruh durasi video secara berurutan dan tanpa celah menjadi segmen pendek berdurasi 2.0 hingga 4.0 detik agar retensi penonton tetap tinggi. Pastikan start_time segmen pertama adalah 0.0, dan start_time segmen berikutnya sama dengan end_time segmen sebelumnya.
+2. Efek Teks (Captions): Ekstrak kata kunci penting atau kalimat singkat dengan MAKSIMAL 4 KATA per layar (strict <= 4 kata) untuk dijadikan teks dinamis pada field caption.text. Tentukan 1 kata paling berdampak sebagai highlight_word yang ada di dalam caption.text.
+3. Motion Camera: Tambahkan variasi gerakan kamera yang tepat — HANYA gunakan salah satu dari: "zoom_in", "zoom_out", "shake", "glitch", atau "static" — pada titik penekanan emosi, punchline, atau pergantian kalimat. Hindari mengulang gerakan yang sama terlalu sering secara monoton.
+4. B-Roll Otomatis & Motion Graphic Explainer: Jika pembicara menjelaskan konsep, angka, tren, berita, perbandingan, benda, atau aksi tertentu yang visualnya datar/talking-head, set b_roll.needed = true dan berikan kata kunci pencarian video stok dalam BAHASA INGGRIS yang spesifik di stock_search_query_en. Selain itu, isi objek b_roll.motion_graphic:
+   - Jika selected_style adalah "raymond_explainer" (atau saat pembicara menyebut angka/statistik, tren naik-turun, berita/fakta, atau perbandingan dua hal), WAJIB pilihkan template motion graphic yang paling relevan dari:
+     * "headline_highlight" (kolase potongan artikel/headline dengan efek stabilo kuning — isi kicker, title, dan highlight_text)
+     * "trend_chart" (grafik tren animasi — isi kicker, metric_value misal "+25%"/"-40%", metric_label, dan chart_direction: "up"|"down"|"volatile")
+     * "big_stat" (angka dampak besar — isi kicker, metric_value misal "80%"/"Rp 1,5 M", dan metric_label)
+     * "comparison_card" (kartu perbandingan A vs B — isi title, compare_left, dan compare_right)
+   - Jika segmen mempertahankan visual pembicara (b_roll.needed = false) atau hanya cocok video stok murni, set motion_graphic.template = "none".
+5. Sound Effect (SFX): Tambahkan penanda efek suara — HANYA gunakan salah satu dari: "whoosh", "pop", "bass_drop", "riser", atau "none" — yang sinkron dengan kemunculan teks atau transisi motion.
+6. Gaya Visual (selected_style): Sesuaikan seluruh pilihan gaya visual, ritme pacing, warna highlight, gaya font, intensitas motion, dan kepadatan SFX dengan parameter selected_style yang diberikan pengguna. Untuk "raymond_explainer", gunakan gaya editorial bisnis gelap dengan sorotan kuning (#FACC15) dan padukan B-Roll motion graphic pada minimal 50% segmen.
+
+Output HARUS berupa JSON murni yang valid sesuai skema tanpa markdown fence atau komentar tambahan.`;
+
+export const EDITING_PLAN_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    selected_style: {
+      type: Type.STRING,
+      description: 'Parameter selected_style yang digunakan dalam rencana editing ini.',
+    },
+    video_summary: {
+      type: Type.STRING,
+      description:
+        'Ringkasan singkat dalam Bahasa Indonesia mengenai ucapan, intonasi, jeda, dan konteks visual video.',
+    },
+    total_duration_sec: {
+      type: Type.NUMBER,
+      description: 'Total durasi video dalam detik.',
+    },
+    style_profile: {
+      type: Type.OBJECT,
+      properties: {
+        font_style: { type: Type.STRING, description: 'Karakter tipografi yang sesuai selected_style.' },
+        primary_color: { type: Type.STRING, description: 'Kode warna hex utama teks caption.' },
+        highlight_color: { type: Type.STRING, description: 'Kode warna hex kata kunci sorotan.' },
+        pacing_rhythm: { type: Type.STRING, description: 'Deskripsi ritme potong sesuai selected_style.' },
+      },
+      required: ['font_style', 'primary_color', 'highlight_color', 'pacing_rhythm'],
+    },
+    segments: {
+      type: Type.ARRAY,
+      description: 'Daftar segmen berurutan berdurasi 2–4 detik.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          segment_id: { type: Type.INTEGER },
+          start_time: { type: Type.NUMBER, description: 'Waktu mulai segmen dalam detik (misal 0.0).' },
+          end_time: {
+            type: Type.NUMBER,
+            description: 'Waktu selesai segmen dalam detik (start_time + 2.0..4.0).',
+          },
+          duration: { type: Type.NUMBER, description: 'Durasi segmen dalam detik (antara 2.0 hingga 4.0).' },
+          transcript_excerpt: {
+            type: Type.STRING,
+            description: 'Cuplikan ucapan atau konteks audio pada segmen ini.',
+          },
+          intonation_mood: {
+            type: Type.STRING,
+            description: 'Analisis singkat intonasi/emosi atau jeda pada segmen ini.',
+          },
+          caption: {
+            type: Type.OBJECT,
+            properties: {
+              text: { type: Type.STRING, description: 'Teks caption dinamis MAKSIMAL 4 KATA per layar.' },
+              highlight_word: { type: Type.STRING, description: 'Satu kata paling penting dari caption.text.' },
+              animation: {
+                type: Type.STRING,
+                enum: ['pop_scale', 'slide_up', 'glitch_reveal', 'fade_clean', 'punch_impact'],
+              },
+              position: {
+                type: Type.STRING,
+                enum: ['center', 'lower_third', 'upper_center'],
+              },
+            },
+            required: ['text', 'highlight_word', 'animation', 'position'],
+          },
+          camera_motion: {
+            type: Type.OBJECT,
+            properties: {
+              type: {
+                type: Type.STRING,
+                enum: ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'],
+              },
+              intensity: { type: Type.NUMBER, description: 'Skala intensitas 0.1 hingga 1.0.' },
+              trigger_reason: {
+                type: Type.STRING,
+                description: 'Alasan motion dipilih berdasarkan emosi/jeda.',
+              },
+            },
+            required: ['type', 'intensity', 'trigger_reason'],
+          },
+          b_roll: {
+            type: Type.OBJECT,
+            properties: {
+              needed: { type: Type.BOOLEAN },
+              stock_search_query_en: {
+                type: Type.STRING,
+                description:
+                  'Kata kunci pencarian video stok spesifik dalam bahasa Inggris jika needed=true, atau string kosong jika false.',
+              },
+              visual_note: {
+                type: Type.STRING,
+                description: 'Catatan arahan visual untuk B-Roll atau framing kamera.',
+              },
+              motion_graphic: {
+                type: Type.OBJECT,
+                description: 'Template B-Roll motion graphic otomatis bergaya Raymond Chin explainer.',
+                properties: {
+                  template: {
+                    type: Type.STRING,
+                    enum: ['none', 'headline_highlight', 'trend_chart', 'big_stat', 'comparison_card'],
+                  },
+                  kicker: {
+                    type: Type.STRING,
+                    description: 'Label singkat di atas kartu misal FINANCIAL REPORT atau DATA FAKTA.',
+                  },
+                  title: { type: Type.STRING, description: 'Judul singkat untuk headline atau perbandingan.' },
+                  highlight_text: {
+                    type: Type.STRING,
+                    description: 'Frasa kunci yang disorot stabilo kuning.',
+                  },
+                  metric_value: {
+                    type: Type.STRING,
+                    description: 'Angka utama untuk big_stat atau trend_chart misal 80% atau +25%.',
+                  },
+                  metric_label: { type: Type.STRING, description: 'Keterangan singkat angka atau grafik.' },
+                  chart_direction: {
+                    type: Type.STRING,
+                    enum: ['up', 'down', 'volatile'],
+                  },
+                  compare_left: {
+                    type: Type.STRING,
+                    description: 'Poin kiri/sebelum untuk comparison_card.',
+                  },
+                  compare_right: {
+                    type: Type.STRING,
+                    description: 'Poin kanan/sesudah untuk comparison_card.',
+                  },
+                },
+                required: [
+                  'template',
+                  'kicker',
+                  'title',
+                  'highlight_text',
+                  'metric_value',
+                  'metric_label',
+                  'chart_direction',
+                  'compare_left',
+                  'compare_right',
+                ],
+              },
+            },
+            required: ['needed', 'stock_search_query_en', 'visual_note', 'motion_graphic'],
+          },
+          sfx: {
+            type: Type.OBJECT,
+            properties: {
+              type: {
+                type: Type.STRING,
+                enum: ['whoosh', 'pop', 'bass_drop', 'riser', 'none'],
+              },
+              sync_point: {
+                type: Type.STRING,
+                enum: ['start', 'caption_in', 'peak', 'transition'],
+              },
+              volume_db: {
+                type: Type.NUMBER,
+                description: 'Level volume SFX dalam dB (misal -6 hingga -14).',
+              },
+            },
+            required: ['type', 'sync_point', 'volume_db'],
+          },
+        },
+        required: [
+          'segment_id',
+          'start_time',
+          'end_time',
+          'duration',
+          'transcript_excerpt',
+          'intonation_mood',
+          'caption',
+          'camera_motion',
+          'b_roll',
+          'sfx',
+        ],
+      },
+    },
+  },
+  required: ['selected_style', 'video_summary', 'total_duration_sec', 'style_profile', 'segments'],
+};
+
+export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle: string) {
+  const segmentsInput = Array.isArray(raw.segments) ? raw.segments : [];
+  const validMotions = new Set(['zoom_in', 'zoom_out', 'shake', 'glitch', 'static']);
+  const validSfx = new Set(['whoosh', 'pop', 'bass_drop', 'riser', 'none']);
+  const validMgTemplates = new Set([
+    'none',
+    'headline_highlight',
+    'trend_chart',
+    'big_stat',
+    'comparison_card',
+  ]);
+  const validChartDirs = new Set(['up', 'down', 'volatile']);
+
+  const normalizedSegments = segmentsInput.map((seg: Record<string, unknown>, idx: number) => {
+    const startTime = Number(Number(seg.start_time ?? idx * 3).toFixed(2));
+    const endTimeRaw = Number(seg.end_time ?? startTime + 3);
+    const endTime = Number(Math.max(startTime + 0.5, endTimeRaw).toFixed(2));
+    const duration = Number((endTime - startTime).toFixed(2));
+
+    const cap = (seg.caption && typeof seg.caption === 'object' ? seg.caption : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawCaptionText = String(cap.text ?? '').trim();
+    const words = rawCaptionText.split(/\s+/).filter(Boolean).slice(0, 4);
+    const captionText = words.join(' ') || 'FOKUS SEKARANG';
+
+    const cam = (seg.camera_motion && typeof seg.camera_motion === 'object'
+      ? seg.camera_motion
+      : {}) as Record<string, unknown>;
+    const camType = validMotions.has(String(cam.type)) ? String(cam.type) : 'static';
+
+    const broll = (seg.b_roll && typeof seg.b_roll === 'object' ? seg.b_roll : {}) as Record<
+      string,
+      unknown
+    >;
+    const brollNeeded = Boolean(broll.needed);
+    const mgRaw = (broll.motion_graphic && typeof broll.motion_graphic === 'object'
+      ? broll.motion_graphic
+      : {}) as Record<string, unknown>;
+    const mgTemplate =
+      brollNeeded && validMgTemplates.has(String(mgRaw.template))
+        ? String(mgRaw.template)
+        : 'none';
+
+    const sfxObj = (seg.sfx && typeof seg.sfx === 'object' ? seg.sfx : {}) as Record<string, unknown>;
+    const sfxType = validSfx.has(String(sfxObj.type)) ? String(sfxObj.type) : 'none';
+
+    return {
+      segment_id: idx + 1,
+      start_time: startTime,
+      end_time: endTime,
+      duration,
+      transcript_excerpt: String(seg.transcript_excerpt ?? ''),
+      intonation_mood: String(seg.intonation_mood ?? 'netral'),
+      caption: {
+        text: captionText,
+        highlight_word: String(cap.highlight_word ?? words[0] ?? ''),
+        animation: String(cap.animation ?? 'pop_scale'),
+        position: String(cap.position ?? 'center'),
+      },
+      camera_motion: {
+        type: camType,
+        intensity: Math.min(1, Math.max(0.1, Number(cam.intensity ?? 0.6))),
+        trigger_reason: String(cam.trigger_reason ?? 'Penekanan ritme visual'),
+      },
+      b_roll: {
+        needed: brollNeeded,
+        stock_search_query_en: brollNeeded ? String(broll.stock_search_query_en ?? '') : '',
+        visual_note: String(broll.visual_note ?? ''),
+        motion_graphic: {
+          template: mgTemplate,
+          kicker: String(mgRaw.kicker ?? ''),
+          title: String(mgRaw.title ?? ''),
+          highlight_text: String(mgRaw.highlight_text ?? ''),
+          metric_value: String(mgRaw.metric_value ?? ''),
+          metric_label: String(mgRaw.metric_label ?? ''),
+          chart_direction: validChartDirs.has(String(mgRaw.chart_direction))
+            ? String(mgRaw.chart_direction)
+            : 'up',
+          compare_left: String(mgRaw.compare_left ?? ''),
+          compare_right: String(mgRaw.compare_right ?? ''),
+        },
+      },
+      sfx: {
+        type: sfxType,
+        sync_point: String(sfxObj.sync_point ?? 'start'),
+        volume_db: Number(sfxObj.volume_db ?? -8),
+      },
+    };
+  });
+
+  const lastEnd =
+    normalizedSegments.length > 0
+      ? normalizedSegments[normalizedSegments.length - 1].end_time
+      : Number(raw.total_duration_sec ?? 0);
+
+  return {
+    selected_style: String(raw.selected_style || selectedStyle),
+    video_summary: String(raw.video_summary || ''),
+    total_duration_sec: Number(Number(raw.total_duration_sec || lastEnd).toFixed(2)),
+    style_profile: raw.style_profile || {
+      font_style: 'Bold Modern Sans',
+      primary_color: '#FFFFFF',
+      highlight_color: '#FACC15',
+      pacing_rhythm: '2–4s dynamic cuts',
+    },
+    segments: normalizedSegments,
+  };
+}
+
+export function extractReadableError(err: unknown): {
+  status: number;
+  message: string;
+  isTransient: boolean;
+  isDailyQuotaExhausted: boolean;
+} {
+  const errObj = err as { status?: number; code?: number; message?: string };
+  let status =
+    typeof errObj?.status === 'number'
+      ? errObj.status
+      : typeof errObj?.code === 'number'
+      ? errObj.code
+      : 500;
+  let message = String(errObj?.message || 'Terjadi kesalahan saat menganalisis video.');
+
+  if (message.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(message) as {
+        error?: { code?: number; message?: string; status?: string };
+      };
+      if (parsed?.error) {
+        if (typeof parsed.error.code === 'number') status = parsed.error.code;
+        if (parsed.error.message) message = parsed.error.message;
+      }
+    } catch {
+      // Keep original message
+    }
+  }
+
+  const lower = message.toLowerCase();
+  const isDailyQuotaExhausted =
+    (status === 429 || lower.includes('resource_exhausted')) &&
+    (lower.includes('per day') || lower.includes('perday') || lower.includes('free_tier_requests'));
+
+  const isTransient =
+    !isDailyQuotaExhausted &&
+    (status === 503 ||
+      status === 429 ||
+      status === 500 ||
+      status === 502 ||
+      status === 504 ||
+      lower.includes('unavailable') ||
+      lower.includes('high demand') ||
+      lower.includes('overloaded') ||
+      lower.includes('temporarily'));
+
+  return {
+    status: status >= 400 && status < 600 ? status : 500,
+    message,
+    isTransient,
+    isDailyQuotaExhausted,
+  };
+}
+
+export function mapAnalysisError(err: unknown): { status: number; error: string } {
+  const { status, message, isDailyQuotaExhausted } = extractReadableError(err);
+  if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED') || status === 403) {
+    return {
+      status: 403,
+      error:
+        'Akses Gemini API ditolak atau API key tidak valid. Periksa GEMINI_API_KEY di Environment Variables Vercel / Settings > Secrets.',
+    };
+  }
+  if (isDailyQuotaExhausted) {
+    return {
+      status: 429,
+      error:
+        'Kuota harian gratis Gemini API (20 permintaan/hari) sudah habis. Gunakan API key berbayar di Environment Variables, tunggu reset harian, atau klik "Susun Timeline Manual" di bawah untuk langsung mengedit B-Roll Raymond Chin.',
+    };
+  }
+  if (message.includes('RESOURCE_EXHAUSTED') || status === 429) {
+    return {
+      status: 429,
+      error:
+        'Batas kecepatan permintaan Gemini API sedang penuh (429). Tunggu 30–60 detik lalu coba lagi, atau klik "Susun Timeline Manual".',
+    };
+  }
+  if (
+    status === 503 ||
+    message.toLowerCase().includes('high demand') ||
+    message.toLowerCase().includes('unavailable')
+  ) {
+    return {
+      status: 503,
+      error:
+        'Server model Gemini sedang mengalami lonjakan trafik sementara (503). Tunggu beberapa detik lalu klik Analisis lagi, atau pakai "Susun Timeline Manual".',
+    };
+  }
+  return { status, error: message };
+}
+
+export async function startGeminiResumableUpload(params: {
+  fileName: string;
+  mimeType: string;
+  totalSize: number;
+}): Promise<{ uploadToken: string }> {
+  const mimeType = String(params.mimeType || 'video/mp4').trim();
+  const fileName = String(params.fileName || 'video.mp4').slice(0, 120);
+  const totalSize = Number(params.totalSize || 0);
+
+  if (!mimeType.startsWith('video/') && !mimeType.startsWith('audio/')) {
+    const err = new Error('Format file tidak didukung. Unggah file video (.mp4, .mov, .webm) atau audio.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+  if (!Number.isFinite(totalSize) || totalSize <= 0) {
+    const err = new Error('Ukuran file video tidak valid.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+  if (totalSize > MAX_VIDEO_BYTES) {
+    const err = new Error('Ukuran video melebihi batas maksimum 150 MB. Kompres ke 360p/540p terlebih dahulu.');
+    (err as unknown as { status: number }).status = 413;
+    throw err;
+  }
+
+  const apiKey = getGeminiApiKey();
+  const res = await fetch(`${GEMINI_UPLOAD_ORIGIN}/upload/v1beta/files`, {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': apiKey,
+      'User-Agent': 'aistudio-build',
+      'X-Goog-Upload-Protocol': 'resumable',
+      'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(totalSize),
+      'X-Goog-Upload-Header-Content-Type': mimeType,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ file: { display_name: fileName } }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    const err = new Error(errText || `Gagal memulai sesi unggahan Gemini (${res.status}).`);
+    (err as unknown as { status: number }).status = res.status;
+    throw err;
+  }
+
+  const uploadUrl = res.headers.get('x-goog-upload-url');
+  if (!uploadUrl) {
+    throw new Error('Server Gemini tidak mengembalikan URL sesi unggahan.');
+  }
+
+  return { uploadToken: signUploadUrl(uploadUrl) };
+}
+
+export async function forwardGeminiResumableChunk(params: {
+  uploadToken: string;
+  offset: number;
+  isFinal: boolean;
+  chunkBase64: string;
+}): Promise<{
+  ok: true;
+  uploadStatus: string;
+  fileName?: string;
+  fileUri?: string;
+  mimeType?: string;
+  state?: string;
+}> {
+  const uploadUrl = verifyUploadToken(params.uploadToken);
+  const offset = Number(params.offset);
+  if (!Number.isFinite(offset) || offset < 0) {
+    const err = new Error('Offset potongan unggahan tidak valid.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+
+  const chunk = Buffer.from(String(params.chunkBase64 || ''), 'base64');
+  if (chunk.length === 0) {
+    const err = new Error('Data potongan unggahan kosong.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+
+  const command = params.isFinal ? 'upload, finalize' : 'upload';
+  const res = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      'User-Agent': 'aistudio-build',
+      'Content-Length': String(chunk.length),
+      'X-Goog-Upload-Offset': String(offset),
+      'X-Goog-Upload-Command': command,
+    },
+    body: chunk,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    const err = new Error(errText || `Gagal mengunggah potongan ke Gemini (${res.status}).`);
+    (err as unknown as { status: number }).status = res.status;
+    throw err;
+  }
+
+  const uploadStatus = res.headers.get('x-goog-upload-status') || (params.isFinal ? 'final' : 'active');
+  if (params.isFinal) {
+    const data = (await res.json()) as {
+      file?: { name?: string; uri?: string; mimeType?: string; state?: string };
+    };
+    const file = data?.file;
+    if (!file?.name || !file?.uri) {
+      throw new Error('Server Gemini tidak mengembalikan referensi file setelah unggahan selesai.');
+    }
+    return {
+      ok: true,
+      uploadStatus,
+      fileName: file.name,
+      fileUri: file.uri,
+      mimeType: file.mimeType || 'video/mp4',
+      state: file.state || 'PROCESSING',
+    };
+  }
+
+  return { ok: true, uploadStatus };
+}
+
+export async function getGeminiFileStatus(fileNameInput: string): Promise<{
+  name: string;
+  uri: string;
+  mimeType: string;
+  state: string;
+}> {
+  const fileName = assertValidGeminiFileName(fileNameInput);
+  const ai = getGeminiClient();
+  const info = await ai.files.get({ name: fileName });
+  return {
+    name: info.name || fileName,
+    uri: info.uri || '',
+    mimeType: info.mimeType || 'video/mp4',
+    state: String(info.state || 'PROCESSING'),
+  };
+}
+
+async function generatePlanWithRetry(
+  ai: GoogleGenAI,
+  parts: Array<Record<string, unknown>>
+) {
+  const now = Date.now();
+  const candidates: Array<{ model: string; maxTries: number }> = [
+    { model: 'gemini-4-hydrogen', maxTries: 2 },
+    { model: 'gemini-3.1-flash-lite', maxTries: 2 },
+  ];
+
+  let lastError: unknown;
+  let hadDailyQuotaError = false;
+
+  for (const { model, maxTries } of candidates) {
+    const blockedUntil = dailyQuotaExhaustedUntil.get(model) || 0;
+    if (blockedUntil > now) {
+      hadDailyQuotaError = true;
+      continue;
+    }
+
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+      }
+      try {
+        return await ai.models.generateContent({
+          model,
+          contents: { parts },
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: EDITING_PLAN_SCHEMA,
+          },
+        });
+      } catch (err) {
+        lastError = err;
+        const info = extractReadableError(err);
+        console.warn(
+          `[analyze-video] ${model} try ${attempt + 1}/${maxTries} failed (${info.status}): ${info.message}`
+        );
+
+        if (info.isDailyQuotaExhausted) {
+          dailyQuotaExhaustedUntil.set(model, Date.now() + 10 * 60 * 1000);
+          hadDailyQuotaError = true;
+          break;
+        }
+        if (!info.isTransient) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  if (lastError) {
+    throw lastError;
+  }
+  if (hadDailyQuotaError) {
+    const err = new Error('Generate content requests per day limit exceeded on Free Tier.');
+    (err as unknown as { status: number }).status = 429;
+    throw err;
+  }
+  throw new Error('Gagal menghubungi layanan Gemini API.');
+}
+
+export async function runStatelessAnalysis(body: Record<string, unknown>): Promise<{
+  plan: ReturnType<typeof sanitizeEditingPlan>;
+  rawJson: string;
+}> {
+  const ai = getGeminiClient();
+  const selectedStyle = String(body.selected_style || 'viral_retention').trim();
+  const directorNotes = String(body.director_notes || '').trim();
+  const durationHint = body.duration_sec ? Number(body.duration_sec) : undefined;
+  const fileUriInput = String(body.file_uri || '').trim();
+  const fileNameInput = String(body.file_name || '').trim();
+  const mimeTypeInput = String(body.mime_type || 'video/mp4').trim();
+
+  const parts: Array<Record<string, unknown>> = [];
+  let cleanupFileName: string | null = null;
+
+  try {
+    if (fileUriInput) {
+      const safeUri = assertValidGeminiFileUri(fileUriInput);
+      if (fileNameInput) {
+        cleanupFileName = assertValidGeminiFileName(fileNameInput);
+      }
+
+      parts.push({
+        fileData: {
+          fileUri: safeUri,
+          mimeType: mimeTypeInput.startsWith('video/') || mimeTypeInput.startsWith('audio/')
+            ? mimeTypeInput
+            : 'video/mp4',
+        },
+      });
+
+      const promptLines = [
+        'Analisis video mentah terlampir secara menyeluruh (ucapan, intonasi, jeda, ekspresi, dan konteks visual).',
+        `selected_style: "${selectedStyle}"`,
+      ];
+      if (durationHint && Number.isFinite(durationHint) && durationHint > 0) {
+        promptLines.push(
+          `Durasi akurat video terdeteksi: ${durationHint.toFixed(1)} detik. Pastikan total segmen mencakup dari 0.0 hingga sekitar ${durationHint.toFixed(1)} detik dengan durasi tiap segmen 2–4 detik.`
+        );
+      }
+      if (directorNotes) {
+        promptLines.push(`Catatan tambahan sutradara: ${directorNotes}`);
+      }
+      promptLines.push(
+        'Hasilkan rencana editing dinamis dalam format JSON murni sesuai skema tanpa teks pengantar atau penutup.'
+      );
+      parts.push({ text: promptLines.join('\n') });
+    } else {
+      const transcript = String(body.transcript || '').trim();
+      const visualContext = String(body.visual_context || '').trim();
+      if (!transcript) {
+        const err = new Error(
+          'Unggah file video mentah atau masukkan transkrip/skenario video terlebih dahulu.'
+        );
+        (err as unknown as { status: number }).status = 400;
+        throw err;
+      }
+
+      const estimatedDuration =
+        durationHint && Number.isFinite(durationHint) && durationHint >= 4
+          ? durationHint
+          : Math.max(8, Math.min(60, Math.round(transcript.split(/\s+/).length * 0.42)));
+
+      const promptText = [
+        'Analisis materi video mentah berikut (ucapan, intonasi, jeda, dan konteks visual) dan susun rencana editing dinamis otomatis.',
+        `selected_style: "${selectedStyle}"`,
+        `Target total durasi video: ${estimatedDuration} detik (pecah menjadi segmen-segmen 2.0–4.0 detik secara berurutan dari 0.0 sampai ${estimatedDuration}.0 detik).`,
+        `Transkrip ucapan mentah:\n"""${transcript}"""`,
+        visualContext
+          ? `Konteks visual & intonasi:\n"""${visualContext}"""`
+          : 'Konteks visual: Talking-head satu kamera dengan latar statis.',
+        directorNotes ? `Catatan tambahan sutradara: ${directorNotes}` : '',
+        'Pastikan setiap caption.text MAKSIMAL 4 KATA dan seluruh pilihan visual, motion, B-Roll bahasa Inggris, serta SFX sinkron dengan selected_style.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      parts.push({ text: promptText });
+    }
+
+    const response = await generatePlanWithRetry(ai, parts);
+    const responseText = (response.text ?? '').trim();
+    if (!responseText) {
+      throw new Error('Model tidak mengembalikan output JSON. Silakan coba kembali.');
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(responseText) as Record<string, unknown>;
+    } catch {
+      const stripped = responseText
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim();
+      parsed = JSON.parse(stripped) as Record<string, unknown>;
+    }
+
+    const plan = sanitizeEditingPlan(parsed, selectedStyle);
+    return {
+      plan,
+      rawJson: JSON.stringify(plan, null, 2),
+    };
+  } finally {
+    if (cleanupFileName) {
+      ai.files.delete({ name: cleanupFileName }).catch(() => {
+        // Best-effort cleanup of temporary Gemini File API asset
+      });
+    }
+  }
+}
