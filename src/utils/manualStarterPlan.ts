@@ -7,7 +7,7 @@ import {
   type SfxType,
 } from '../types/editor';
 
-const RAYMOND_STARTER_GRAPHICS: BRollMotionGraphic[] = [
+const TRENDING_STARTER_GRAPHICS: BRollMotionGraphic[] = [
   {
     template: 'headline_highlight',
     kicker: 'FAKTA UTAMA',
@@ -18,6 +18,61 @@ const RAYMOND_STARTER_GRAPHICS: BRollMotionGraphic[] = [
     chart_direction: 'up',
     compare_left: '',
     compare_right: '',
+  },
+  {
+    template: 'social_proof_card',
+    kicker: '@creator.insider · Viral Thread',
+    title: 'Kreator yang pakai B-Roll dinamis tiap 3 detik naik retensinya hingga 2x lipat.',
+    highlight_text: 'naik retensinya hingga 2x lipat',
+    metric_value: '24.8K',
+    metric_label: 'Disimpan · Terbukti',
+    chart_direction: 'up',
+    compare_left: '',
+    compare_right: '',
+  },
+  {
+    template: 'dashboard_mockup',
+    kicker: 'analytics.cutflow.studio',
+    title: 'Performa Retensi Penonton',
+    highlight_text: '',
+    metric_value: '+185%',
+    metric_label: 'Rata-rata tonton penuh',
+    chart_direction: 'up',
+    compare_left: '',
+    compare_right: '',
+  },
+  {
+    template: 'checklist_steps',
+    kicker: '3 ATURAN REELS VIRAL',
+    title: 'Formula Editing Saat Ini',
+    highlight_text: 'Ganti B-Roll tiap 3 detik',
+    metric_value: '',
+    metric_label: '',
+    chart_direction: 'up',
+    compare_left: 'Hook visual di 2 detik awal',
+    compare_right: 'SFX whoosh di tiap transisi',
+  },
+  {
+    template: 'kinetic_quote',
+    kicker: 'PRINSIP KONTEN',
+    title: 'Perhatian penonton adalah mata uang paling mahal hari ini.',
+    highlight_text: 'mata uang paling mahal',
+    metric_value: '',
+    metric_label: '',
+    chart_direction: 'up',
+    compare_left: '',
+    compare_right: '',
+  },
+  {
+    template: 'roadmap_timeline',
+    kicker: 'ALUR EKSEKUSI',
+    title: 'Dari Video Mentah ke Viral',
+    highlight_text: 'Tambah B-Roll Trend',
+    metric_value: '',
+    metric_label: '',
+    chart_direction: 'up',
+    compare_left: 'Potong Jeda Hening',
+    compare_right: 'Render & Publikasi',
   },
   {
     template: 'big_stat',
@@ -49,8 +104,8 @@ const RAYMOND_STARTER_GRAPHICS: BRollMotionGraphic[] = [
     metric_value: '',
     metric_label: '',
     chart_direction: 'volatile',
-    compare_left: 'Cara Lama: Mengandalkan Insting',
-    compare_right: 'Cara Baru: Validasi & Eksekusi Cepat',
+    compare_left: 'Cara Lama: Talking Head Statis',
+    compare_right: 'Cara Baru: Visual Dinamis & B-Roll',
   },
 ];
 
@@ -68,7 +123,7 @@ const EMPTY_MG: BRollMotionGraphic = {
 
 /**
  * Creates a clean, manual starter timeline matching the uploaded video duration
- * so users can still edit captions, Raymond Chin motion graphics, and render
+ * so users can still edit captions, trending B-Roll motion graphics, and render
  * even when external AI API quotas are temporarily exhausted.
  */
 export function createManualEditingPlan(
@@ -93,10 +148,10 @@ export function createManualEditingPlan(
     const end = Number((i === count - 1 ? safeDuration : (i + 1) * actualStep).toFixed(2));
     const duration = Number(Math.max(1.5, end - start).toFixed(2));
 
-    // For Raymond Chin style, activate motion graphic B-Roll on alternating segments starting from #2
-    const useMg = isRaymond && (i % 2 === 1 || i === 0);
+    // Activate trending B-Roll motion graphics on alternating segments (and more densely for explainer/viral styles)
+    const useMg = isRaymond ? i % 2 === 1 || i === 0 : i % 2 === 1;
     const mg: BRollMotionGraphic = useMg
-      ? { ...RAYMOND_STARTER_GRAPHICS[mgCursor++ % RAYMOND_STARTER_GRAPHICS.length] }
+      ? { ...TRENDING_STARTER_GRAPHICS[mgCursor++ % TRENDING_STARTER_GRAPHICS.length] }
       : { ...EMPTY_MG };
 
     segments.push({

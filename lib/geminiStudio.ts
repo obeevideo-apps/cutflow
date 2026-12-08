@@ -111,15 +111,20 @@ Aturan Analisis WAJIB:
 1. Segmentasi Waktu: Pecah seluruh durasi video secara berurutan dan tanpa celah menjadi segmen pendek berdurasi 2.0 hingga 4.0 detik agar retensi penonton tetap tinggi. Pastikan start_time segmen pertama adalah 0.0, dan start_time segmen berikutnya sama dengan end_time segmen sebelumnya.
 2. Efek Teks (Captions): Ekstrak kata kunci penting atau kalimat singkat dengan MAKSIMAL 4 KATA per layar (strict <= 4 kata) untuk dijadikan teks dinamis pada field caption.text. Tentukan 1 kata paling berdampak sebagai highlight_word yang ada di dalam caption.text.
 3. Motion Camera: Tambahkan variasi gerakan kamera yang tepat — HANYA gunakan salah satu dari: "zoom_in", "zoom_out", "shake", "glitch", atau "static" — pada titik penekanan emosi, punchline, atau pergantian kalimat. Hindari mengulang gerakan yang sama terlalu sering secara monoton.
-4. B-Roll Otomatis & Motion Graphic Explainer: Jika pembicara menjelaskan konsep, angka, tren, berita, perbandingan, benda, atau aksi tertentu yang visualnya datar/talking-head, set b_roll.needed = true dan berikan kata kunci pencarian video stok dalam BAHASA INGGRIS yang spesifik di stock_search_query_en. Selain itu, isi objek b_roll.motion_graphic:
-   - Jika selected_style adalah "raymond_explainer" (atau saat pembicara menyebut angka/statistik, tren naik-turun, berita/fakta, atau perbandingan dua hal), WAJIB pilihkan template motion graphic yang paling relevan dari:
-     * "headline_highlight" (kolase potongan artikel/headline dengan efek stabilo kuning — isi kicker, title, dan highlight_text)
-     * "trend_chart" (grafik tren animasi — isi kicker, metric_value misal "+25%"/"-40%", metric_label, dan chart_direction: "up"|"down"|"volatile")
-     * "big_stat" (angka dampak besar — isi kicker, metric_value misal "80%"/"Rp 1,5 M", dan metric_label)
-     * "comparison_card" (kartu perbandingan A vs B — isi title, compare_left, dan compare_right)
+4. B-Roll Otomatis & Motion Graphic Explainer: Jika pembicara menjelaskan konsep, angka, tren, berita, opini viral, langkah/daftar, perbandingan, kutipan kunci, atau aksi tertentu yang visualnya datar/talking-head, set b_roll.needed = true dan berikan kata kunci pencarian video stok dalam BAHASA INGGRIS yang spesifik di stock_search_query_en. Selain itu, isi objek b_roll.motion_graphic:
+   - Gunakan variasi template motion graphic yang sedang tren dan paling relevan dengan konteks segmen (WAJIB bervariasi untuk "raymond_explainer", "viral_retention", "hormozi_kinetic", "clean_minimal", dan "podcast_clip"):
+     * "headline_highlight" (kolase potongan artikel/headline dengan efek stabilo kuning — isi kicker, title, highlight_text)
+     * "trend_chart" (grafik garis tren animasi — isi kicker, metric_value misal "+25%"/"-40%", metric_label, chart_direction: "up"|"down"|"volatile")
+     * "big_stat" (angka dampak besar — isi kicker, metric_value misal "80%"/"Rp 1,5 M", metric_label)
+     * "comparison_card" (kartu perbandingan A vs B — isi title, compare_left, compare_right)
+     * "social_proof_card" (kartu post/notifikasi viral bergaya X/Threads — isi kicker sebagai handle misal "@bisnis.id", title sebagai isi post, highlight_text, metric_value misal "24.8K", metric_label)
+     * "checklist_steps" (daftar 3 poin/langkah animasi centang — isi kicker, title, compare_left sebagai poin 1, highlight_text sebagai poin 2, compare_right sebagai poin 3)
+     * "kinetic_quote" (poster kutipan tipografi kinetik kontras tinggi — isi kicker, title sebagai kalimat kutipan, highlight_text sebagai frasa blok warna)
+     * "roadmap_timeline" (alur progres 3 tahap 01-02-03 — isi kicker, title, compare_left sebagai tahap 1, highlight_text sebagai tahap 2, compare_right sebagai tahap 3)
+     * "dashboard_mockup" (jendela UI analitik SaaS/bar chart modern — isi kicker sebagai domain/modul, title, metric_value, metric_label, chart_direction)
    - Jika segmen mempertahankan visual pembicara (b_roll.needed = false) atau hanya cocok video stok murni, set motion_graphic.template = "none".
 5. Sound Effect (SFX): Tambahkan penanda efek suara — HANYA gunakan salah satu dari: "whoosh", "pop", "bass_drop", "riser", atau "none" — yang sinkron dengan kemunculan teks atau transisi motion.
-6. Gaya Visual (selected_style): Sesuaikan seluruh pilihan gaya visual, ritme pacing, warna highlight, gaya font, intensitas motion, dan kepadatan SFX dengan parameter selected_style yang diberikan pengguna. Untuk "raymond_explainer", gunakan gaya editorial bisnis gelap dengan sorotan kuning (#FACC15) dan padukan B-Roll motion graphic pada minimal 50% segmen.
+6. Gaya Visual (selected_style): Sesuaikan seluruh pilihan gaya visual, ritme pacing, warna highlight, gaya font, intensitas motion, dan kepadatan SFX dengan parameter selected_style yang diberikan pengguna. Untuk "raymond_explainer", gunakan gaya editorial bisnis gelap dengan sorotan kuning (#FACC15) dan padukan B-Roll motion graphic variatif pada minimal 50% segmen.
 
 Output HARUS berupa JSON murni yang valid sesuai skema tanpa markdown fence atau komentar tambahan.`;
 
@@ -216,37 +221,48 @@ export const EDITING_PLAN_SCHEMA = {
               },
               motion_graphic: {
                 type: Type.OBJECT,
-                description: 'Template B-Roll motion graphic otomatis bergaya Raymond Chin explainer.',
+                description: 'Template B-Roll motion graphic otomatis bergaya viral/explainer modern.',
                 properties: {
                   template: {
                     type: Type.STRING,
-                    enum: ['none', 'headline_highlight', 'trend_chart', 'big_stat', 'comparison_card'],
+                    enum: [
+                      'none',
+                      'headline_highlight',
+                      'trend_chart',
+                      'big_stat',
+                      'comparison_card',
+                      'social_proof_card',
+                      'checklist_steps',
+                      'kinetic_quote',
+                      'roadmap_timeline',
+                      'dashboard_mockup',
+                    ],
                   },
                   kicker: {
                     type: Type.STRING,
-                    description: 'Label singkat di atas kartu misal FINANCIAL REPORT atau DATA FAKTA.',
+                    description: 'Label singkat di atas kartu, handle sosial (@akun), atau URL bar.',
                   },
-                  title: { type: Type.STRING, description: 'Judul singkat untuk headline atau perbandingan.' },
+                  title: { type: Type.STRING, description: 'Judul singkat, isi post sosial, atau kalimat kutipan.' },
                   highlight_text: {
                     type: Type.STRING,
-                    description: 'Frasa kunci yang disorot stabilo kuning.',
+                    description: 'Frasa kunci stabilo/kutipan, atau poin/tahap ke-2 untuk checklist_steps/roadmap_timeline.',
                   },
                   metric_value: {
                     type: Type.STRING,
-                    description: 'Angka utama untuk big_stat atau trend_chart misal 80% atau +25%.',
+                    description: 'Angka utama untuk big_stat, trend_chart, dashboard_mockup, atau social_proof_card.',
                   },
-                  metric_label: { type: Type.STRING, description: 'Keterangan singkat angka atau grafik.' },
+                  metric_label: { type: Type.STRING, description: 'Keterangan singkat angka, grafik, atau metrik sosial.' },
                   chart_direction: {
                     type: Type.STRING,
                     enum: ['up', 'down', 'volatile'],
                   },
                   compare_left: {
                     type: Type.STRING,
-                    description: 'Poin kiri/sebelum untuk comparison_card.',
+                    description: 'Poin kiri (comparison_card), atau poin/tahap 1 (checklist_steps/roadmap_timeline).',
                   },
                   compare_right: {
                     type: Type.STRING,
-                    description: 'Poin kanan/sesudah untuk comparison_card.',
+                    description: 'Poin kanan (comparison_card), atau poin/tahap 3 (checklist_steps/roadmap_timeline).',
                   },
                 },
                 required: [
@@ -311,6 +327,11 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
     'trend_chart',
     'big_stat',
     'comparison_card',
+    'social_proof_card',
+    'checklist_steps',
+    'kinetic_quote',
+    'roadmap_timeline',
+    'dashboard_mockup',
   ]);
   const validChartDirs = new Set(['up', 'down', 'volatile']);
 

@@ -47,6 +47,11 @@ const CAPTION_POSITIONS: CaptionPosition[] = ['center', 'lower_third', 'upper_ce
 const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
   { value: 'none', label: 'Tidak ada (Kamera / Stok)' },
   { value: 'headline_highlight', label: 'Sorotan Berita (Stabilo)' },
+  { value: 'social_proof_card', label: 'Kartu Viral / Notifikasi Sosial (Trending)' },
+  { value: 'checklist_steps', label: 'Checklist 3 Poin Progresif (Trending)' },
+  { value: 'kinetic_quote', label: 'Tipografi Kinetik / Kutipan (Trending)' },
+  { value: 'roadmap_timeline', label: 'Timeline Alur 3 Tahap (Trending)' },
+  { value: 'dashboard_mockup', label: 'Mockup Dashboard Analitik UI (Trending)' },
   { value: 'trend_chart', label: 'Grafik Tren Data' },
   { value: 'big_stat', label: 'Statistik Angka Besar' },
   { value: 'comparison_card', label: 'Kartu Perbandingan A vs B' },
@@ -68,8 +73,8 @@ function ensureMotionGraphic(seg: EditSegment): BRollMotionGraphic {
       metric_value: '80%',
       metric_label: 'Pertumbuhan dalam 12 bulan',
       chart_direction: 'up',
-      compare_left: 'Cara Lama: Tanpa Data',
-      compare_right: 'Strategi Baru: Berbasis Riset',
+      compare_left: 'Tahap / Poin Pertama',
+      compare_right: 'Tahap / Poin Ketiga',
     }
   );
 }
@@ -624,6 +629,32 @@ export function TimelineWorkbench({
                 selectedSegment.b_roll.motion_graphic &&
                 selectedSegment.b_roll.motion_graphic.template !== 'none' && (() => {
                   const mg = selectedSegment.b_roll.motion_graphic;
+                  const tpl = mg.template;
+                  const isThreeStep = tpl === 'checklist_steps' || tpl === 'roadmap_timeline';
+                  const hasHighlightInput =
+                    tpl === 'headline_highlight' ||
+                    tpl === 'social_proof_card' ||
+                    tpl === 'kinetic_quote';
+                  const hasMetricInput =
+                    tpl === 'trend_chart' ||
+                    tpl === 'big_stat' ||
+                    tpl === 'social_proof_card' ||
+                    tpl === 'dashboard_mockup';
+                  const hasChartDirInput = tpl === 'trend_chart' || tpl === 'dashboard_mockup';
+
+                  const kickerLabel =
+                    tpl === 'social_proof_card'
+                      ? 'Handle / Akun'
+                      : tpl === 'dashboard_mockup'
+                      ? 'Domain / Modul'
+                      : 'Kicker';
+                  const titleLabel =
+                    tpl === 'social_proof_card'
+                      ? 'Isi Postingan'
+                      : tpl === 'kinetic_quote'
+                      ? 'Kalimat Kutipan'
+                      : 'Judul Kartu';
+
                   const updateMg = (patch: Partial<BRollMotionGraphic>) =>
                     onUpdateSegment(selectedSegment.segment_id, (seg) => ({
                       ...seg,
@@ -640,53 +671,65 @@ export function TimelineWorkbench({
                     <div className="space-y-2 pt-2 border-t border-[#1F2735]">
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block text-[10px] text-[#94A3B8] mb-1">Kicker</label>
+                          <label className="block text-[10px] text-[#94A3B8] mb-1">
+                            {kickerLabel}
+                          </label>
                           <input
                             type="text"
                             value={mg.kicker}
                             onChange={(e) => updateMg({ kicker: e.target.value })}
-                            placeholder="DATA PASAR"
+                            placeholder={
+                              tpl === 'social_proof_card'
+                                ? '@creator.id'
+                                : tpl === 'dashboard_mockup'
+                                ? 'analytics.app'
+                                : 'DATA PASAR'
+                            }
                             className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                           />
                         </div>
                         <div>
-                          <label className="block text-[10px] text-[#94A3B8] mb-1">Judul Kartu</label>
+                          <label className="block text-[10px] text-[#94A3B8] mb-1">
+                            {titleLabel}
+                          </label>
                           <input
                             type="text"
                             value={mg.title}
                             onChange={(e) => updateMg({ title: e.target.value })}
-                            placeholder="Judul singkat..."
+                            placeholder="Teks singkat..."
                             className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                           />
                         </div>
                       </div>
 
-                      {mg.template === 'headline_highlight' && (
+                      {hasHighlightInput && (
                         <div>
                           <label className="block text-[10px] text-[#94A3B8] mb-1">
-                            Teks Stabilo Kuning
+                            {tpl === 'kinetic_quote'
+                              ? 'Frasa Blok Highlight'
+                              : 'Teks Sorotan / Stabilo'}
                           </label>
                           <input
                             type="text"
                             value={mg.highlight_text}
                             onChange={(e) => updateMg({ highlight_text: e.target.value })}
-                            placeholder="Frasa yang disorot stabilo..."
+                            placeholder="Frasa yang disorot..."
                             className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
                           />
                         </div>
                       )}
 
-                      {(mg.template === 'trend_chart' || mg.template === 'big_stat') && (
+                      {hasMetricInput && (
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
-                              Angka / Metrik
+                              {tpl === 'social_proof_card' ? 'Angka Viral' : 'Angka / Metrik'}
                             </label>
                             <input
                               type="text"
                               value={mg.metric_value}
                               onChange={(e) => updateMg({ metric_value: e.target.value })}
-                              placeholder="+240% / Rp10M"
+                              placeholder="+240% / 24.8K"
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>
@@ -705,7 +748,7 @@ export function TimelineWorkbench({
                         </div>
                       )}
 
-                      {mg.template === 'trend_chart' && (
+                      {hasChartDirInput && (
                         <div>
                           <label className="block text-[10px] text-[#94A3B8] mb-1">Arah Grafik</label>
                           <select
@@ -724,7 +767,7 @@ export function TimelineWorkbench({
                         </div>
                       )}
 
-                      {mg.template === 'comparison_card' && (
+                      {tpl === 'comparison_card' && (
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">Sisi Kiri</label>
@@ -743,6 +786,47 @@ export function TimelineWorkbench({
                               value={mg.compare_right}
                               onChange={(e) => updateMg({ compare_right: e.target.value })}
                               placeholder="Strategi / Baru"
+                              className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {isThreeStep && (
+                        <div className="space-y-2">
+                          <div>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              {tpl === 'roadmap_timeline' ? 'Tahap 01' : 'Poin 1'}
+                            </label>
+                            <input
+                              type="text"
+                              value={mg.compare_left}
+                              onChange={(e) => updateMg({ compare_left: e.target.value })}
+                              placeholder="Langkah pertama..."
+                              className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              {tpl === 'roadmap_timeline' ? 'Tahap 02 (Sorotan)' : 'Poin 2 (Sorotan)'}
+                            </label>
+                            <input
+                              type="text"
+                              value={mg.highlight_text}
+                              onChange={(e) => updateMg({ highlight_text: e.target.value })}
+                              placeholder="Langkah kedua..."
+                              className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              {tpl === 'roadmap_timeline' ? 'Tahap 03' : 'Poin 3'}
+                            </label>
+                            <input
+                              type="text"
+                              value={mg.compare_right}
+                              onChange={(e) => updateMg({ compare_right: e.target.value })}
+                              placeholder="Langkah ketiga..."
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>

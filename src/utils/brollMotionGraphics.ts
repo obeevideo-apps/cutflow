@@ -576,6 +576,646 @@ function drawComparisonCard(
   ctx.restore();
 }
 
+/**
+ * Template 5: Trending Viral Social Post / Notification Card (X / Threads / Glass Card)
+ */
+function drawSocialProofCard(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.34);
+  const sweep = easeOutCubic((segElapsed - 0.2) / 0.55);
+  const floatY = Math.sin(segElapsed * 2.1) * 4;
+
+  const cardW = isPortrait ? w * 0.88 : w * 0.7;
+  const cardH = isPortrait ? h * 0.38 : h * 0.56;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.46) + floatY);
+  ctx.scale(0.84 + 0.16 * enter, 0.84 + 0.16 * enter);
+
+  // Subtle colored halo behind floating card
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 42;
+  ctx.shadowOffsetY = 20;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
+  ctx.fillStyle = '#131A26';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const pad = cardW * 0.075;
+  const avatarR = Math.max(18, Math.round(cardW * 0.052));
+  const headY = cardY + pad + avatarR;
+  const avatarX = cardX + pad + avatarR;
+
+  // Avatar gradient circle
+  const avGrad = ctx.createLinearGradient(
+    avatarX - avatarR,
+    headY - avatarR,
+    avatarX + avatarR,
+    headY + avatarR
+  );
+  avGrad.addColorStop(0, accentColor || '#FACC15');
+  avGrad.addColorStop(1, '#EA580C');
+  ctx.beginPath();
+  ctx.arc(avatarX, headY, avatarR, 0, Math.PI * 2);
+  ctx.fillStyle = avGrad;
+  ctx.fill();
+
+  ctx.font = `800 ${Math.round(avatarR * 0.9)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#0B0E14';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const rawHandle = (mg.kicker || '@insider').trim();
+  const initial = rawHandle.replace(/^@/, '').charAt(0).toUpperCase() || 'C';
+  ctx.fillText(initial, avatarX, headY + 1);
+
+  // Handle + Verified Check Badge
+  const handleSize = Math.max(13, Math.round(cardW * 0.032));
+  const textStartX = avatarX + avatarR + pad * 0.55;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${handleSize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#F8FAFC';
+  const handleLabel = rawHandle.slice(0, 28);
+  ctx.fillText(handleLabel, textStartX, headY - handleSize * 0.45);
+
+  const handleW = ctx.measureText(handleLabel).width;
+  const badgeX = textStartX + handleW + 14;
+  const badgeY = headY - handleSize * 0.45;
+  ctx.beginPath();
+  ctx.arc(badgeX, badgeY, Math.max(7, handleSize * 0.44), 0, Math.PI * 2);
+  ctx.fillStyle = '#38BDF8';
+  ctx.fill();
+  ctx.strokeStyle = '#0B0E14';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(badgeX - 3.5, badgeY);
+  ctx.lineTo(badgeX - 1, badgeY + 2.8);
+  ctx.lineTo(badgeX + 4, badgeY - 2.8);
+  ctx.stroke();
+
+  ctx.font = `500 ${Math.max(11, Math.round(handleSize * 0.78))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillText('TRENDING POST · BARU SAJA', textStartX, headY + handleSize * 0.65);
+
+  // Post body text with highlight sweep
+  const bodySize = Math.max(17, Math.round(cardW * (isPortrait ? 0.056 : 0.044)));
+  ctx.font = `700 ${bodySize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.textBaseline = 'top';
+  const bodyLines = wrapTextLines(
+    ctx,
+    mg.title || 'Visual dinamis setiap 3 detik meningkatkan retensi penonton secara drastis.',
+    cardW - pad * 2,
+    3
+  );
+  const lineH = bodySize * 1.36;
+  const bodyTop = headY + avatarR + cardH * 0.08;
+  const hlLower = (mg.highlight_text || '').toLowerCase().trim();
+
+  bodyLines.forEach((line, idx) => {
+    const ly = bodyTop + idx * lineH;
+    const lw = ctx.measureText(line).width;
+    const match = hlLower ? line.toLowerCase().includes(hlLower) || idx === bodyLines.length - 1 : idx === 0;
+    if (match && sweep > 0.01) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
+      drawRoundedRect(
+        ctx,
+        cardX + pad - 6,
+        ly - 2,
+        Math.min(cardW - pad * 2 + 12, lw + 12) * sweep,
+        bodySize * 1.15,
+        5
+      );
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = match ? accentColor || '#FACC15' : '#F1F5F9';
+    ctx.fillText(line, cardX + pad, ly);
+  });
+
+  // Footer engagement strip
+  const footY = cardY + cardH - pad - Math.max(18, cardH * 0.08);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cardX + pad, footY - 14);
+  ctx.lineTo(cardX + cardW - pad, footY - 14);
+  ctx.stroke();
+
+  const metricSize = Math.max(13, Math.round(cardW * 0.036));
+  ctx.font = `800 ${metricSize}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#22C55E';
+  const metricVal = mg.metric_value || '24.8K';
+  ctx.fillText(`▲ ${metricVal}`, cardX + pad, footY);
+
+  const mvW = ctx.measureText(`▲ ${metricVal}`).width;
+  ctx.font = `500 ${Math.max(12, Math.round(cardW * 0.029))}px "DM Sans", sans-serif`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillText(mg.metric_label || 'Disimpan · Viral', cardX + pad + mvW + 14, footY + 1);
+
+  ctx.restore();
+}
+
+/**
+ * Template 6: Trending Progressive 3-Step Checklist (Ali Abdaal / Productivity Reels)
+ */
+function drawChecklistSteps(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const cardW = isPortrait ? w * 0.88 : w * 0.72;
+  const startX = (w - cardW) / 2;
+  const topY = h * (isPortrait ? 0.16 : 0.14);
+
+  const headFade = easeOutCubic(segElapsed / 0.25);
+  ctx.save();
+  ctx.globalAlpha = headFade;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  const kickerSize = Math.max(12, Math.round(cardW * 0.028));
+  ctx.font = `700 ${kickerSize}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = accentColor || '#FACC15';
+  ctx.fillText((mg.kicker || 'CHECKLIST UTAMA').toUpperCase(), startX, topY);
+
+  const titleSize = Math.max(20, Math.round(cardW * (isPortrait ? 0.065 : 0.05)));
+  ctx.font = `800 ${titleSize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(mg.title || 'Langkah Eksekusi Cepat', startX, topY + kickerSize + 8);
+  ctx.restore();
+
+  const steps = [
+    mg.compare_left || 'Tarik perhatian di 2 detik awal',
+    mg.highlight_text || 'Gunakan B-Roll tiap 3 detik',
+    mg.compare_right || 'Tambahkan SFX transisi presisi',
+  ];
+
+  const listTop = topY + kickerSize + titleSize + (isPortrait ? 34 : 28);
+  const rowH = isPortrait ? h * 0.095 : h * 0.145;
+  const rowGap = isPortrait ? h * 0.022 : h * 0.032;
+
+  steps.forEach((stepText, idx) => {
+    const delay = 0.08 + idx * 0.22;
+    const prog = easeOutBack((segElapsed - delay) / 0.34);
+    const alpha = easeOutCubic((segElapsed - delay) / 0.22);
+    const checkProg = easeOutCubic((segElapsed - delay - 0.14) / 0.22);
+
+    const ry = listTop + idx * (rowH + rowGap);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate((1 - Math.min(1, prog)) * -28, 0);
+
+    drawRoundedRect(ctx, startX, ry, cardW, rowH, 12);
+    ctx.fillStyle = idx === 1 ? '#182232' : '#11161F';
+    ctx.fill();
+    ctx.strokeStyle = idx === 1 ? accentColor || '#FACC15' : '#242E3F';
+    ctx.lineWidth = idx === 1 ? 2 : 1.25;
+    ctx.stroke();
+
+    // Animated green checkmark badge
+    const badgeR = Math.max(15, rowH * 0.28);
+    const bx = startX + Math.max(22, cardW * 0.06) + badgeR;
+    const by = ry + rowH / 2;
+
+    ctx.beginPath();
+    ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+    ctx.fillStyle = checkProg > 0.2 ? 'rgba(34, 197, 94, 0.2)' : '#1D2534';
+    ctx.fill();
+    ctx.strokeStyle = checkProg > 0.2 ? '#22C55E' : '#475569';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    if (checkProg > 0.05) {
+      ctx.strokeStyle = '#4ADE80';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      const s = badgeR * 0.48;
+      ctx.moveTo(bx - s * 0.75, by + s * 0.05);
+      ctx.lineTo(bx - s * 0.1, by + s * 0.65 * Math.min(1, checkProg * 2));
+      if (checkProg > 0.45) {
+        const p2 = (checkProg - 0.45) / 0.55;
+        ctx.lineTo(
+          bx - s * 0.1 + s * 0.95 * p2,
+          by + s * 0.65 - s * 1.2 * p2
+        );
+      }
+      ctx.stroke();
+    }
+
+    const stepFontSize = Math.max(14, Math.round(cardW * (isPortrait ? 0.044 : 0.032)));
+    ctx.font = `700 ${stepFontSize}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const textX = bx + badgeR + Math.max(14, cardW * 0.035);
+    const lines = wrapTextLines(ctx, stepText, cardW - (textX - startX) - 18, 2);
+    if (lines.length === 1) {
+      ctx.fillText(lines[0], textX, by);
+    } else {
+      const lh = stepFontSize * 1.2;
+      lines.forEach((ln, li) => {
+        ctx.fillText(ln, textX, by - lh / 2 + li * lh);
+      });
+    }
+
+    ctx.restore();
+  });
+}
+
+/**
+ * Template 7: Trending High-Contrast Kinetic Typography Quote (Iman Gadzhi / Doc Style)
+ */
+function drawKineticQuote(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const centerY = h * (isPortrait ? 0.43 : 0.47);
+  const spotlight = ctx.createRadialGradient(w / 2, centerY, 20, w / 2, centerY, Math.max(w, h) * 0.52);
+  spotlight.addColorStop(0, 'rgba(234, 88, 12, 0.16)');
+  spotlight.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = spotlight;
+  ctx.fillRect(0, 0, w, h);
+
+  const enter = easeOutCubic(segElapsed / 0.35);
+  const accentSweep = easeOutCubic((segElapsed - 0.18) / 0.5);
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Kicker tag
+  const kickerSize = Math.max(12, Math.round(Math.min(w, h) * 0.024));
+  ctx.font = `700 ${kickerSize}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = accentColor || '#FACC15';
+  ctx.fillText(
+    `“ ${(mg.kicker || 'INSIGHT UTAMA').toUpperCase()} ”`,
+    w / 2,
+    centerY - (isPortrait ? h * 0.17 : h * 0.24)
+  );
+
+  // Kinetic bold quote lines
+  const quoteSize = Math.max(24, Math.round(w * (isPortrait ? 0.072 : 0.048)));
+  ctx.font = `800 ${quoteSize}px "Plus Jakarta Sans", sans-serif`;
+  const quoteText = mg.title || 'Perhatian penonton adalah mata uang paling berharga saat ini.';
+  const lines = wrapTextLines(ctx, quoteText, w * 0.82, 4);
+  const lineH = quoteSize * 1.32;
+  const blockTop = centerY - ((lines.length - 1) * lineH) / 2;
+  const hlLower = (mg.highlight_text || '').toLowerCase().trim();
+
+  lines.forEach((line, idx) => {
+    const ly = blockTop + idx * lineH;
+    const lw = ctx.measureText(line).width;
+    const lineReveal = easeOutCubic((segElapsed - idx * 0.12) / 0.32);
+    const isHighlightLine = hlLower
+      ? line.toLowerCase().includes(hlLower)
+      : idx === Math.floor(lines.length / 2);
+
+    ctx.save();
+    ctx.globalAlpha = lineReveal;
+    ctx.translate(0, (1 - lineReveal) * 18);
+
+    if (isHighlightLine && accentSweep > 0.02) {
+      const boxW = (lw + 28) * accentSweep;
+      drawRoundedRect(ctx, w / 2 - boxW / 2, ly - quoteSize * 0.62, boxW, quoteSize * 1.24, 8);
+      ctx.fillStyle = accentColor || '#FACC15';
+      ctx.fill();
+      ctx.fillStyle = '#0B0E14';
+    } else {
+      ctx.fillStyle = '#F8FAFC';
+    }
+    ctx.fillText(line, w / 2, ly);
+    ctx.restore();
+  });
+
+  // Clean bottom editorial divider
+  const ruleW = Math.min(w * 0.3, 180) * accentSweep;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.fillRect(w / 2 - ruleW / 2, blockTop + lines.length * lineH + 14, ruleW, 3);
+
+  ctx.restore();
+}
+
+/**
+ * Template 8: Trending 3-Phase Roadmap / Execution Timeline
+ */
+function drawRoadmapTimeline(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const padX = w * 0.08;
+  const innerW = w - padX * 2;
+  const headY = h * (isPortrait ? 0.16 : 0.15);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  const kickerSize = Math.max(12, Math.round(Math.min(w, h) * 0.023));
+  ctx.font = `700 ${kickerSize}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = accentColor || '#FACC15';
+  ctx.fillText((mg.kicker || 'ALUR PROSES').toUpperCase(), w / 2, headY);
+
+  const titleSize = Math.max(20, Math.round(Math.min(w, h) * 0.044));
+  ctx.font = `800 ${titleSize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(mg.title || '3 Tahap Eksekusi', w / 2, headY + kickerSize + 8);
+  ctx.restore();
+
+  const stages = [
+    { num: '01', text: mg.compare_left || 'Riset & Hook' },
+    { num: '02', text: mg.highlight_text || 'Produksi Cepat' },
+    { num: '03', text: mg.compare_right || 'Distribusi Masif' },
+  ];
+
+  const lineProg = easeOutCubic((segElapsed - 0.08) / 0.85);
+
+  if (isPortrait) {
+    const spineX = w * 0.18;
+    const startY = h * 0.3;
+    const stepY = h * 0.165;
+    const endY = startY + stepY * 2;
+
+    // Spine track + animated fill
+    ctx.strokeStyle = '#242E3F';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(spineX, startY);
+    ctx.lineTo(spineX, endY);
+    ctx.stroke();
+
+    ctx.strokeStyle = accentColor || '#FACC15';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(spineX, startY);
+    ctx.lineTo(spineX, startY + (endY - startY) * lineProg);
+    ctx.stroke();
+
+    stages.forEach((st, idx) => {
+      const cy = startY + idx * stepY;
+      const nodeProg = easeOutBack((segElapsed - idx * 0.22) / 0.34);
+
+      ctx.save();
+      ctx.globalAlpha = easeOutCubic((segElapsed - idx * 0.22) / 0.25);
+
+      ctx.beginPath();
+      ctx.arc(spineX, cy, 22 * Math.min(1.06, nodeProg), 0, Math.PI * 2);
+      ctx.fillStyle = idx === 1 ? accentColor || '#FACC15' : '#161C27';
+      ctx.fill();
+      ctx.strokeStyle = accentColor || '#FACC15';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.font = `800 14px "JetBrains Mono", monospace`;
+      ctx.fillStyle = idx === 1 ? '#0B0E14' : '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(st.num, spineX, cy + 1);
+
+      const cardX = spineX + 38;
+      const cardW = w - cardX - padX;
+      const cardH = stepY * 0.68;
+      drawRoundedRect(ctx, cardX, cy - cardH / 2, cardW, cardH, 12);
+      ctx.fillStyle = '#11161F';
+      ctx.fill();
+      ctx.strokeStyle = idx === 1 ? accentColor || '#FACC15' : '#242E3F';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const stFont = Math.max(15, Math.round(w * 0.042));
+      ctx.font = `700 ${stFont}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = '#F8FAFC';
+      ctx.textAlign = 'left';
+      wrapTextLines(ctx, st.text, cardW - 28, 2).forEach((ln, li, arr) => {
+        const offset = (li - (arr.length - 1) / 2) * (stFont * 1.24);
+        ctx.fillText(ln, cardX + 16, cy + offset);
+      });
+
+      ctx.restore();
+    });
+  } else {
+    const cy = h * 0.48;
+    const nodeW = innerW * 0.27;
+    const centers = [padX + nodeW / 2, w / 2, w - padX - nodeW / 2];
+
+    // Horizontal progress track
+    ctx.strokeStyle = '#242E3F';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(centers[0], cy - 52);
+    ctx.lineTo(centers[2], cy - 52);
+    ctx.stroke();
+
+    ctx.strokeStyle = accentColor || '#FACC15';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(centers[0], cy - 52);
+    ctx.lineTo(centers[0] + (centers[2] - centers[0]) * lineProg, cy - 52);
+    ctx.stroke();
+
+    stages.forEach((st, idx) => {
+      const cx = centers[idx];
+      const nodeProg = easeOutBack((segElapsed - idx * 0.22) / 0.34);
+
+      ctx.save();
+      ctx.globalAlpha = easeOutCubic((segElapsed - idx * 0.22) / 0.25);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy - 52, 24 * Math.min(1.06, nodeProg), 0, Math.PI * 2);
+      ctx.fillStyle = idx === 1 ? accentColor || '#FACC15' : '#161C27';
+      ctx.fill();
+      ctx.strokeStyle = accentColor || '#FACC15';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.font = `800 15px "JetBrains Mono", monospace`;
+      ctx.fillStyle = idx === 1 ? '#0B0E14' : '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(st.num, cx, cy - 51);
+
+      const boxH = h * 0.24;
+      drawRoundedRect(ctx, cx - nodeW / 2, cy - 6, nodeW, boxH, 12);
+      ctx.fillStyle = '#11161F';
+      ctx.fill();
+      ctx.strokeStyle = idx === 1 ? accentColor || '#FACC15' : '#242E3F';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      const stFont = Math.max(15, Math.round(h * 0.036));
+      ctx.font = `700 ${stFont}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = '#F8FAFC';
+      wrapTextLines(ctx, st.text, nodeW - 24, 2).forEach((ln, li, arr) => {
+        const offset = (li - (arr.length - 1) / 2) * (stFont * 1.24);
+        ctx.fillText(ln, cx, cy - 6 + boxH / 2 + offset);
+      });
+
+      ctx.restore();
+    });
+  }
+}
+
+/**
+ * Template 9: Trending Floating SaaS / Analytics Dashboard UI Mockup
+ */
+function drawDashboardMockup(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.36);
+  const barsProg = easeOutCubic((segElapsed - 0.14) / 0.72);
+
+  const winW = isPortrait ? w * 0.88 : w * 0.76;
+  const winH = isPortrait ? h * 0.45 : h * 0.62;
+  const winX = -winW / 2;
+  const winY = -winH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.88 + 0.12 * enter, 0.88 + 0.12 * enter);
+
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 40;
+  ctx.shadowOffsetY = 18;
+  drawRoundedRect(ctx, winX, winY, winW, winH, 16);
+  ctx.fillStyle = '#11161F';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = '#2A3548';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Browser window top bar
+  const barH = Math.max(32, winH * 0.12);
+  ctx.fillStyle = '#161C27';
+  drawRoundedRect(ctx, winX, winY, winW, barH, 14);
+  ctx.fill();
+  ctx.fillRect(winX, winY + barH - 10, winW, 10);
+
+  const dotR = Math.max(4, barH * 0.15);
+  const dotColors = ['#EF4444', '#F59E0B', '#22C55E'];
+  dotColors.forEach((col, i) => {
+    ctx.beginPath();
+    ctx.arc(winX + 20 + i * (dotR * 3), winY + barH / 2, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+  });
+
+  // URL pill
+  const urlFont = Math.max(10, Math.round(barH * 0.34));
+  ctx.font = `500 ${urlFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText((mg.kicker || 'analytics.cutflow.studio').toLowerCase(), 0, winY + barH / 2 + 1);
+
+  // Dashboard title + Live Metric KPI
+  const pad = winW * 0.065;
+  const contentTop = winY + barH + pad * 0.8;
+  const titleSize = Math.max(14, Math.round(winW * 0.032));
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.font = `600 ${titleSize}px "DM Sans", sans-serif`;
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillText(mg.title || 'Performa Analitik Real-Time', winX + pad, contentTop);
+
+  const barAccent =
+    mg.chart_direction === 'down'
+      ? '#EF4444'
+      : mg.chart_direction === 'volatile'
+      ? '#F59E0B'
+      : accentColor || '#22C55E';
+
+  const kpiSize = Math.max(26, Math.round(winW * (isPortrait ? 0.095 : 0.068)));
+  ctx.font = `800 ${kpiSize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = barAccent;
+  ctx.fillText(mg.metric_value || '+240%', winX + pad, contentTop + titleSize + 6);
+
+  const kpiW = ctx.measureText(mg.metric_value || '+240%').width;
+  const subSize = Math.max(12, Math.round(winW * 0.028));
+  ctx.font = `500 ${subSize}px "DM Sans", sans-serif`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.fillText(
+    mg.metric_label || 'Pertumbuhan performa',
+    winX + pad + kpiW + 14,
+    contentTop + titleSize + kpiSize * 0.48
+  );
+
+  // Animated 7-bar chart area
+  const chartX = winX + pad;
+  const chartY = contentTop + titleSize + kpiSize + 24;
+  const chartW = winW - pad * 2;
+  const chartH = Math.max(60, winY + winH - pad - chartY);
+
+  const heights =
+    mg.chart_direction === 'down'
+      ? [0.92, 0.84, 0.72, 0.64, 0.48, 0.34, 0.22]
+      : mg.chart_direction === 'volatile'
+      ? [0.42, 0.85, 0.38, 0.92, 0.52, 0.78, 0.62]
+      : [0.24, 0.36, 0.45, 0.58, 0.7, 0.84, 0.98];
+
+  const barCount = heights.length;
+  const gap = chartW * 0.04;
+  const colW = (chartW - gap * (barCount - 1)) / barCount;
+
+  heights.forEach((hNorm, idx) => {
+    const colProg = Math.min(1, Math.max(0, barsProg * 1.25 - idx * 0.08));
+    const curH = Math.max(6, chartH * hNorm * easeOutCubic(colProg));
+    const bx = chartX + idx * (colW + gap);
+    const by = chartY + chartH - curH;
+
+    drawRoundedRect(ctx, bx, by, colW, curH, 6);
+    ctx.fillStyle = idx === barCount - 1 ? barAccent : 'rgba(148, 163, 184, 0.28)';
+    ctx.fill();
+  });
+
+  ctx.restore();
+}
+
 export function hasActiveMotionGraphic(seg: EditSegment | null | undefined): boolean {
   if (!seg || !seg.b_roll.needed) return false;
   const tpl = seg.b_roll.motion_graphic?.template;
@@ -583,7 +1223,7 @@ export function hasActiveMotionGraphic(seg: EditSegment | null | undefined): boo
 }
 
 /**
- * Shared 60fps Canvas renderer for Raymond Chin-style animated B-Roll motion graphics.
+ * Shared 60fps Canvas renderer for trending animated B-Roll motion graphics.
  * Used identically by both PreviewMonitor (live preview) and videoRenderer (1080p export).
  */
 export function drawMotionGraphicBRoll(
@@ -609,6 +1249,21 @@ export function drawMotionGraphicBRoll(
       break;
     case 'comparison_card':
       drawComparisonCard(ctx, mg, segElapsed, width, height, accentColor);
+      break;
+    case 'social_proof_card':
+      drawSocialProofCard(ctx, mg, segElapsed, width, height, accentColor);
+      break;
+    case 'checklist_steps':
+      drawChecklistSteps(ctx, mg, segElapsed, width, height, accentColor);
+      break;
+    case 'kinetic_quote':
+      drawKineticQuote(ctx, mg, segElapsed, width, height, accentColor);
+      break;
+    case 'roadmap_timeline':
+      drawRoadmapTimeline(ctx, mg, segElapsed, width, height, accentColor);
+      break;
+    case 'dashboard_mockup':
+      drawDashboardMockup(ctx, mg, segElapsed, width, height, accentColor);
       break;
   }
 }

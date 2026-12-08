@@ -18,7 +18,12 @@ export type MotionGraphicTemplate =
   | 'headline_highlight'
   | 'trend_chart'
   | 'big_stat'
-  | 'comparison_card';
+  | 'comparison_card'
+  | 'social_proof_card'
+  | 'checklist_steps'
+  | 'kinetic_quote'
+  | 'roadmap_timeline'
+  | 'dashboard_mockup';
 
 export type ChartDirection = 'up' | 'down' | 'volatile';
 

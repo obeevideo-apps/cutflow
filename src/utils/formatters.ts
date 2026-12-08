@@ -68,7 +68,12 @@ export function validateEditingPlan(plan: EditingPlan): PlanValidationSummary {
 
   const allSegmentsInRange = segs.every((s) => s.duration >= 1.8 && s.duration <= 4.2);
   const allCaptionsWithinFourWords = segs.every((s) => countWords(s.caption.text) <= 4);
-  const brollCount = segs.filter((s) => s.b_roll.needed && s.b_roll.stock_search_query_en.trim().length > 0).length;
+  const brollCount = segs.filter(
+    (s) =>
+      s.b_roll.needed &&
+      (s.b_roll.stock_search_query_en.trim().length > 0 ||
+        Boolean(s.b_roll.motion_graphic && s.b_roll.motion_graphic.template !== 'none'))
+  ).length;
   const sfxCount = segs.filter((s) => s.sfx.type !== 'none').length;
 
   return {
