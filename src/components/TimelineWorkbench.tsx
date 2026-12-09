@@ -64,6 +64,9 @@ interface TimelineWorkbenchProps {
   audioMix: AudioMixConfig;
   onAudioMixChange: (next: AudioMixConfig) => void;
   onUpdateColorFilter: (next: ColorFilterConfig) => void;
+  section?: 'all' | 'tracks' | 'inspector';
+  showStudioExtras?: boolean;
+  onToggleStudioExtras?: (next?: boolean) => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -163,12 +166,28 @@ export function TimelineWorkbench({
   audioMix,
   onAudioMixChange,
   onUpdateColorFilter,
+  section = 'all',
+  showStudioExtras: controlledExtras,
+  onToggleStudioExtras,
 }: TimelineWorkbenchProps) {
   const brollInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
-  const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
+  const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
+  const showStudioExtras =
+    typeof controlledExtras === 'boolean' ? controlledExtras : internalShowExtras;
+  const setExtrasOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(showStudioExtras) : next;
+    if (onToggleStudioExtras) {
+      onToggleStudioExtras(resolved);
+    } else {
+      setInternalShowExtras(resolved);
+    }
+  };
+  const showTracks = section === 'all' || section === 'tracks';
+  const showInspector = section === 'all' || section === 'inspector';
+  const isDetailPane = section === 'inspector';
 
   const totalDuration = Math.max(plan.total_duration_sec || 1, 1);
   const selectedSegment =
@@ -191,9 +210,18 @@ export function TimelineWorkbench({
   }, [totalDuration]);
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full">
+    <div
+      className={`flex flex-col flex-1 min-h-0 min-w-0 w-full ${
+        section !== 'all' ? 'h-full overflow-hidden' : ''
+      }`}
+    >
       {/* Multi-Track Timeline Grid */}
-      <div className="border-b border-[#1F2735] bg-[#0E131B] px-3.5 sm:px-5 py-4 min-w-0">
+      {showTracks && (
+      <div
+        className={`bg-[#0E131B] px-3.5 sm:px-5 py-3.5 min-w-0 ${
+          section === 'tracks' ? 'flex-1 overflow-y-auto' : 'border-b border-[#1F2735]'
+        }`}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
             <span className="font-semibold text-[#F1F5F9]">Timeline Multi-Track</span>
@@ -257,7 +285,7 @@ export function TimelineWorkbench({
             </div>
             <button
               type="button"
-              onClick={() => setShowStudioExtras((prev) => !prev)}
+              onClick={() => setExtrasOpen((prev) => !prev)}
               className={`flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 showStudioExtras || bgmName || currentFilter.preset !== 'none'
                   ? 'border-[#334155] bg-[#161C27] text-white'
@@ -473,7 +501,7 @@ export function TimelineWorkbench({
               <div className="flex h-8">
                 <button
                   type="button"
-                  onClick={() => setShowStudioExtras(true)}
+                  onClick={() => setExtrasOpen(true)}
                   className={`w-full h-full px-2.5 rounded border text-left overflow-hidden flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                     bgmName
                       ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC] hover:border-[#22C55E]'
@@ -492,24 +520,60 @@ export function TimelineWorkbench({
           </div>
         </div>
       </div>
+      )}
 
-      {/* Audio Mixer (BGM) & Color Grading Drawer */}
-      {showStudioExtras && (
-        <div className="border-b border-[#1F2735] bg-[#11161F] px-3.5 sm:px-5 py-4 min-w-0">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <span className="text-xs font-semibold text-white">
-              Mixer Audio (BGM) &amp; Filter Warna
-            </span>
+      {/* Detail Header Tabs when docked in Desktop CapCut Inspector Pane */}
+      {isDetailPane && (
+        <div className="px-3.5 py-2.5 border-b border-[#1F2735] bg-[#11161F] flex items-center justify-between gap-2 shrink-0">
+          <span className="text-xs font-semibold text-white">Detail</span>
+          <div className="flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]">
             <button
               type="button"
-              onClick={() => setShowStudioExtras(false)}
-              className="text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+              onClick={() => setExtrasOpen(false)}
+              className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                !showStudioExtras ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
+              }`}
             >
-              Tutup
+              Segmen #{selectedSegment?.segment_id ?? 1}
+            </button>
+            <button
+              type="button"
+              onClick={() => setExtrasOpen(true)}
+              className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                showStudioExtras ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              Audio &amp; Warna
             </button>
           </div>
+        </div>
+      )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Audio Mixer (BGM) & Color Grading Drawer */}
+      {showInspector && showStudioExtras && (
+        <div
+          className={`bg-[#11161F] min-w-0 ${
+            isDetailPane
+              ? 'flex-1 min-h-0 overflow-y-auto p-3.5'
+              : 'border-b border-[#1F2735] px-3.5 sm:px-5 py-4'
+          }`}
+        >
+          {!isDetailPane && (
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <span className="text-xs font-semibold text-white">
+                Mixer Audio (BGM) &amp; Filter Warna
+              </span>
+              <button
+                type="button"
+                onClick={() => setExtrasOpen(false)}
+                className="text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
+
+          <div className={`grid gap-4 ${isDetailPane ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
             {/* BGM & Audio Mixer Card */}
             <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -721,8 +785,12 @@ export function TimelineWorkbench({
       )}
 
       {/* Selected Segment Inspector (Live Editable -> Updates JSON & Preview) */}
-      {selectedSegment && (
-        <div className="p-3.5 sm:p-5 bg-[#0B0E14] min-w-0">
+      {showInspector && (!isDetailPane || !showStudioExtras) && selectedSegment && (
+        <div
+          className={`bg-[#0B0E14] min-w-0 ${
+            isDetailPane ? 'flex-1 min-h-0 overflow-y-auto p-3.5' : 'p-3.5 sm:p-5'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-white">
@@ -824,7 +892,11 @@ export function TimelineWorkbench({
             </p>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div
+            className={`grid gap-4 ${
+              isDetailPane ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4'
+            }`}
+          >
             {/* Caption Controls */}
             <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
               <div className="flex items-center justify-between">

@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, AlertCircle, Film, Sliders, FileCode2, ArrowRight, RotateCcw } from 'lucide-react';
+import {
+  Download,
+  AlertCircle,
+  Film,
+  Sliders,
+  FileCode2,
+  ArrowRight,
+  RotateCcw,
+  Columns3,
+  PanelRight,
+} from 'lucide-react';
 import {
   SAMPLE_BRIEFS,
   type AudioMixConfig,
@@ -22,12 +32,25 @@ import { createManualEditingPlan } from './utils/manualStarterPlan';
 import { playbackBus } from './utils/playbackBus';
 
 type WorkspaceTab = 'studio' | 'timeline' | 'json';
+type WorkspaceLayoutPreset = 'default' | 'vertical';
+
+interface PaneSizes {
+  mediaWidth: number;
+  detailWidth: number;
+  topHeight: number;
+  verticalPreviewWidth: number;
+}
 
 const DRAFT_STORAGE_KEY = 'cutflow_studio_draft_v1';
-const PREVIEW_WIDTH_STORAGE_KEY = 'cutflow_timeline_preview_width_v1';
-const DEFAULT_PREVIEW_PANE_WIDTH = 420;
-const MIN_PREVIEW_PANE_WIDTH = 300;
-const MAX_PREVIEW_PANE_WIDTH = 740;
+const LAYOUT_PRESET_STORAGE_KEY = 'cutflow_workspace_layout_v1';
+const PANE_SIZES_STORAGE_KEY = 'cutflow_workspace_pane_sizes_v1';
+
+const DEFAULT_PANE_SIZES: PaneSizes = {
+  mediaWidth: 300,
+  detailWidth: 340,
+  topHeight: 450,
+  verticalPreviewWidth: 430,
+};
 
 interface StoredDraft {
   plan?: EditingPlan | null;
@@ -132,68 +155,128 @@ export default function App() {
     redo: 0,
   });
 
-  // Resizable right-side Preview pane width in Timeline tab
-  const splitWorkspaceRef = useRef<HTMLDivElement | null>(null);
-  const [previewPaneWidth, setPreviewPaneWidth] = useState<number>(() => {
+  // Responsive desktop breakpoint watcher (ensures only one PreviewMonitor mounts at a time)
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // CapCut-inspired workspace layout preset ('default' = 3 top + bottom timeline, 'vertical' = right full-height preview)
+  const [layoutPreset, setLayoutPreset] = useState<WorkspaceLayoutPreset>(() => {
     try {
-      const saved = Number(window.localStorage.getItem(PREVIEW_WIDTH_STORAGE_KEY));
-      if (Number.isFinite(saved) && saved >= MIN_PREVIEW_PANE_WIDTH && saved <= MAX_PREVIEW_PANE_WIDTH) {
-        return saved;
+      const saved = window.localStorage.getItem(LAYOUT_PRESET_STORAGE_KEY);
+      if (saved === 'default' || saved === 'vertical') return saved;
+    } catch {
+      // ignore
+    }
+    return 'default';
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAYOUT_PRESET_STORAGE_KEY, layoutPreset);
+    } catch {
+      // ignore
+    }
+  }, [layoutPreset]);
+
+  const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
+
+  // Resizable multi-pane dimensions (persisted cleanly)
+  const splitWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const [paneSizes, setPaneSizes] = useState<PaneSizes>(() => {
+    try {
+      const raw = window.localStorage.getItem(PANE_SIZES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PaneSizes>;
+        return {
+          mediaWidth:
+            typeof parsed.mediaWidth === 'number'
+              ? Math.min(460, Math.max(240, parsed.mediaWidth))
+              : DEFAULT_PANE_SIZES.mediaWidth,
+          detailWidth:
+            typeof parsed.detailWidth === 'number'
+              ? Math.min(560, Math.max(260, parsed.detailWidth))
+              : DEFAULT_PANE_SIZES.detailWidth,
+          topHeight:
+            typeof parsed.topHeight === 'number'
+              ? Math.min(680, Math.max(280, parsed.topHeight))
+              : DEFAULT_PANE_SIZES.topHeight,
+          verticalPreviewWidth:
+            typeof parsed.verticalPreviewWidth === 'number'
+              ? Math.min(760, Math.max(280, parsed.verticalPreviewWidth))
+              : DEFAULT_PANE_SIZES.verticalPreviewWidth,
+        };
       }
     } catch {
       // ignore
     }
-    return DEFAULT_PREVIEW_PANE_WIDTH;
+    return DEFAULT_PANE_SIZES;
   });
-  const [isResizingPreview, setIsResizingPreview] = useState<boolean>(false);
+  const [activeResizeKey, setActiveResizeKey] = useState<keyof PaneSizes | null>(null);
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(PREVIEW_WIDTH_STORAGE_KEY, String(Math.round(previewPaneWidth)));
+      window.localStorage.setItem(PANE_SIZES_STORAGE_KEY, JSON.stringify(paneSizes));
     } catch {
       // ignore
     }
-  }, [previewPaneWidth]);
+  }, [paneSizes]);
 
-  const clampPreviewWidth = useCallback((candidate: number) => {
-    const containerW = splitWorkspaceRef.current?.getBoundingClientRect().width || 1280;
-    const dynamicMax = Math.min(MAX_PREVIEW_PANE_WIDTH, Math.max(MIN_PREVIEW_PANE_WIDTH, containerW - 380));
-    return Math.round(Math.min(dynamicMax, Math.max(MIN_PREVIEW_PANE_WIDTH, candidate)));
-  }, []);
+  const startPaneDrag = useCallback(
+    (
+      key: keyof PaneSizes,
+      axis: 'x' | 'y',
+      min: number,
+      max: number,
+      invertDelta = false
+    ) =>
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const startCoord = axis === 'x' ? e.clientX : e.clientY;
+        const startVal = paneSizes[key];
+        setActiveResizeKey(key);
 
-  const handleStartResizePreview = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      const startX = e.clientX;
-      const startWidth = previewPaneWidth;
-      setIsResizingPreview(true);
+        const prevCursor = document.body.style.cursor;
+        const prevSelect = document.body.style.userSelect;
+        document.body.style.cursor = axis === 'x' ? 'col-resize' : 'row-resize';
+        document.body.style.userSelect = 'none';
 
-      const prevCursor = document.body.style.cursor;
-      const prevSelect = document.body.style.userSelect;
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
+        const containerRect = splitWorkspaceRef.current?.getBoundingClientRect();
+        const dynamicMax =
+          key === 'topHeight' && containerRect
+            ? Math.min(max, Math.max(min, Math.round(containerRect.height - 190)))
+            : key === 'verticalPreviewWidth' && containerRect
+            ? Math.min(max, Math.max(min, Math.round(containerRect.width - 380)))
+            : max;
 
-      const onPointerMove = (moveEvent: PointerEvent) => {
-        // Preview is on the right: dragging left widens preview, dragging right narrows it
-        const deltaX = startX - moveEvent.clientX;
-        setPreviewPaneWidth(clampPreviewWidth(startWidth + deltaX));
-      };
+        const onPointerMove = (moveEvent: PointerEvent) => {
+          const currentCoord = axis === 'x' ? moveEvent.clientX : moveEvent.clientY;
+          const rawDelta = currentCoord - startCoord;
+          const delta = invertDelta ? -rawDelta : rawDelta;
+          const nextVal = Math.round(Math.min(dynamicMax, Math.max(min, startVal + delta)));
+          setPaneSizes((prev) => ({ ...prev, [key]: nextVal }));
+        };
 
-      const onPointerUp = () => {
-        setIsResizingPreview(false);
-        document.body.style.cursor = prevCursor;
-        document.body.style.userSelect = prevSelect;
-        window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('pointerup', onPointerUp);
-        window.removeEventListener('pointercancel', onPointerUp);
-      };
+        const onPointerUp = () => {
+          setActiveResizeKey(null);
+          document.body.style.cursor = prevCursor;
+          document.body.style.userSelect = prevSelect;
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerUp);
+        };
 
-      window.addEventListener('pointermove', onPointerMove);
-      window.addEventListener('pointerup', onPointerUp);
-      window.addEventListener('pointercancel', onPointerUp);
-    },
-    [previewPaneWidth, clampPreviewWidth]
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+      },
+    [paneSizes]
   );
 
   const syncHistoryCounts = useCallback(() => {
@@ -1087,9 +1170,108 @@ export default function App() {
   };
 
   const validation = useMemo(() => (plan ? validateEditingPlan(plan) : null), [plan]);
+  const isSplitDesktopWorkspace = Boolean(
+    isDesktop && !isAnalyzing && plan && (activeTab === 'studio' || activeTab === 'timeline')
+  );
+  const showMediaSidebar = activeTab === 'studio' || !plan;
+
+  const sidebarElement = (embeddedInSplit: boolean) => (
+    <StudioSidebar
+      inputMode={inputMode}
+      onInputModeChange={setInputMode}
+      videoFile={videoFile}
+      videoDuration={videoDuration}
+      onSelectVideo={(file) => {
+        setVideoFile(file);
+        setErrorMsg(null);
+        setIsPlaying(false);
+        handleRequestSeek(0);
+      }}
+      transcript={transcript}
+      onTranscriptChange={setTranscript}
+      visualContext={visualContext}
+      onVisualContextChange={setVisualContext}
+      targetDuration={targetDuration}
+      onTargetDurationChange={setTargetDuration}
+      selectedStyle={selectedStyle}
+      onSelectedStyleChange={setSelectedStyle}
+      directorNotes={directorNotes}
+      onDirectorNotesChange={setDirectorNotes}
+      isAnalyzing={isAnalyzing}
+      analysisStatus={analysisStatus}
+      onAnalyze={() => handleAnalyze()}
+      onLoadSampleBrief={handleLoadSampleBrief}
+      hasPlan={Boolean(plan)}
+      hiddenInWorkspace={Boolean(plan && activeTab === 'timeline')}
+      embeddedInSplit={embeddedInSplit}
+    />
+  );
+
+  const previewElement = (compactMode: boolean, fillHeightMode: boolean) => (
+    <PreviewMonitor
+      videoUrl={videoUrl}
+      videoFileSize={videoFile?.size ?? null}
+      bgmUrl={bgmUrl}
+      audioMix={audioMix}
+      plan={plan}
+      isPlaying={isPlaying}
+      seekRequest={seekRequest}
+      onPlayStateChange={setIsPlaying}
+      onVideoDurationDetected={(dur) => setVideoDuration(dur)}
+      activeSegment={activeSegment}
+      onActiveSegmentChange={setSelectedSegmentId}
+      onRequestSeek={handleRequestSeek}
+      brollAssets={brollAssets}
+      onDownloadSrt={handleDownloadSrt}
+      onProxyFileReady={handleProxyFileReady}
+      compact={compactMode}
+      fillHeight={fillHeightMode}
+    />
+  );
+
+  const renderTimelineWorkbench = (section: 'all' | 'tracks' | 'inspector') =>
+    plan ? (
+      <TimelineWorkbench
+        plan={plan}
+        selectedSegmentId={selectedSegmentId}
+        onSelectSegment={(id, seekTime) => {
+          setSelectedSegmentId(id);
+          if (typeof seekTime === 'number') {
+            handleRequestSeek(seekTime, id);
+          }
+        }}
+        onUpdateSegment={handleUpdateSegment}
+        onChangeSegmentDuration={handleChangeSegmentDuration}
+        onInsertSegmentAfter={handleInsertSegmentAfter}
+        onDuplicateSegment={handleDuplicateSegment}
+        onDeleteSegment={handleDeleteSegment}
+        onSplitAtPlayhead={handleSplitAtPlayhead}
+        canUndo={historyCounts.undo > 0}
+        canRedo={historyCounts.redo > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
+        brollAssets={brollAssets}
+        onAttachBroll={handleAttachBroll}
+        bgmName={bgmFile?.name ?? null}
+        onSelectBgm={handleSelectBgm}
+        audioMix={audioMix}
+        onAudioMixChange={setAudioMix}
+        onUpdateColorFilter={handleUpdateColorFilter}
+        section={section}
+        showStudioExtras={showStudioExtras}
+        onToggleStudioExtras={(next) =>
+          setShowStudioExtras((prev) => (typeof next === 'boolean' ? next : !prev))
+        }
+      />
+    ) : null;
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#0B0E14] text-[#F1F5F9]">
+    <div
+      className={`min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#0B0E14] text-[#F1F5F9] ${
+        isSplitDesktopWorkspace ? 'lg:h-screen lg:overflow-hidden' : ''
+      }`}
+    >
       {/* Strict 3-Zone Top Bar Contract (wraps nav cleanly on narrow mobile screens) */}
       <header className="w-full px-3.5 sm:px-5 border-b border-[#1F2735] bg-[#0B0E14] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 sm:gap-x-8 shrink-0">
         {/* Zone 1: Single-line Brand Wordmark */}
@@ -1165,37 +1347,14 @@ export default function App() {
 
       {/* Main Studio Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full min-w-0">
-        <StudioSidebar
-          inputMode={inputMode}
-          onInputModeChange={setInputMode}
-          videoFile={videoFile}
-          videoDuration={videoDuration}
-          onSelectVideo={(file) => {
-            setVideoFile(file);
-            setErrorMsg(null);
-            setIsPlaying(false);
-            handleRequestSeek(0);
-          }}
-          transcript={transcript}
-          onTranscriptChange={setTranscript}
-          visualContext={visualContext}
-          onVisualContextChange={setVisualContext}
-          targetDuration={targetDuration}
-          onTargetDurationChange={setTargetDuration}
-          selectedStyle={selectedStyle}
-          onSelectedStyleChange={setSelectedStyle}
-          directorNotes={directorNotes}
-          onDirectorNotesChange={setDirectorNotes}
-          isAnalyzing={isAnalyzing}
-          analysisStatus={analysisStatus}
-          onAnalyze={() => handleAnalyze()}
-          onLoadSampleBrief={handleLoadSampleBrief}
-          hasPlan={Boolean(plan)}
-          hiddenInWorkspace={Boolean(plan && activeTab === 'timeline')}
-        />
+        {!isSplitDesktopWorkspace && sidebarElement(false)}
 
         {/* Right Main Viewport */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto">
+        <main
+          className={`flex-1 flex flex-col min-w-0 min-h-0 ${
+            isSplitDesktopWorkspace ? 'lg:overflow-hidden' : 'overflow-y-auto'
+          }`}
+        >
           {/* Error Banner */}
           {errorMsg && (
             <div
@@ -1331,13 +1490,13 @@ export default function App() {
           {/* Populated Workspace Views */}
           {!isAnalyzing && plan && (
             <>
-              {/* Clean Summary Strip (Zero-Pill Unboxed Metadata) */}
-              <div className="px-3.5 sm:px-5 py-3 border-b border-[#1F2735] bg-[#0E131B] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
+              {/* Clean Summary Strip (Zero-Pill Unboxed Metadata + Layout Switcher) */}
+              <div className="px-3.5 sm:px-5 py-2.5 border-b border-[#1F2735] bg-[#0E131B] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 shrink-0">
                 <div className="flex-1 min-w-0">
                   <p className="text-xs text-[#CBD5E1] leading-snug line-clamp-1">
                     {plan.video_summary}
                   </p>
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#94A3B8] mt-1 font-mono tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#94A3B8] mt-0.5 font-mono tabular-nums">
                     <span className="text-[#EA580C]">{plan.selected_style}</span>
                     <span aria-hidden="true">·</span>
                     <span>{plan.style_profile.font_style}</span>
@@ -1352,7 +1511,41 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  {activeTab !== 'json' && (
+                    <div
+                      className="hidden lg:flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]"
+                      aria-label="Pilih tata letak studio"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLayoutPreset('default')}
+                        title="Tata letak Default: Media, Pratinjau, Detail di atas · Timeline penuh di bawah"
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          layoutPreset === 'default'
+                            ? 'bg-[#1D2534] text-white'
+                            : 'text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        <Columns3 className="w-3.5 h-3.5" />
+                        Default
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLayoutPreset('vertical')}
+                        title="Tata letak Vertikal: Media & Detail di atas Timeline · Pratinjau tinggi penuh di kanan"
+                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          layoutPreset === 'vertical'
+                            ? 'bg-[#1D2534] text-white'
+                            : 'text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        <PanelRight className="w-3.5 h-3.5" />
+                        Vertikal
+                      </button>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleResetDraft}
@@ -1372,126 +1565,279 @@ export default function App() {
               </div>
 
               {(activeTab === 'studio' || activeTab === 'timeline') && (
-                <div
-                  ref={splitWorkspaceRef}
-                  className={
-                    activeTab === 'timeline'
-                      ? 'flex flex-col lg:flex-row lg:items-stretch flex-1 min-w-0'
-                      : 'flex flex-col flex-1 min-w-0'
-                  }
-                >
-                  {/* Timeline + Inspector (Left on Desktop Timeline tab, Below Preview on Mobile) */}
-                  <div
-                    className={
-                      activeTab === 'timeline'
-                        ? 'order-2 lg:order-1 flex-1 min-w-0 flex flex-col'
-                        : 'order-2 flex-1 min-w-0 flex flex-col'
-                    }
-                  >
-                    <TimelineWorkbench
-                      plan={plan}
-                      selectedSegmentId={selectedSegmentId}
-                      onSelectSegment={(id, seekTime) => {
-                        setSelectedSegmentId(id);
-                        if (typeof seekTime === 'number') {
-                          handleRequestSeek(seekTime, id);
-                        }
-                      }}
-                      onUpdateSegment={handleUpdateSegment}
-                      onChangeSegmentDuration={handleChangeSegmentDuration}
-                      onInsertSegmentAfter={handleInsertSegmentAfter}
-                      onDuplicateSegment={handleDuplicateSegment}
-                      onDeleteSegment={handleDeleteSegment}
-                      onSplitAtPlayhead={handleSplitAtPlayhead}
-                      canUndo={historyCounts.undo > 0}
-                      canRedo={historyCounts.redo > 0}
-                      onUndo={handleUndo}
-                      onRedo={handleRedo}
-                      onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
-                      brollAssets={brollAssets}
-                      onAttachBroll={handleAttachBroll}
-                      bgmName={bgmFile?.name ?? null}
-                      onSelectBgm={handleSelectBgm}
-                      audioMix={audioMix}
-                      onAudioMixChange={setAudioMix}
-                      onUpdateColorFilter={handleUpdateColorFilter}
-                    />
-                  </div>
-
-                  {/* Interactive Drag Handle (Desktop Timeline tab only) */}
-                  {activeTab === 'timeline' && (
-                    <div
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label="Geser untuk mengatur lebar panel pratinjau"
-                      aria-valuemin={MIN_PREVIEW_PANE_WIDTH}
-                      aria-valuemax={MAX_PREVIEW_PANE_WIDTH}
-                      aria-valuenow={previewPaneWidth}
-                      tabIndex={0}
-                      title="Geser kiri/kanan untuk ubah ukuran pratinjau (klik ganda untuk reset)"
-                      onPointerDown={handleStartResizePreview}
-                      onDoubleClick={() => setPreviewPaneWidth(DEFAULT_PREVIEW_PANE_WIDTH)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'ArrowLeft') {
-                          e.preventDefault();
-                          setPreviewPaneWidth((w) => clampPreviewWidth(w + 24));
-                        } else if (e.key === 'ArrowRight') {
-                          e.preventDefault();
-                          setPreviewPaneWidth((w) => clampPreviewWidth(w - 24));
-                        }
-                      }}
-                      className="hidden lg:block lg:order-2 w-2.5 shrink-0 cursor-col-resize group relative bg-[#0B0E14] select-none focus:outline-none"
-                    >
-                      <div
-                        className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
-                          isResizingPreview
-                            ? 'bg-[#EA580C]'
-                            : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80 group-focus-visible:bg-[#EA580C]'
-                        }`}
-                      />
-                      <div
-                        className={`sticky top-1/2 -translate-y-1/2 mx-auto w-1 h-10 rounded-full transition-colors ${
-                          isResizingPreview
-                            ? 'bg-[#EA580C]'
-                            : 'bg-[#334155] group-hover:bg-[#EA580C]'
-                        }`}
-                      />
+                <>
+                  {/* MOBILE WORKSPACE (< 1024px): Preview on Top, Timeline + Inspector below */}
+                  {!isDesktop && (
+                    <div className="flex flex-col flex-1 min-w-0">
+                      {previewElement(activeTab === 'timeline', false)}
+                      {renderTimelineWorkbench('all')}
                     </div>
                   )}
 
-                  {/* Preview Monitor (Right on Desktop Timeline tab, Top on Studio & Mobile) */}
-                  <div
-                    style={
-                      activeTab === 'timeline'
-                        ? ({ '--preview-pane-w': `${previewPaneWidth}px` } as React.CSSProperties)
-                        : undefined
-                    }
-                    className={
-                      activeTab === 'timeline'
-                        ? 'order-1 lg:order-3 w-full lg:w-[var(--preview-pane-w)] shrink-0 lg:sticky lg:top-0 lg:self-start bg-[#0B0E14] min-w-0'
-                        : 'order-1 min-w-0'
-                    }
-                  >
-                    <PreviewMonitor
-                      videoUrl={videoUrl}
-                      videoFileSize={videoFile?.size ?? null}
-                      bgmUrl={bgmUrl}
-                      audioMix={audioMix}
-                      plan={plan}
-                      isPlaying={isPlaying}
-                      seekRequest={seekRequest}
-                      onPlayStateChange={setIsPlaying}
-                      onVideoDurationDetected={(dur) => setVideoDuration(dur)}
-                      activeSegment={activeSegment}
-                      onActiveSegmentChange={setSelectedSegmentId}
-                      onRequestSeek={handleRequestSeek}
-                      brollAssets={brollAssets}
-                      onDownloadSrt={handleDownloadSrt}
-                      onProxyFileReady={handleProxyFileReady}
-                      compact={activeTab === 'timeline'}
-                    />
-                  </div>
-                </div>
+                  {/* DESKTOP CAPCUT WORKSPACE (>= 1024px) */}
+                  {isDesktop && layoutPreset === 'default' && (
+                    <div
+                      ref={splitWorkspaceRef}
+                      className="flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden"
+                    >
+                      {/* Top 3-Pane Row: [Media] <-> [Preview] <-> [Detail] */}
+                      <div
+                        style={{ height: `${paneSizes.topHeight}px`, maxHeight: 'calc(100% - 190px)' }}
+                        className="flex flex-row items-stretch shrink-0 min-h-[260px] min-w-0"
+                      >
+                        {showMediaSidebar && (
+                          <>
+                            <div
+                              style={{ width: `${paneSizes.mediaWidth}px` }}
+                              className="shrink-0 h-full min-w-0 overflow-hidden"
+                            >
+                              {sidebarElement(true)}
+                            </div>
+                            <div
+                              role="separator"
+                              aria-orientation="vertical"
+                              aria-label="Geser lebar panel Media"
+                              title="Geser untuk ubah lebar Media (klik ganda untuk reset)"
+                              onPointerDown={startPaneDrag('mediaWidth', 'x', 240, 460)}
+                              onDoubleClick={() =>
+                                setPaneSizes((p) => ({
+                                  ...p,
+                                  mediaWidth: DEFAULT_PANE_SIZES.mediaWidth,
+                                }))
+                              }
+                              className="w-2 shrink-0 cursor-col-resize group relative bg-[#0B0E14] select-none"
+                            >
+                              <div
+                                className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+                                  activeResizeKey === 'mediaWidth'
+                                    ? 'bg-[#EA580C]'
+                                    : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80'
+                                }`}
+                              />
+                              <div
+                                className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-colors ${
+                                  activeResizeKey === 'mediaWidth'
+                                    ? 'bg-[#EA580C]'
+                                    : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                                }`}
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {/* Center Preview Monitor */}
+                        <div className="flex-1 min-w-[260px] h-full overflow-hidden">
+                          {previewElement(true, true)}
+                        </div>
+
+                        {/* Splitter between Preview and Detail */}
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label="Geser lebar panel Detail"
+                          title="Geser untuk ubah lebar Detail (klik ganda untuk reset)"
+                          onPointerDown={startPaneDrag('detailWidth', 'x', 260, 560, true)}
+                          onDoubleClick={() =>
+                            setPaneSizes((p) => ({
+                              ...p,
+                              detailWidth: DEFAULT_PANE_SIZES.detailWidth,
+                            }))
+                          }
+                          className="w-2 shrink-0 cursor-col-resize group relative bg-[#0B0E14] select-none"
+                        >
+                          <div
+                            className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+                              activeResizeKey === 'detailWidth'
+                                ? 'bg-[#EA580C]'
+                                : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80'
+                            }`}
+                          />
+                          <div
+                            className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-colors ${
+                              activeResizeKey === 'detailWidth'
+                                ? 'bg-[#EA580C]'
+                                : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                            }`}
+                          />
+                        </div>
+
+                        {/* Right Detail Inspector Pane */}
+                        <div
+                          style={{ width: `${paneSizes.detailWidth}px` }}
+                          className="shrink-0 h-full min-w-0 overflow-hidden"
+                        >
+                          {renderTimelineWorkbench('inspector')}
+                        </div>
+                      </div>
+
+                      {/* Horizontal Splitter between Top Row and Bottom Timeline */}
+                      <div
+                        role="separator"
+                        aria-orientation="horizontal"
+                        aria-label="Geser tinggi area pratinjau dan timeline"
+                        title="Geser atas/bawah untuk ubah tinggi Timeline (klik ganda untuk reset)"
+                        onPointerDown={startPaneDrag('topHeight', 'y', 280, 680)}
+                        onDoubleClick={() =>
+                          setPaneSizes((p) => ({ ...p, topHeight: DEFAULT_PANE_SIZES.topHeight }))
+                        }
+                        className="h-2 shrink-0 cursor-row-resize group relative bg-[#0B0E14] select-none"
+                      >
+                        <div
+                          className={`absolute inset-x-0 top-1/2 -translate-y-1/2 h-px transition-colors ${
+                            activeResizeKey === 'topHeight'
+                              ? 'bg-[#EA580C]'
+                              : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80'
+                          }`}
+                        />
+                        <div
+                          className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-1 w-10 rounded-full transition-colors ${
+                            activeResizeKey === 'topHeight'
+                              ? 'bg-[#EA580C]'
+                              : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Bottom Full-Width Multi-Track Timeline */}
+                      <div className="flex-1 min-h-[180px] min-w-0 overflow-hidden flex flex-col">
+                        {renderTimelineWorkbench('tracks')}
+                      </div>
+                    </div>
+                  )}
+
+                  {isDesktop && layoutPreset === 'vertical' && (
+                    <div
+                      ref={splitWorkspaceRef}
+                      className="flex flex-row flex-1 min-h-0 min-w-0 overflow-hidden"
+                    >
+                      {/* Left Column: Top [Media <-> Detail] + Bottom [Timeline] */}
+                      <div className="flex-1 min-w-[360px] flex flex-col min-h-0 overflow-hidden">
+                        {/* Top-Left Row */}
+                        <div
+                          style={{ height: `${paneSizes.topHeight}px`, maxHeight: 'calc(100% - 190px)' }}
+                          className="flex flex-row items-stretch shrink-0 min-h-[240px] min-w-0"
+                        >
+                          {showMediaSidebar && (
+                            <>
+                              <div
+                                style={{ width: `${paneSizes.mediaWidth}px` }}
+                                className="shrink-0 h-full min-w-0 overflow-hidden"
+                              >
+                                {sidebarElement(true)}
+                              </div>
+                              <div
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-label="Geser lebar panel Media"
+                                title="Geser untuk ubah lebar Media (klik ganda untuk reset)"
+                                onPointerDown={startPaneDrag('mediaWidth', 'x', 240, 460)}
+                                onDoubleClick={() =>
+                                  setPaneSizes((p) => ({
+                                    ...p,
+                                    mediaWidth: DEFAULT_PANE_SIZES.mediaWidth,
+                                  }))
+                                }
+                                className="w-2 shrink-0 cursor-col-resize group relative bg-[#0B0E14] select-none"
+                              >
+                                <div
+                                  className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+                                    activeResizeKey === 'mediaWidth'
+                                      ? 'bg-[#EA580C]'
+                                      : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80'
+                                  }`}
+                                />
+                                <div
+                                  className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-colors ${
+                                    activeResizeKey === 'mediaWidth'
+                                      ? 'bg-[#EA580C]'
+                                      : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                                  }`}
+                                />
+                              </div>
+                            </>
+                          )}
+
+                          {/* Top-Middle Detail Inspector Pane */}
+                          <div className="flex-1 min-w-[260px] h-full overflow-hidden">
+                            {renderTimelineWorkbench('inspector')}
+                          </div>
+                        </div>
+
+                        {/* Horizontal Splitter between Top-Left and Timeline */}
+                        <div
+                          role="separator"
+                          aria-orientation="horizontal"
+                          aria-label="Geser tinggi area Detail dan Timeline"
+                          title="Geser atas/bawah untuk ubah tinggi Timeline (klik ganda untuk reset)"
+                          onPointerDown={startPaneDrag('topHeight', 'y', 240, 640)}
+                          onDoubleClick={() =>
+                            setPaneSizes((p) => ({ ...p, topHeight: DEFAULT_PANE_SIZES.topHeight }))
+                          }
+                          className="h-2 shrink-0 cursor-row-resize group relative bg-[#0B0E14] select-none"
+                        >
+                          <div
+                            className={`absolute inset-x-0 top-1/2 -translate-y-1/2 h-px transition-colors ${
+                              activeResizeKey === 'topHeight'
+                                ? 'bg-[#EA580C]'
+                                : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80'
+                            }`}
+                          />
+                          <div
+                            className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-1 w-10 rounded-full transition-colors ${
+                              activeResizeKey === 'topHeight'
+                                ? 'bg-[#EA580C]'
+                                : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                            }`}
+                          />
+                        </div>
+
+                        {/* Bottom-Left Multi-Track Timeline */}
+                        <div className="flex-1 min-h-[180px] min-w-0 overflow-hidden flex flex-col">
+                          {renderTimelineWorkbench('tracks')}
+                        </div>
+                      </div>
+
+                      {/* Vertical Splitter between Left Workspace and Right Full-Height Preview */}
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Geser untuk mengatur lebar panel Pratinjau"
+                        title="Geser kiri/kanan untuk perbesar/perkecil Pratinjau (klik ganda untuk reset)"
+                        onPointerDown={startPaneDrag('verticalPreviewWidth', 'x', 280, 760, true)}
+                        onDoubleClick={() =>
+                          setPaneSizes((p) => ({
+                            ...p,
+                            verticalPreviewWidth: DEFAULT_PANE_SIZES.verticalPreviewWidth,
+                          }))
+                        }
+                        className="w-2.5 shrink-0 cursor-col-resize group relative bg-[#0B0E14] select-none"
+                      >
+                        <div
+                          className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+                            activeResizeKey === 'verticalPreviewWidth'
+                              ? 'bg-[#EA580C]'
+                              : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80'
+                          }`}
+                        />
+                        <div
+                          className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1 h-12 rounded-full transition-colors ${
+                            activeResizeKey === 'verticalPreviewWidth'
+                              ? 'bg-[#EA580C]'
+                              : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Right Full-Height Preview Monitor */}
+                      <div
+                        style={{ width: `${paneSizes.verticalPreviewWidth}px` }}
+                        className="shrink-0 h-full min-w-0 overflow-hidden"
+                      >
+                        {previewElement(true, true)}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {activeTab === 'json' && (

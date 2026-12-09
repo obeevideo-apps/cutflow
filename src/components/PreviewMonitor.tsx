@@ -60,6 +60,7 @@ interface PreviewMonitorProps {
   onDownloadSrt: () => void;
   onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
   compact?: boolean;
+  fillHeight?: boolean;
 }
 
 function findSegmentAtTime(plan: EditingPlan | null, t: number): EditSegment | null {
@@ -177,6 +178,7 @@ export function PreviewMonitor({
   onDownloadSrt,
   onProxyFileReady,
   compact = false,
+  fillHeight = false,
 }: PreviewMonitorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -703,7 +705,11 @@ export function PreviewMonitor({
   };
 
   return (
-    <section className="flex flex-col bg-[#0B0E14] min-w-0">
+    <section
+      className={`flex flex-col bg-[#0B0E14] min-w-0 ${
+        fillHeight ? 'h-full overflow-hidden' : ''
+      }`}
+    >
       {/* Monitor Header Toolbar */}
       <div
         className={`flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1F2735] bg-[#11161F] ${
@@ -1012,12 +1018,30 @@ export function PreviewMonitor({
       {/* Video / Cinema Canvas */}
       <div
         className={`flex items-center justify-center bg-[#080B10] ${
-          compact ? 'px-3 py-3' : 'px-3.5 sm:px-5 py-4 sm:py-6'
+          fillHeight
+            ? 'flex-1 min-h-[180px] w-full [container-type:size] p-2.5 sm:p-3 overflow-hidden'
+            : compact
+            ? 'px-3 py-3'
+            : 'px-3.5 sm:px-5 py-4 sm:py-6'
         }`}
       >
         <div
+          style={
+            fillHeight
+              ? {
+                  width:
+                    aspectMode === '9:16'
+                      ? 'min(calc(100cqw - 8px), calc((100cqh - 8px) * 9 / 16))'
+                      : 'min(calc(100cqw - 8px), calc((100cqh - 8px) * 16 / 9))',
+                }
+              : undefined
+          }
           className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] ${
-            aspectMode === '9:16'
+            fillHeight
+              ? aspectMode === '9:16'
+                ? 'aspect-[9/16]'
+                : 'aspect-video'
+              : aspectMode === '9:16'
               ? compact
                 ? 'w-[180px] sm:w-[205px] lg:w-[clamp(180px,64%,360px)] aspect-[9/16]'
                 : 'w-[240px] sm:w-[270px] aspect-[9/16]'

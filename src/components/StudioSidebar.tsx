@@ -27,6 +27,7 @@ interface StudioSidebarProps {
   onLoadSampleBrief: (briefId: string) => void;
   hasPlan?: boolean;
   hiddenInWorkspace?: boolean;
+  embeddedInSplit?: boolean;
 }
 
 export function StudioSidebar({
@@ -51,6 +52,7 @@ export function StudioSidebar({
   onLoadSampleBrief,
   hasPlan = false,
   hiddenInWorkspace = false,
+  embeddedInSplit = false,
 }: StudioSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -82,6 +84,8 @@ export function StudioSidebar({
       className={
         hiddenInWorkspace
           ? 'hidden'
+          : embeddedInSplit
+          ? 'w-full h-full min-w-0 min-h-0 bg-[#11161F] flex flex-col overflow-hidden'
           : 'w-full lg:w-[320px] xl:w-[344px] min-w-0 shrink-0 border-b lg:border-b-0 lg:border-r border-[#1F2735] bg-[#11161F] flex flex-col'
       }
     >
