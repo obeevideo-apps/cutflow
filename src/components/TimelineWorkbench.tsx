@@ -271,34 +271,34 @@ export function TimelineWorkbench({
         </div>
 
         <div className="overflow-x-auto w-full">
-          <div style={{ minWidth: `${Math.round(780 * timelineZoom)}px` }}>
+          <div style={{ minWidth: `${Math.round(740 * timelineZoom)}px` }}>
           {/* Track Ruler + Playhead Container */}
-          <div className="grid grid-cols-[120px_1fr] gap-3 items-stretch">
-            {/* Track Labels Column */}
-            <div className="flex flex-col gap-1.5 pt-5 text-[11px] font-medium text-[#94A3B8]">
+          <div className="grid grid-cols-[96px_1fr] sm:grid-cols-[120px_1fr] gap-2 sm:gap-3 items-stretch">
+            {/* Track Labels Column (sticky left so track names stay visible when zoomed/scrolled) */}
+            <div className="sticky left-0 z-10 bg-[#0E131B] pr-1.5 flex flex-col gap-1.5 pt-5 text-[10px] sm:text-[11px] font-medium text-[#94A3B8]">
               <div className="h-11 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-[#64748B]" />
-                Segmen (2–4s)
+                <Layers className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <span className="truncate">Segmen (2–4s)</span>
               </div>
               <div className="h-10 flex items-center gap-1.5">
-                <TypeIcon className="w-3.5 h-3.5 text-[#64748B]" />
-                Captions
+                <TypeIcon className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <span className="truncate">Captions</span>
               </div>
               <div className="h-9 flex items-center gap-1.5">
-                <Move className="w-3.5 h-3.5 text-[#64748B]" />
-                Motion Camera
+                <Move className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <span className="truncate">Motion Camera</span>
               </div>
               <div className="h-9 flex items-center gap-1.5">
-                <Film className="w-3.5 h-3.5 text-[#64748B]" />
-                B-Roll (EN)
+                <Film className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <span className="truncate">B-Roll (EN)</span>
               </div>
               <div className="h-9 flex items-center gap-1.5">
-                <Volume2 className="w-3.5 h-3.5 text-[#64748B]" />
-                SFX Cues
+                <Volume2 className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <span className="truncate">SFX Cues</span>
               </div>
               <div className="h-8 flex items-center gap-1.5">
-                <Music className="w-3.5 h-3.5 text-[#64748B]" />
-                Musik Latar
+                <Music className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                <span className="truncate">Musik Latar</span>
               </div>
             </div>
 

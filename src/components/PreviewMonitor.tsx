@@ -59,6 +59,7 @@ interface PreviewMonitorProps {
   brollAssets: Record<number, BRollAsset>;
   onDownloadSrt: () => void;
   onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
+  compact?: boolean;
 }
 
 function findSegmentAtTime(plan: EditingPlan | null, t: number): EditSegment | null {
@@ -175,6 +176,7 @@ export function PreviewMonitor({
   brollAssets,
   onDownloadSrt,
   onProxyFileReady,
+  compact = false,
 }: PreviewMonitorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -703,7 +705,11 @@ export function PreviewMonitor({
   return (
     <section className="flex flex-col bg-[#0B0E14] min-w-0">
       {/* Monitor Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-5 py-3 border-b border-[#1F2735] bg-[#11161F]">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1F2735] bg-[#11161F] ${
+          compact ? 'px-3.5 py-2.5' : 'sm:gap-3 px-3.5 sm:px-5 py-3'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
           <span className="font-semibold text-[#F1F5F9]">Monitor Pratinjau</span>
           {videoRes && (
@@ -1004,11 +1010,19 @@ export function PreviewMonitor({
       )}
 
       {/* Video / Cinema Canvas */}
-      <div className="px-3.5 sm:px-5 py-4 sm:py-6 flex items-center justify-center bg-[#080B10]">
+      <div
+        className={`flex items-center justify-center bg-[#080B10] ${
+          compact ? 'px-3 py-3' : 'px-3.5 sm:px-5 py-4 sm:py-6'
+        }`}
+      >
         <div
           className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] ${
             aspectMode === '9:16'
-              ? 'w-[240px] sm:w-[270px] aspect-[9/16]'
+              ? compact
+                ? 'w-[180px] sm:w-[205px] xl:w-[225px] aspect-[9/16]'
+                : 'w-[240px] sm:w-[270px] aspect-[9/16]'
+              : compact
+              ? 'w-full max-w-[520px] aspect-video'
               : 'w-full max-w-[740px] aspect-video'
           }`}
         >
@@ -1175,7 +1189,11 @@ export function PreviewMonitor({
       </div>
 
       {/* Transport Controls Bar */}
-      <div className="px-3.5 sm:px-5 py-3 border-t border-b border-[#1F2735] bg-[#11161F] flex flex-col sm:flex-row items-center gap-3 sm:gap-4">
+      <div
+        className={`border-t border-b border-[#1F2735] bg-[#11161F] flex flex-col sm:flex-row items-center gap-3 ${
+          compact ? 'px-3 py-2.5' : 'px-3.5 sm:px-5 py-3 sm:gap-4'
+        }`}
+      >
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"

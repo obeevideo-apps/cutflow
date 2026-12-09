@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { Upload, FileVideo, X, Sparkles, FileText, Loader2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Upload, FileVideo, X, Sparkles, FileText, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
 import { STYLE_PRESETS, SAMPLE_BRIEFS } from '../types/editor';
 import { formatFileSize, formatTimecode } from '../utils/formatters';
 
@@ -25,6 +25,8 @@ interface StudioSidebarProps {
   analysisStatus?: string;
   onAnalyze: () => void;
   onLoadSampleBrief: (briefId: string) => void;
+  hasPlan?: boolean;
+  hiddenInWorkspace?: boolean;
 }
 
 export function StudioSidebar({
@@ -47,10 +49,17 @@ export function StudioSidebar({
   analysisStatus,
   onAnalyze,
   onLoadSampleBrief,
+  hasPlan = false,
+  hiddenInWorkspace = false,
 }: StudioSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [useCustomStyle, setUseCustomStyle] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState<boolean>(!hasPlan);
+
+  useEffect(() => {
+    setMobileExpanded(!hasPlan);
+  }, [hasPlan]);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -66,9 +75,39 @@ export function StudioSidebar({
     ((inputMode === 'video' && Boolean(videoFile)) ||
       (inputMode === 'transcript' && transcript.trim().length > 10));
 
+  const showMobileContent = !hasPlan || mobileExpanded;
+
   return (
-    <aside className="w-full lg:w-[320px] xl:w-[344px] min-w-0 shrink-0 border-b lg:border-b-0 lg:border-r border-[#1F2735] bg-[#11161F] flex flex-col">
-      <div className="p-3.5 sm:p-4 flex-1 overflow-y-auto space-y-5 sm:space-y-6">
+    <aside
+      className={
+        hiddenInWorkspace
+          ? 'hidden'
+          : 'w-full lg:w-[320px] xl:w-[344px] min-w-0 shrink-0 border-b lg:border-b-0 lg:border-r border-[#1F2735] bg-[#11161F] flex flex-col'
+      }
+    >
+      {hasPlan && (
+        <button
+          type="button"
+          onClick={() => setMobileExpanded((prev) => !prev)}
+          className="lg:hidden w-full px-3.5 py-2.5 border-b border-[#1F2735] bg-[#0E131B] flex items-center justify-between gap-2 text-xs text-[#CBD5E1] cursor-pointer"
+        >
+          <span className="truncate">
+            <span className="font-semibold text-white">Sumber &amp; Gaya AI</span>
+            <span className="text-[#64748B]"> · </span>
+            <span className="font-mono text-[#EA580C]">{selectedStyle}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#94A3B8] shrink-0">
+            {mobileExpanded ? 'Lipat' : 'Ubah Input'}
+            {mobileExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </span>
+        </button>
+      )}
+
+      <div
+        className={`${
+          showMobileContent ? 'block' : 'hidden lg:block'
+        } p-3.5 sm:p-4 flex-1 overflow-y-auto space-y-5 sm:space-y-6`}
+      >
         {/* Source Mode Switcher */}
         <div>
           <label className="block text-xs font-medium text-[#94A3B8] mb-2">
@@ -354,7 +393,11 @@ export function StudioSidebar({
       </div>
 
       {/* Pinned Primary Analyze Action */}
-      <div className="p-3.5 sm:p-4 border-t border-[#1F2735] bg-[#11161F]">
+      <div
+        className={`${
+          showMobileContent ? 'block' : 'hidden lg:block'
+        } p-3.5 sm:p-4 border-t border-[#1F2735] bg-[#11161F]`}
+      >
         <button
           type="button"
           onClick={onAnalyze}

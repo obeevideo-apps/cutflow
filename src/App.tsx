@@ -955,7 +955,7 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Space' && tag !== 'BUTTON' && activeTab === 'studio' && (plan || videoUrl)) {
+      if (e.code === 'Space' && tag !== 'BUTTON' && activeTab !== 'json' && (plan || videoUrl)) {
         e.preventDefault();
         setIsPlaying((prev) => !prev);
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && plan && plan.segments.length > 0) {
@@ -1122,6 +1122,8 @@ export default function App() {
           analysisStatus={analysisStatus}
           onAnalyze={() => handleAnalyze()}
           onLoadSampleBrief={handleLoadSampleBrief}
+          hasPlan={Boolean(plan)}
+          hiddenInWorkspace={Boolean(plan && activeTab === 'timeline')}
         />
 
         {/* Right Main Viewport */}
@@ -1262,8 +1264,8 @@ export default function App() {
           {!isAnalyzing && plan && (
             <>
               {/* Clean Summary Strip (Zero-Pill Unboxed Metadata) */}
-              <div className="px-3.5 sm:px-5 py-3 border-b border-[#1F2735] bg-[#0E131B] flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
+              <div className="px-3.5 sm:px-5 py-3 border-b border-[#1F2735] bg-[#0E131B] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4">
+                <div className="flex-1 min-w-0">
                   <p className="text-xs text-[#CBD5E1] leading-snug line-clamp-1">
                     {plan.video_summary}
                   </p>
@@ -1301,85 +1303,71 @@ export default function App() {
                 </div>
               </div>
 
-              {activeTab === 'studio' && (
-                <>
-                  <PreviewMonitor
-                    videoUrl={videoUrl}
-                    videoFileSize={videoFile?.size ?? null}
-                    bgmUrl={bgmUrl}
-                    audioMix={audioMix}
-                    plan={plan}
-                    isPlaying={isPlaying}
-                    seekRequest={seekRequest}
-                    onPlayStateChange={setIsPlaying}
-                    onVideoDurationDetected={(dur) => setVideoDuration(dur)}
-                    activeSegment={activeSegment}
-                    onActiveSegmentChange={setSelectedSegmentId}
-                    onRequestSeek={handleRequestSeek}
-                    brollAssets={brollAssets}
-                    onDownloadSrt={handleDownloadSrt}
-                    onProxyFileReady={handleProxyFileReady}
-                  />
-                  <TimelineWorkbench
-                    plan={plan}
-                    selectedSegmentId={selectedSegmentId}
-                    onSelectSegment={(id, seekTime) => {
-                      setSelectedSegmentId(id);
-                      if (typeof seekTime === 'number') {
-                        handleRequestSeek(seekTime, id);
-                      }
-                    }}
-                    onUpdateSegment={handleUpdateSegment}
-                    onChangeSegmentDuration={handleChangeSegmentDuration}
-                    onInsertSegmentAfter={handleInsertSegmentAfter}
-                    onDuplicateSegment={handleDuplicateSegment}
-                    onDeleteSegment={handleDeleteSegment}
-                    onSplitAtPlayhead={handleSplitAtPlayhead}
-                    canUndo={historyCounts.undo > 0}
-                    canRedo={historyCounts.redo > 0}
-                    onUndo={handleUndo}
-                    onRedo={handleRedo}
-                    onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
-                    brollAssets={brollAssets}
-                    onAttachBroll={handleAttachBroll}
-                    bgmName={bgmFile?.name ?? null}
-                    onSelectBgm={handleSelectBgm}
-                    audioMix={audioMix}
-                    onAudioMixChange={setAudioMix}
-                    onUpdateColorFilter={handleUpdateColorFilter}
-                  />
-                </>
-              )}
-
-              {activeTab === 'timeline' && (
-                <TimelineWorkbench
-                  plan={plan}
-                  selectedSegmentId={selectedSegmentId}
-                  onSelectSegment={(id, seekTime) => {
-                    setSelectedSegmentId(id);
-                    if (typeof seekTime === 'number') {
-                      handleRequestSeek(seekTime, id);
+              {(activeTab === 'studio' || activeTab === 'timeline') && (
+                <div
+                  className={
+                    activeTab === 'timeline'
+                      ? 'flex flex-col lg:grid lg:grid-cols-[360px_1fr] xl:grid-cols-[420px_1fr] lg:items-start flex-1 min-w-0'
+                      : 'flex flex-col flex-1 min-w-0'
+                  }
+                >
+                  <div
+                    className={
+                      activeTab === 'timeline'
+                        ? 'lg:sticky lg:top-0 lg:border-r lg:border-[#1F2735] bg-[#0B0E14] min-w-0'
+                        : 'min-w-0'
                     }
-                  }}
-                  onUpdateSegment={handleUpdateSegment}
-                  onChangeSegmentDuration={handleChangeSegmentDuration}
-                  onInsertSegmentAfter={handleInsertSegmentAfter}
-                  onDuplicateSegment={handleDuplicateSegment}
-                  onDeleteSegment={handleDeleteSegment}
-                  onSplitAtPlayhead={handleSplitAtPlayhead}
-                  canUndo={historyCounts.undo > 0}
-                  canRedo={historyCounts.redo > 0}
-                  onUndo={handleUndo}
-                  onRedo={handleRedo}
-                  onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
-                  brollAssets={brollAssets}
-                  onAttachBroll={handleAttachBroll}
-                  bgmName={bgmFile?.name ?? null}
-                  onSelectBgm={handleSelectBgm}
-                  audioMix={audioMix}
-                  onAudioMixChange={setAudioMix}
-                  onUpdateColorFilter={handleUpdateColorFilter}
-                />
+                  >
+                    <PreviewMonitor
+                      videoUrl={videoUrl}
+                      videoFileSize={videoFile?.size ?? null}
+                      bgmUrl={bgmUrl}
+                      audioMix={audioMix}
+                      plan={plan}
+                      isPlaying={isPlaying}
+                      seekRequest={seekRequest}
+                      onPlayStateChange={setIsPlaying}
+                      onVideoDurationDetected={(dur) => setVideoDuration(dur)}
+                      activeSegment={activeSegment}
+                      onActiveSegmentChange={setSelectedSegmentId}
+                      onRequestSeek={handleRequestSeek}
+                      brollAssets={brollAssets}
+                      onDownloadSrt={handleDownloadSrt}
+                      onProxyFileReady={handleProxyFileReady}
+                      compact={activeTab === 'timeline'}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col">
+                    <TimelineWorkbench
+                      plan={plan}
+                      selectedSegmentId={selectedSegmentId}
+                      onSelectSegment={(id, seekTime) => {
+                        setSelectedSegmentId(id);
+                        if (typeof seekTime === 'number') {
+                          handleRequestSeek(seekTime, id);
+                        }
+                      }}
+                      onUpdateSegment={handleUpdateSegment}
+                      onChangeSegmentDuration={handleChangeSegmentDuration}
+                      onInsertSegmentAfter={handleInsertSegmentAfter}
+                      onDuplicateSegment={handleDuplicateSegment}
+                      onDeleteSegment={handleDeleteSegment}
+                      onSplitAtPlayhead={handleSplitAtPlayhead}
+                      canUndo={historyCounts.undo > 0}
+                      canRedo={historyCounts.redo > 0}
+                      onUndo={handleUndo}
+                      onRedo={handleRedo}
+                      onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
+                      brollAssets={brollAssets}
+                      onAttachBroll={handleAttachBroll}
+                      bgmName={bgmFile?.name ?? null}
+                      onSelectBgm={handleSelectBgm}
+                      audioMix={audioMix}
+                      onAudioMixChange={setAudioMix}
+                      onUpdateColorFilter={handleUpdateColorFilter}
+                    />
+                  </div>
+                </div>
               )}
 
               {activeTab === 'json' && (
