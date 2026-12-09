@@ -1,7 +1,11 @@
 import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
 import { STYLE_PRESETS } from '../types/editor';
 import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
-import { buildCssFilterString } from './formatters';
+import {
+  buildCssFilterString,
+  clampTrackTiming,
+  computeOverlayRectPct,
+} from './formatters';
 import { triggerSfxOnNode } from './sfxEngine';
 
 export interface BRollAsset {
@@ -507,6 +511,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   let rafId = 0;
   let activeBrollVideo: HTMLVideoElement | null = null;
   let lastTriggeredSegId: number | null = null;
+  const triggeredSfxSegIds = new Set<number>();
 
   const cleanup = () => {
     cancelAnimationFrame(rafId);
@@ -609,7 +614,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             bgmGainNode.gain.setValueAtTime(bgmVolume * fadeFrac, audioCtx.currentTime);
           }
 
-          // Trigger segment transition SFX + B-Roll playback sync + playbackRate
+          // Trigger segment transition + B-Roll playback sync + playbackRate
           if (activeSeg && lastTriggeredSegId !== activeSeg.segment_id) {
             lastTriggeredSegId = activeSeg.segment_id;
 
@@ -618,16 +623,6 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               if (mainVideo.playbackRate !== rate) {
                 mainVideo.playbackRate = rate;
               }
-            }
-
-            if (sfxEnabled && activeSeg.sfx.type !== 'none') {
-              triggerSfxOnNode(
-                audioCtx,
-                audioDestination,
-                activeSeg.sfx.type,
-                activeSeg.sfx.volume_db,
-                sfxScale
-              );
             }
 
             if (activeBrollVideo) {
@@ -642,34 +637,84 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             }
           }
 
+          // Trigger SFX synchronized to its dragged timeline offset inside the segment
+          if (activeSeg && sfxEnabled && activeSeg.sfx.type !== 'none' && !triggeredSfxSegIds.has(activeSeg.segment_id)) {
+            const segElapsedNow = Math.max(0, clampedTime - activeSeg.start_time);
+            const sfxWin = clampTrackTiming(activeSeg.sfx.timing, activeSeg.duration);
+            if (segElapsedNow >= sfxWin.offset) {
+              triggeredSfxSegIds.add(activeSeg.segment_id);
+              triggerSfxOnNode(
+                audioCtx,
+                audioDestination,
+                activeSeg.sfx.type,
+                activeSeg.sfx.volume_db,
+                sfxScale
+              );
+            }
+          }
+
           // Clear canvas background
           ctx.fillStyle = '#080B10';
           ctx.fillRect(0, 0, width, height);
 
-          // Determine active visual source (custom B-Roll -> Motion Graphic B-Roll -> mainVideo -> demo frame)
-          const attachedBroll = activeSeg ? loadedBrollMap.get(activeSeg.segment_id) : undefined;
-          const useMotionGraphic = Boolean(
-            activeSeg && !attachedBroll && hasActiveMotionGraphic(activeSeg)
+          const segElapsed = activeSeg ? Math.max(0, clampedTime - activeSeg.start_time) : 0;
+          const brollWin = activeSeg ? clampTrackTiming(activeSeg.b_roll.timing, activeSeg.duration) : null;
+          const motionWin = activeSeg ? clampTrackTiming(activeSeg.camera_motion.timing, activeSeg.duration) : null;
+          const captionWin = activeSeg ? clampTrackTiming(activeSeg.caption.timing, activeSeg.duration) : null;
+
+          const brollActiveNow = Boolean(
+            activeSeg?.b_roll.needed &&
+              brollWin &&
+              segElapsed >= brollWin.offset - 0.001 &&
+              segElapsed <= brollWin.end + 0.001
+          );
+          const motionActiveNow = Boolean(
+            activeSeg &&
+              motionWin &&
+              segElapsed >= motionWin.offset - 0.001 &&
+              segElapsed <= motionWin.end + 0.001
+          );
+          const captionActiveNow = Boolean(
+            activeSeg &&
+              captionWin &&
+              segElapsed >= captionWin.offset - 0.001 &&
+              segElapsed <= captionWin.end + 0.001
           );
 
-          let visualSource: HTMLVideoElement | HTMLImageElement | null = null;
-          if (!useMotionGraphic) {
-            if (activeSeg?.b_roll.needed) {
+          const attachedBroll = activeSeg ? loadedBrollMap.get(activeSeg.segment_id) : undefined;
+          const isOverlayMode = Boolean(
+            brollActiveNow && activeSeg?.b_roll.overlay?.mode === 'overlay'
+          );
+          const useMotionGraphic = Boolean(
+            brollActiveNow && activeSeg && !attachedBroll && hasActiveMotionGraphic(activeSeg)
+          );
+
+          // Main fullscreen layer: either fullscreen B-Roll (when needed & NOT overlay) or main speaker footage
+          let baseVisual: HTMLVideoElement | HTMLImageElement | null = null;
+          const useFullscreenMg = useMotionGraphic && !isOverlayMode;
+          if (!useFullscreenMg) {
+            if (brollActiveNow && !isOverlayMode) {
               if (attachedBroll) {
-                visualSource = attachedBroll;
+                baseVisual = attachedBroll;
               } else if (!mainVideo && brollFallbackImg) {
-                visualSource = brollFallbackImg;
+                baseVisual = brollFallbackImg;
               }
             }
-            if (!visualSource) {
-              visualSource = mainVideo || creatorFallbackImg;
+            if (!baseVisual) {
+              baseVisual = mainVideo || creatorFallbackImg;
             }
           }
 
           let flashWhiteAlpha = 0;
-          if (activeSeg && (useMotionGraphic || visualSource)) {
-            const segElapsed = Math.max(0, clampedTime - activeSeg.start_time);
-            const tf = computeCameraTransform(activeSeg, segElapsed, width);
+          if (activeSeg && (useFullscreenMg || baseVisual)) {
+            const motionElapsed = motionActiveNow && motionWin ? Math.max(0, segElapsed - motionWin.offset) : 0;
+            const tf = motionActiveNow
+              ? computeCameraTransform(activeSeg, motionElapsed, width)
+              : computeCameraTransform(
+                  { ...activeSeg, camera_motion: { ...activeSeg.camera_motion, type: 'static' } },
+                  segElapsed,
+                  width
+                );
             flashWhiteAlpha = tf.flashWhiteAlpha;
 
             ctx.save();
@@ -679,17 +724,17 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.scale(tf.scale, tf.scale);
             ctx.translate(-width / 2, -height / 2);
 
-            if (useMotionGraphic) {
-              drawMotionGraphicBRoll(ctx, activeSeg, segElapsed, width, height, highlightColor);
-            } else if (visualSource) {
+            if (useFullscreenMg && brollWin) {
+              const brollElapsed = Math.max(0, segElapsed - brollWin.offset);
+              drawMotionGraphicBRoll(ctx, activeSeg, brollElapsed, width, height, highlightColor, false);
+            } else if (baseVisual) {
               if (cssColorFilter !== 'none') {
                 ctx.filter = cssColorFilter;
               }
-              drawCover(ctx, visualSource, width, height);
+              drawCover(ctx, baseVisual, width, height);
               ctx.filter = 'none';
             }
 
-            // Subtle glitch chromatic bar flash when glitchActive
             if (tf.glitchActive) {
               ctx.globalCompositeOperation = 'screen';
               ctx.fillStyle = 'rgba(234, 88, 12, 0.16)';
@@ -701,6 +746,62 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.restore();
           }
 
+          // Floating Overlay B-Roll Layer (PIP / Card floating over main footage)
+          if (activeSeg && isOverlayMode && brollWin) {
+            const brollElapsed = Math.max(0, segElapsed - brollWin.offset);
+            const rect = computeOverlayRectPct(aspectMode, activeSeg.b_roll.overlay);
+            const ox = (rect.leftPct / 100) * width;
+            const oy = (rect.topPct / 100) * height;
+            const ow = (rect.widthPct / 100) * width;
+            const oh = (rect.heightPct / 100) * height;
+            const radius = 20;
+
+            ctx.save();
+            ctx.globalAlpha = rect.opacity;
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+            ctx.shadowBlur = 28;
+            ctx.shadowOffsetY = 10;
+
+            ctx.beginPath();
+            ctx.moveTo(ox + radius, oy);
+            ctx.lineTo(ox + ow - radius, oy);
+            ctx.quadraticCurveTo(ox + ow, oy, ox + ow, oy + radius);
+            ctx.lineTo(ox + ow, oy + oh - radius);
+            ctx.quadraticCurveTo(ox + ow, oy + oh, ox + ow - radius, oy + oh);
+            ctx.lineTo(ox + radius, oy + oh);
+            ctx.quadraticCurveTo(ox, oy + oh, ox, oy + oh - radius);
+            ctx.lineTo(ox, oy + radius);
+            ctx.quadraticCurveTo(ox, oy, ox + radius, oy);
+            ctx.closePath();
+
+            if (useMotionGraphic) {
+              ctx.save();
+              ctx.clip();
+              ctx.translate(ox, oy);
+              drawMotionGraphicBRoll(ctx, activeSeg, brollElapsed, ow, oh, highlightColor, true);
+              ctx.restore();
+            } else {
+              const overlayMedia = attachedBroll || (!mainVideo ? brollFallbackImg : null);
+              if (overlayMedia) {
+                ctx.fillStyle = '#0B0E14';
+                ctx.fill();
+                ctx.save();
+                ctx.clip();
+                ctx.translate(ox, oy);
+                if (cssColorFilter !== 'none') {
+                  ctx.filter = cssColorFilter;
+                }
+                drawCover(ctx, overlayMedia, ow, oh);
+                ctx.filter = 'none';
+                ctx.restore();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
+          }
+
           if (flashWhiteAlpha > 0.01) {
             ctx.fillStyle = `rgba(255, 255, 255, ${flashWhiteAlpha.toFixed(3)})`;
             ctx.fillRect(0, 0, width, height);
@@ -708,16 +809,16 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
 
           // Measured contrast scrim so captions stay legible on bright frames
           const scrim = ctx.createLinearGradient(0, 0, 0, height);
-          scrim.addColorStop(0, useMotionGraphic ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.22)');
-          scrim.addColorStop(0.5, useMotionGraphic ? 'rgba(0, 0, 0, 0.05)' : 'rgba(0, 0, 0, 0.18)');
-          scrim.addColorStop(1, useMotionGraphic ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.68)');
+          scrim.addColorStop(0, useFullscreenMg ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.22)');
+          scrim.addColorStop(0.5, useFullscreenMg ? 'rgba(0, 0, 0, 0.05)' : 'rgba(0, 0, 0, 0.18)');
+          scrim.addColorStop(1, useFullscreenMg ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.68)');
           ctx.fillStyle = scrim;
           ctx.fillRect(0, 0, width, height);
 
-          // Burn-in dynamic caption (<=4 words)
-          if (activeSeg) {
-            const segElapsed = Math.max(0, clampedTime - activeSeg.start_time);
-            drawDynamicCaption(ctx, activeSeg, segElapsed, width, height, plan, aspectMode);
+          // Burn-in dynamic caption (<=4 words) inside caption timing window
+          if (activeSeg && captionActiveNow && captionWin) {
+            const capElapsed = Math.max(0, segElapsed - captionWin.offset);
+            drawDynamicCaption(ctx, activeSeg, capElapsed, width, height, plan, aspectMode);
           }
 
           const finished =

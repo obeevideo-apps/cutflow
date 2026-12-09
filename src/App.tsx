@@ -20,9 +20,12 @@ import {
 } from './types/editor';
 import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
-import { TimelineWorkbench } from './components/TimelineWorkbench';
+import { TimelineWorkbench, type TimelineTrackType } from './components/TimelineWorkbench';
+import { BRollEditModal } from './components/BRollEditModal';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
 import {
+  clampTrackTiming,
+  normalizeTrackTiming,
   recalculateSegmentTimeline,
   serializePureJson,
   validateEditingPlan,
@@ -185,6 +188,8 @@ export default function App() {
   }, [layoutPreset]);
 
   const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
+  const [activeTrack, setActiveTrack] = useState<TimelineTrackType>('segment');
+  const [brollModalSegmentId, setBrollModalSegmentId] = useState<number | null>(null);
 
   // Resizable multi-pane dimensions (persisted cleanly)
   const splitWorkspaceRef = useRef<HTMLDivElement | null>(null);
@@ -757,16 +762,32 @@ export default function App() {
     handleRequestSeek(0, firstId ?? undefined);
   };
 
+  const handleBeginTimelineDrag = useCallback(() => {
+    const current = planRef.current;
+    if (!current) return;
+    const snapshot: HistorySnapshot = {
+      plan: JSON.parse(JSON.stringify(current)) as EditingPlan,
+      selectedSegmentId: selectedSegmentIdRef.current,
+    };
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY - 1)), snapshot];
+    redoStackRef.current = [];
+    syncHistoryCounts();
+  }, [syncHistoryCounts]);
+
   const handleUpdateSegment = (
     segmentId: number,
-    updater: (seg: EditSegment) => EditSegment
+    updater: (seg: EditSegment) => EditSegment,
+    recordHistory = true
   ) => {
-    commitPlan((prev) => ({
-      ...prev,
-      segments: prev.segments.map((seg) =>
-        seg.segment_id === segmentId ? updater(seg) : seg
-      ),
-    }));
+    commitPlan(
+      (prev) => ({
+        ...prev,
+        segments: prev.segments.map((seg) =>
+          seg.segment_id === segmentId ? updater(seg) : seg
+        ),
+      }),
+      recordHistory
+    );
   };
 
   const remapBrollAssetsByOldIds = (oldIdsInNewOrder: Array<number | null>) => {
@@ -801,6 +822,45 @@ export default function App() {
       };
     });
   };
+
+  const handleResizeSegmentEdge = useCallback(
+    (
+      segmentId: number,
+      edge: 'left' | 'right',
+      nextDuration: number,
+      recordHistory = false
+    ) => {
+      commitPlan((prev) => {
+        const idx = prev.segments.findIndex((s) => s.segment_id === segmentId);
+        if (idx < 0) return prev;
+
+        const updated = prev.segments.map((s) => ({ ...s }));
+        if (edge === 'right' || idx === 0) {
+          updated[idx] = { ...updated[idx], duration: nextDuration };
+        } else {
+          const prevSeg = updated[idx - 1];
+          const currSeg = updated[idx];
+          const pairTotal = prevSeg.duration + currSeg.duration;
+          const minCurr = Math.max(0.5, pairTotal - 12);
+          const maxCurr = Math.min(12, pairTotal - 0.5);
+          const clampedCurr = Number(
+            Math.min(maxCurr, Math.max(minCurr, nextDuration)).toFixed(2)
+          );
+          const clampedPrev = Number((pairTotal - clampedCurr).toFixed(2));
+          updated[idx - 1] = { ...prevSeg, duration: clampedPrev };
+          updated[idx] = { ...currSeg, duration: clampedCurr };
+        }
+
+        const { segments, totalDuration } = recalculateSegmentTimeline(updated);
+        return {
+          ...prev,
+          total_duration_sec: totalDuration,
+          segments,
+        };
+      }, recordHistory);
+    },
+    [commitPlan]
+  );
 
   const handleInsertSegmentAfter = (segmentId: number) => {
     if (!plan) return;
@@ -916,88 +976,163 @@ export default function App() {
     }
   };
 
-  const handleSplitAtPlayhead = useCallback(() => {
-    const currentPlan = planRef.current;
-    if (!currentPlan || currentPlan.segments.length === 0) return;
+  const handleSplitAtPlayhead = useCallback(
+    (trackOverride?: TimelineTrackType) => {
+      const track = trackOverride ?? activeTrack;
+      const currentPlan = planRef.current;
+      if (!currentPlan || currentPlan.segments.length === 0) return;
 
-    const cursorTime = playbackBus.getTime();
-    let idx = currentPlan.segments.findIndex(
-      (s) => cursorTime >= s.start_time && cursorTime < s.end_time
-    );
-    if (idx < 0) {
-      const selId = selectedSegmentIdRef.current;
-      idx = selId
-        ? currentPlan.segments.findIndex((s) => s.segment_id === selId)
-        : 0;
-    }
-    if (idx < 0) idx = 0;
+      const cursorTime = playbackBus.getTime();
+      let idx = currentPlan.segments.findIndex(
+        (s) => cursorTime >= s.start_time && cursorTime < s.end_time
+      );
+      if (idx < 0) {
+        const selId = selectedSegmentIdRef.current;
+        idx = selId
+          ? currentPlan.segments.findIndex((s) => s.segment_id === selId)
+          : 0;
+      }
+      if (idx < 0) idx = 0;
 
-    const targetSeg = currentPlan.segments[idx];
-    if (!targetSeg) return;
+      const targetSeg = currentPlan.segments[idx];
+      if (!targetSeg) return;
 
-    if (targetSeg.duration < 1.0) {
-      setErrorMsg('Durasi segmen minimal 1.0 detik agar bisa dipotong (Split).');
-      return;
-    }
+      if (targetSeg.duration < 1.0) {
+        setErrorMsg('Durasi segmen minimal 1.0 detik agar bisa dipotong (Split).');
+        return;
+      }
 
-    const rawOffset = cursorTime - targetSeg.start_time;
-    // If playhead sits right on segment start/end edge, split cleanly in the middle
-    const splitOffset =
-      rawOffset >= 0.25 && rawOffset <= targetSeg.duration - 0.25
-        ? Math.min(targetSeg.duration - 0.5, Math.max(0.5, rawOffset))
-        : targetSeg.duration / 2;
+      const rawOffset = cursorTime - targetSeg.start_time;
+      // If playhead sits right on segment start/end edge, split cleanly in the middle
+      const splitOffset =
+        rawOffset >= 0.25 && rawOffset <= targetSeg.duration - 0.25
+          ? Math.min(targetSeg.duration - 0.5, Math.max(0.5, rawOffset))
+          : targetSeg.duration / 2;
 
-    const durA = Number(splitOffset.toFixed(2));
-    const durB = Number((targetSeg.duration - durA).toFixed(2));
+      const durA = Number(splitOffset.toFixed(2));
+      const durB = Number((targetSeg.duration - durA).toFixed(2));
 
-    const words = targetSeg.caption.text.trim().split(/\s+/).filter(Boolean);
-    const midWord = Math.ceil(words.length / 2);
-    const captionA = words.length >= 2 ? words.slice(0, midWord).join(' ') : targetSeg.caption.text;
-    const captionB = words.length >= 2 ? words.slice(midWord).join(' ') : targetSeg.caption.text;
+      const words = targetSeg.caption.text.trim().split(/\s+/).filter(Boolean);
+      const midWord = Math.ceil(words.length / 2);
+      const shouldSplitCaptionWords = track === 'segment' || track === 'caption';
+      const captionA =
+        shouldSplitCaptionWords && words.length >= 2
+          ? words.slice(0, midWord).join(' ')
+          : targetSeg.caption.text;
+      const captionB =
+        shouldSplitCaptionWords && words.length >= 2
+          ? words.slice(midWord).join(' ')
+          : targetSeg.caption.text;
 
-    const segA: EditSegment = {
-      ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
-      duration: durA,
-      caption: {
-        ...targetSeg.caption,
-        text: captionA,
-      },
-    };
-    const segB: EditSegment = {
-      ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
-      duration: durB,
-      caption: {
-        ...targetSeg.caption,
-        text: captionB,
-      },
-      sfx: {
-        ...targetSeg.sfx,
-        type: 'none',
-      },
-    };
+      const splitTimingWindow = (
+        rawTiming: EditSegment['caption']['timing']
+      ): { a: EditSegment['caption']['timing']; b: EditSegment['caption']['timing'] } => {
+        if (!rawTiming) return { a: undefined, b: undefined };
+        const win = clampTrackTiming(rawTiming, targetSeg.duration);
+        const aEnd = Math.min(durA, win.end);
+        const aTiming =
+          win.offset < durA && aEnd - win.offset >= 0.3
+            ? normalizeTrackTiming(
+                { offset_sec: win.offset, duration_sec: aEnd - win.offset },
+                durA
+              )
+            : undefined;
+        const bStart = Math.max(0, win.offset - durA);
+        const bEnd = Math.max(0, win.end - durA);
+        const bTiming =
+          bEnd - bStart >= 0.3
+            ? normalizeTrackTiming({ offset_sec: bStart, duration_sec: bEnd - bStart }, durB)
+            : undefined;
+        return { a: aTiming, b: bTiming };
+      };
 
-    const rawNext = [
-      ...currentPlan.segments.slice(0, idx),
-      segA,
-      segB,
-      ...currentPlan.segments.slice(idx + 1),
-    ];
-    const oldIdsInNewOrder: Array<number | null> = [
-      ...currentPlan.segments.slice(0, idx + 1).map((s) => s.segment_id),
-      null,
-      ...currentPlan.segments.slice(idx + 1).map((s) => s.segment_id),
-    ];
+      const capTimings = splitTimingWindow(targetSeg.caption.timing);
+      const motionTimings = splitTimingWindow(targetSeg.camera_motion.timing);
+      const brollTimings = splitTimingWindow(targetSeg.b_roll.timing);
+      const sfxTimings = splitTimingWindow(targetSeg.sfx.timing);
 
-    const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
-    remapBrollAssetsByOldIds(oldIdsInNewOrder);
-    commitPlan({ ...currentPlan, total_duration_sec: totalDuration, segments });
+      const segA: EditSegment = {
+        ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
+        duration: durA,
+        caption: {
+          ...targetSeg.caption,
+          text: captionA,
+          timing: capTimings.a,
+        },
+        camera_motion: {
+          ...targetSeg.camera_motion,
+          timing: motionTimings.a,
+        },
+        b_roll: {
+          ...JSON.parse(JSON.stringify(targetSeg.b_roll)),
+          timing: brollTimings.a,
+        },
+        sfx: {
+          ...targetSeg.sfx,
+          timing: sfxTimings.a,
+        },
+      };
 
-    const createdSecond = segments[idx + 1];
-    if (createdSecond) {
-      setSelectedSegmentId(createdSecond.segment_id);
-      handleRequestSeek(createdSecond.start_time + 0.01, createdSecond.segment_id);
-    }
-  }, [commitPlan, handleRequestSeek]);
+      const segB: EditSegment = {
+        ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
+        duration: durB,
+        caption: {
+          ...targetSeg.caption,
+          text: captionB,
+          timing: capTimings.b,
+        },
+        camera_motion: {
+          ...targetSeg.camera_motion,
+          timing: motionTimings.b,
+        },
+        b_roll: {
+          ...JSON.parse(JSON.stringify(targetSeg.b_roll)),
+          needed: track === 'broll' ? true : targetSeg.b_roll.needed,
+          timing: brollTimings.b,
+        },
+        sfx: {
+          ...targetSeg.sfx,
+          type: track === 'sfx' ? targetSeg.sfx.type : 'none',
+          timing: track === 'sfx' ? sfxTimings.b : undefined,
+        },
+      };
+
+      const rawNext = [
+        ...currentPlan.segments.slice(0, idx),
+        segA,
+        segB,
+        ...currentPlan.segments.slice(idx + 1),
+      ];
+      const oldIdsInNewOrder: Array<number | null> = [
+        ...currentPlan.segments.slice(0, idx + 1).map((s) => s.segment_id),
+        null,
+        ...currentPlan.segments.slice(idx + 1).map((s) => s.segment_id),
+      ];
+
+      const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
+      const existingBrollAsset = brollAssetsRef.current[targetSeg.segment_id];
+      remapBrollAssetsByOldIds(oldIdsInNewOrder);
+      if (track === 'broll' && existingBrollAsset) {
+        const clonedUrl = URL.createObjectURL(existingBrollAsset.file);
+        setBrollAssets((prev) => ({
+          ...prev,
+          [idx + 2]: {
+            file: existingBrollAsset.file,
+            url: clonedUrl,
+            kind: existingBrollAsset.kind,
+          },
+        }));
+      }
+      commitPlan({ ...currentPlan, total_duration_sec: totalDuration, segments });
+
+      const createdSecond = segments[idx + 1];
+      if (createdSecond) {
+        setSelectedSegmentId(createdSecond.segment_id);
+        handleRequestSeek(createdSecond.start_time + 0.01, createdSecond.segment_id);
+      }
+    },
+    [activeTrack, commitPlan, handleRequestSeek]
+  );
 
   const handleUndo = useCallback(() => {
     const current = planRef.current;
@@ -1224,6 +1359,10 @@ export default function App() {
       brollAssets={brollAssets}
       onDownloadSrt={handleDownloadSrt}
       onProxyFileReady={handleProxyFileReady}
+      onDoubleClickBroll={(segmentId) => {
+        setSelectedSegmentId(segmentId);
+        setBrollModalSegmentId(segmentId);
+      }}
       compact={compactMode}
       fillHeight={fillHeightMode}
     />
@@ -1242,10 +1381,18 @@ export default function App() {
         }}
         onUpdateSegment={handleUpdateSegment}
         onChangeSegmentDuration={handleChangeSegmentDuration}
+        onResizeSegmentEdge={handleResizeSegmentEdge}
+        onBeginTimelineDrag={handleBeginTimelineDrag}
         onInsertSegmentAfter={handleInsertSegmentAfter}
         onDuplicateSegment={handleDuplicateSegment}
         onDeleteSegment={handleDeleteSegment}
+        activeTrack={activeTrack}
+        onActiveTrackChange={setActiveTrack}
         onSplitAtPlayhead={handleSplitAtPlayhead}
+        onOpenBrollModal={(segmentId) => {
+          setSelectedSegmentId(segmentId);
+          setBrollModalSegmentId(segmentId);
+        }}
         canUndo={historyCounts.undo > 0}
         canRedo={historyCounts.redo > 0}
         onUndo={handleUndo}
@@ -1265,6 +1412,11 @@ export default function App() {
         }
       />
     ) : null;
+
+  const brollModalSegment = useMemo(() => {
+    if (!plan || brollModalSegmentId === null) return null;
+    return plan.segments.find((s) => s.segment_id === brollModalSegmentId) || null;
+  }, [plan, brollModalSegmentId]);
 
   return (
     <div
@@ -1851,6 +2003,15 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Double-Click B-Roll Quick Pop-up Editor Modal */}
+      <BRollEditModal
+        segment={brollModalSegment}
+        attachedAsset={brollModalSegment ? brollAssets[brollModalSegment.segment_id] : undefined}
+        onClose={() => setBrollModalSegmentId(null)}
+        onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}
+        onAttachBroll={handleAttachBroll}
+      />
     </div>
   );
 }

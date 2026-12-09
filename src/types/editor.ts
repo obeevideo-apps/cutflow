@@ -100,6 +100,28 @@ export interface BRollMotionGraphic {
   compare_right: string;
 }
 
+export interface TrackTimingWindow {
+  offset_sec: number;
+  duration_sec: number;
+}
+
+export type BRollDisplayMode = 'fullscreen' | 'overlay';
+
+export type BRollOverlayPosition =
+  | 'top_center'
+  | 'top_left'
+  | 'top_right'
+  | 'center'
+  | 'bottom_left'
+  | 'bottom_right';
+
+export interface BRollOverlayConfig {
+  mode: BRollDisplayMode;
+  position: BRollOverlayPosition;
+  scale: number;
+  opacity: number;
+}
+
 export interface CaptionConfig {
   text: string;
   highlight_word: string;
@@ -107,12 +129,14 @@ export interface CaptionConfig {
   position: CaptionPosition;
   box_style?: CaptionBoxStyle;
   font_scale?: number;
+  timing?: TrackTimingWindow;
 }
 
 export interface CameraMotionConfig {
   type: CameraMotionType;
   intensity: number;
   trigger_reason: string;
+  timing?: TrackTimingWindow;
 }
 
 export interface BRollConfig {
@@ -120,12 +144,15 @@ export interface BRollConfig {
   stock_search_query_en: string;
   visual_note: string;
   motion_graphic?: BRollMotionGraphic;
+  overlay?: BRollOverlayConfig;
+  timing?: TrackTimingWindow;
 }
 
 export interface SfxConfig {
   type: SfxType;
   sync_point: SfxSyncPoint;
   volume_db: number;
+  timing?: TrackTimingWindow;
 }
 
 export interface EditSegment {

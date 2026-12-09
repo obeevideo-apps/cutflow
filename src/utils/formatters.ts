@@ -1,4 +1,11 @@
-import { COLOR_FILTER_PRESETS, type ColorFilterConfig, type EditingPlan, type EditSegment } from '../types/editor';
+import {
+  COLOR_FILTER_PRESETS,
+  type BRollOverlayConfig,
+  type ColorFilterConfig,
+  type EditingPlan,
+  type EditSegment,
+  type TrackTimingWindow,
+} from '../types/editor';
 
 export function formatTimecode(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -39,6 +46,94 @@ export function buildCssFilterString(filter?: ColorFilterConfig | null): string 
   return parts.join(' ');
 }
 
+export const MIN_TRACK_ITEM_DURATION = 0.3;
+
+export function clampTrackTiming(
+  timing: TrackTimingWindow | undefined,
+  segDuration: number
+): { offset: number; duration: number; end: number; isTrimmed: boolean } {
+  const safeSegDur = Math.max(MIN_TRACK_ITEM_DURATION, Number.isFinite(segDuration) ? segDuration : 3);
+  if (!timing) {
+    return {
+      offset: 0,
+      duration: Number(safeSegDur.toFixed(2)),
+      end: Number(safeSegDur.toFixed(2)),
+      isTrimmed: false,
+    };
+  }
+  const rawOffset = Number.isFinite(timing.offset_sec) ? timing.offset_sec : 0;
+  const maxOffset = Math.max(0, safeSegDur - MIN_TRACK_ITEM_DURATION);
+  const offset = Number(Math.min(maxOffset, Math.max(0, rawOffset)).toFixed(2));
+  const maxDur = Math.max(MIN_TRACK_ITEM_DURATION, safeSegDur - offset);
+  const rawDur = Number.isFinite(timing.duration_sec) ? timing.duration_sec : maxDur;
+  const duration = Number(Math.min(maxDur, Math.max(MIN_TRACK_ITEM_DURATION, rawDur)).toFixed(2));
+  const end = Number(Math.min(safeSegDur, offset + duration).toFixed(2));
+  const isTrimmed = offset > 0.02 || end < safeSegDur - 0.02;
+  return { offset, duration, end, isTrimmed };
+}
+
+export function normalizeTrackTiming(
+  timing: TrackTimingWindow | undefined,
+  segDuration: number
+): TrackTimingWindow | undefined {
+  if (!timing) return undefined;
+  const clamped = clampTrackTiming(timing, segDuration);
+  if (!clamped.isTrimmed) return undefined;
+  return { offset_sec: clamped.offset, duration_sec: clamped.duration };
+}
+
+export function computeOverlayRectPct(
+  aspectMode: '16:9' | '9:16',
+  overlay?: BRollOverlayConfig
+): { leftPct: number; topPct: number; widthPct: number; heightPct: number; opacity: number } {
+  const scale = Math.min(0.88, Math.max(0.35, overlay?.scale ?? 0.56));
+  const opacity = Math.min(1, Math.max(0.25, overlay?.opacity ?? 0.96));
+  const pos = overlay?.position || 'top_center';
+
+  const widthPct = scale * 100;
+  // Keep crisp balanced aspect ratio for overlay PIP / card in both 9:16 and 16:9
+  const heightPct =
+    aspectMode === '9:16'
+      ? Math.min(48, widthPct * 0.46)
+      : Math.min(72, widthPct * 0.92);
+
+  const marginX = 5;
+  const marginTop = 7;
+  const marginBottom = 9;
+
+  let leftPct = (100 - widthPct) / 2;
+  let topPct = marginTop;
+
+  switch (pos) {
+    case 'top_left':
+      leftPct = marginX;
+      topPct = marginTop;
+      break;
+    case 'top_right':
+      leftPct = 100 - marginX - widthPct;
+      topPct = marginTop;
+      break;
+    case 'center':
+      leftPct = (100 - widthPct) / 2;
+      topPct = (100 - heightPct) / 2;
+      break;
+    case 'bottom_left':
+      leftPct = marginX;
+      topPct = 100 - marginBottom - heightPct;
+      break;
+    case 'bottom_right':
+      leftPct = 100 - marginX - widthPct;
+      topPct = 100 - marginBottom - heightPct;
+      break;
+    default:
+      leftPct = (100 - widthPct) / 2;
+      topPct = marginTop;
+      break;
+  }
+
+  return { leftPct, topPct, widthPct, heightPct, opacity };
+}
+
 export function recalculateSegmentTimeline(rawSegments: EditSegment[]): {
   segments: EditSegment[];
   totalDuration: number;
@@ -57,6 +152,22 @@ export function recalculateSegmentTimeline(rawSegments: EditSegment[]): {
       start_time: startTime,
       end_time: endTime,
       duration: safeDuration,
+      caption: {
+        ...seg.caption,
+        timing: normalizeTrackTiming(seg.caption.timing, safeDuration),
+      },
+      camera_motion: {
+        ...seg.camera_motion,
+        timing: normalizeTrackTiming(seg.camera_motion.timing, safeDuration),
+      },
+      b_roll: {
+        ...seg.b_roll,
+        timing: normalizeTrackTiming(seg.b_roll.timing, safeDuration),
+      },
+      sfx: {
+        ...seg.sfx,
+        timing: normalizeTrackTiming(seg.sfx.timing, safeDuration),
+      },
     };
   });
   return {

@@ -21,7 +21,13 @@ import {
 } from 'lucide-react';
 import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
 import { STYLE_PRESETS } from '../types/editor';
-import { buildCssFilterString, formatFileSize, formatTimecode } from '../utils/formatters';
+import {
+  buildCssFilterString,
+  clampTrackTiming,
+  computeOverlayRectPct,
+  formatFileSize,
+  formatTimecode,
+} from '../utils/formatters';
 import { playSfxCue } from '../utils/sfxEngine';
 import { playbackBus } from '../utils/playbackBus';
 import { generatePreviewProxy, type ProxyPreset } from '../utils/proxyGenerator';
@@ -59,6 +65,7 @@ interface PreviewMonitorProps {
   brollAssets: Record<number, BRollAsset>;
   onDownloadSrt: () => void;
   onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
+  onDoubleClickBroll?: (segmentId: number) => void;
   compact?: boolean;
   fillHeight?: boolean;
 }
@@ -91,7 +98,11 @@ function applyMotionTransform(
   }
 
   const segElapsed = Math.max(0, t - seg.start_time);
-  const progress = Math.min(1, segElapsed / Math.max(seg.duration, 0.2));
+  const motionWin = clampTrackTiming(seg.camera_motion.timing, seg.duration);
+  const motionActiveNow =
+    segElapsed >= motionWin.offset - 0.001 && segElapsed <= motionWin.end + 0.001;
+  const motionElapsed = motionActiveNow ? Math.max(0, segElapsed - motionWin.offset) : 0;
+  const progress = Math.min(1, motionElapsed / Math.max(motionWin.duration, 0.2));
   const easeOut = 1 - Math.pow(1 - progress, 3);
   const intensity = Math.min(1, Math.max(0.2, seg.camera_motion.intensity));
 
@@ -103,29 +114,31 @@ function applyMotionTransform(
   let layerOpacity = 1;
   let flashOpacity = 0;
 
-  switch (seg.camera_motion.type) {
-    case 'zoom_in':
-      scale = 1 + 0.14 * intensity * easeOut;
-      break;
-    case 'zoom_out':
-      scale = 1 + 0.14 * intensity * (1 - easeOut);
-      break;
-    case 'shake': {
-      const decay = Math.max(0, 1 - segElapsed / 0.8);
-      scale = 1.05;
-      tx = Math.sin(segElapsed * 44) * 7 * intensity * decay;
-      ty = Math.cos(segElapsed * 52) * 5 * intensity * decay;
-      rot = Math.sin(segElapsed * 38) * 0.9 * intensity * decay;
-      break;
-    }
-    case 'glitch': {
-      scale = 1.03;
-      const pulse = (segElapsed % 0.85) < 0.16;
-      if (pulse) {
-        tx = (Math.sin(segElapsed * 110) > 0 ? 1 : -1) * 6 * intensity;
-        glitchOpacity = 0.22;
+  if (motionActiveNow) {
+    switch (seg.camera_motion.type) {
+      case 'zoom_in':
+        scale = 1 + 0.14 * intensity * easeOut;
+        break;
+      case 'zoom_out':
+        scale = 1 + 0.14 * intensity * (1 - easeOut);
+        break;
+      case 'shake': {
+        const decay = Math.max(0, 1 - motionElapsed / 0.8);
+        scale = 1.05;
+        tx = Math.sin(motionElapsed * 44) * 7 * intensity * decay;
+        ty = Math.cos(motionElapsed * 52) * 5 * intensity * decay;
+        rot = Math.sin(motionElapsed * 38) * 0.9 * intensity * decay;
+        break;
       }
-      break;
+      case 'glitch': {
+        scale = 1.03;
+        const pulse = (motionElapsed % 0.85) < 0.16;
+        if (pulse) {
+          tx = (Math.sin(motionElapsed * 110) > 0 ? 1 : -1) * 6 * intensity;
+          glitchOpacity = 0.22;
+        }
+        break;
+      }
     }
   }
 
@@ -177,12 +190,17 @@ export function PreviewMonitor({
   brollAssets,
   onDownloadSrt,
   onProxyFileReady,
+  onDoubleClickBroll,
   compact = false,
   fillHeight = false,
 }: PreviewMonitorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const brollVideoRef = useRef<HTMLVideoElement | null>(null);
+  const customBrollLayerRef = useRef<HTMLDivElement | null>(null);
+  const demoBrollRef = useRef<HTMLDivElement | null>(null);
+  const brollCueBannerRef = useRef<HTMLDivElement | null>(null);
+  const captionLayerRef = useRef<HTMLDivElement | null>(null);
   const mgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const motionLayerRef = useRef<HTMLDivElement | null>(null);
   const glitchOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -199,7 +217,7 @@ export function PreviewMonitor({
   const audioMixRef = useRef<AudioMixConfig | undefined>(audioMix);
   audioMixRef.current = audioMix;
   const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
-  const lastSfxSegIdRef = useRef<number | null>(null);
+  const triggeredSfxSegIdsRef = useRef<Set<number>>(new Set());
   const isScrubbingRef = useRef(false);
   const virtualTimeRef = useRef(0);
 
@@ -247,6 +265,8 @@ export function PreviewMonitor({
   const useProxy = Boolean(activeProxyEntry);
   const isBuildingProxy = buildingPreset !== null;
   const playbackVideoUrl = activeProxyEntry ? activeProxyEntry.url : videoUrl;
+  const playbackVideoUrlRef = useRef(playbackVideoUrl);
+  playbackVideoUrlRef.current = playbackVideoUrl;
 
   // Reset proxies when user uploads a new video file
   useEffect(() => {
@@ -298,41 +318,157 @@ export function PreviewMonitor({
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
-  // Direct Canvas renderer for Raymond Chin-style Motion Graphic B-Roll (60fps, zero React re-renders)
-  const renderMotionGraphicPreview = (seg: EditSegment | null, t: number) => {
+  // Direct 60fps Canvas & DOM timing updater (handles B-Roll Overlay/PIP, trimmed tracks, Motion Graphics & Captions)
+  const applyVisualTimingsToDom = (seg: EditSegment | null, t: number) => {
     const canvas = mgCanvasRef.current;
-    if (!canvas) return;
-    const attached = seg ? brollAssetsRef.current[seg.segment_id] : undefined;
-    const shouldShow = Boolean(
-      showBrollPreviewRef.current && seg && !attached && hasActiveMotionGraphic(seg)
-    );
-    if (!shouldShow || !seg) {
-      canvas.style.opacity = '0';
+    const customLayer = customBrollLayerRef.current;
+    const demoBroll = demoBrollRef.current;
+    const captionLayer = captionLayerRef.current;
+    const bannerEl = brollCueBannerRef.current;
+    const mainVideo = videoRef.current;
+
+    if (!seg) {
+      if (canvas) {
+        canvas.style.opacity = '0';
+        canvas.style.pointerEvents = 'none';
+      }
+      if (customLayer) {
+        customLayer.style.opacity = '0';
+        customLayer.style.pointerEvents = 'none';
+      }
+      if (demoBroll) {
+        demoBroll.style.opacity = '0';
+        demoBroll.style.pointerEvents = 'none';
+      }
+      if (captionLayer) captionLayer.style.opacity = '0';
+      if (bannerEl) {
+        bannerEl.style.opacity = '0';
+        bannerEl.style.pointerEvents = 'none';
+      }
+      if (mainVideo) mainVideo.style.opacity = '1';
       return;
     }
 
-    const targetW = aspectModeRef.current === '9:16' ? 540 : 960;
-    const targetH = aspectModeRef.current === '9:16' ? 960 : 540;
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
+    const segElapsed = Math.max(0, t - seg.start_time);
+    const brollWin = clampTrackTiming(seg.b_roll.timing, seg.duration);
+    const captionWin = clampTrackTiming(seg.caption.timing, seg.duration);
+
+    const brollActiveNow = Boolean(
+      showBrollPreviewRef.current &&
+        seg.b_roll.needed &&
+        segElapsed >= brollWin.offset - 0.001 &&
+        segElapsed <= brollWin.end + 0.001
+    );
+    const captionActiveNow = Boolean(
+      segElapsed >= captionWin.offset - 0.001 && segElapsed <= captionWin.end + 0.001
+    );
+    const isOverlayMode = Boolean(brollActiveNow && seg.b_roll.overlay?.mode === 'overlay');
+    const attached = brollAssetsRef.current[seg.segment_id];
+    const hasMg = Boolean(brollActiveNow && !attached && hasActiveMotionGraphic(seg));
+    const hasStockDemo = Boolean(
+      !playbackVideoUrlRef.current &&
+        brollActiveNow &&
+        !attached &&
+        !hasMg &&
+        seg.b_roll.stock_search_query_en.trim().length > 0
+    );
+
+    const rect = computeOverlayRectPct(aspectModeRef.current, seg.b_roll.overlay);
+
+    if (mainVideo) {
+      mainVideo.style.opacity = brollActiveNow && attached && !isOverlayMode ? '0' : '1';
     }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
 
-    const currentPlan = planRef.current;
-    const preset = STYLE_PRESETS.find((p) => p.id === currentPlan?.selected_style);
-    const accent = currentPlan?.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
-    const rawElapsed = Math.max(0, t - seg.start_time);
-    const segElapsed = isPlayingRef.current ? rawElapsed : Math.max(rawElapsed, 0.95);
+    if (customLayer) {
+      if (brollActiveNow && attached) {
+        customLayer.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
+        customLayer.style.pointerEvents = 'auto';
+      } else {
+        customLayer.style.opacity = '0';
+        customLayer.style.pointerEvents = 'none';
+      }
+    }
 
-    drawMotionGraphicBRoll(ctx, seg, segElapsed, targetW, targetH, accent);
-    canvas.style.opacity = '1';
+    if (demoBroll) {
+      if (hasStockDemo) {
+        demoBroll.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
+        demoBroll.style.pointerEvents = 'auto';
+      } else {
+        demoBroll.style.opacity = '0';
+        demoBroll.style.pointerEvents = 'none';
+      }
+    }
+
+    if (captionLayer) {
+      captionLayer.style.opacity = captionActiveNow ? '1' : '0';
+    }
+
+    if (bannerEl) {
+      const showBanner = Boolean(
+        brollActiveNow && !hasMg && (attached || seg.b_roll.stock_search_query_en.trim().length > 0)
+      );
+      bannerEl.style.opacity = showBanner ? '1' : '0';
+      bannerEl.style.pointerEvents = showBanner ? 'auto' : 'none';
+    }
+
+    if (canvas) {
+      if (!hasMg) {
+        canvas.style.opacity = '0';
+        canvas.style.pointerEvents = 'none';
+        return;
+      }
+
+      const baseW = aspectModeRef.current === '9:16' ? 540 : 960;
+      const baseH = aspectModeRef.current === '9:16' ? 960 : 540;
+      const targetW = isOverlayMode
+        ? Math.max(240, Math.round((baseW * rect.widthPct) / 100))
+        : baseW;
+      const targetH = isOverlayMode
+        ? Math.max(160, Math.round((baseH * rect.heightPct) / 100))
+        : baseH;
+
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      if (isOverlayMode) {
+        canvas.style.left = `${rect.leftPct}%`;
+        canvas.style.top = `${rect.topPct}%`;
+        canvas.style.width = `${rect.widthPct}%`;
+        canvas.style.height = `${rect.heightPct}%`;
+        canvas.style.borderRadius = '12px';
+        canvas.style.border = '1px solid rgba(255, 255, 255, 0.22)';
+        canvas.style.boxShadow = '0 16px 38px rgba(0, 0, 0, 0.58)';
+      } else {
+        canvas.style.left = '0%';
+        canvas.style.top = '0%';
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+        canvas.style.borderRadius = '0px';
+        canvas.style.border = 'none';
+        canvas.style.boxShadow = 'none';
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const currentPlan = planRef.current;
+      const preset = STYLE_PRESETS.find((p) => p.id === currentPlan?.selected_style);
+      const accent = currentPlan?.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
+      const rawElapsed = Math.max(0, segElapsed - brollWin.offset);
+      const mgElapsed = isPlayingRef.current ? rawElapsed : Math.max(rawElapsed, 0.95);
+
+      drawMotionGraphicBRoll(ctx, seg, mgElapsed, targetW, targetH, accent, isOverlayMode);
+      canvas.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
+      canvas.style.pointerEvents = 'auto';
+    }
   };
 
   // Explicit imperative seek (ONLY runs when user clicks timeline, step buttons, or reset)
   useEffect(() => {
     if (!seekRequest) return;
+    triggeredSfxSegIdsRef.current.clear();
     const clamped = Math.max(0, Math.min(totalDurationRef.current, seekRequest.time));
     virtualTimeRef.current = clamped;
     const video = videoRef.current;
@@ -363,7 +499,7 @@ export function PreviewMonitor({
       seg,
       clamped
     );
-    renderMotionGraphicPreview(seg, clamped);
+    applyVisualTimingsToDom(seg, clamped);
     if (seg && seg.segment_id !== activeSegIdRef.current) {
       activeSegIdRef.current = seg.segment_id;
       onActiveSegmentChange(seg.segment_id);
@@ -380,7 +516,7 @@ export function PreviewMonitor({
       });
     } else {
       video.pause();
-      lastSfxSegIdRef.current = null;
+      triggeredSfxSegIdsRef.current.clear();
     }
   }, [isPlaying, playbackVideoUrl, onPlayStateChange]);
 
@@ -467,15 +603,28 @@ export function PreviewMonitor({
         seg,
         t
       );
-      renderMotionGraphicPreview(seg, t);
+      applyVisualTimingsToDom(seg, t);
 
-      if (seg && seg.segment_id !== activeSegIdRef.current) {
-        activeSegIdRef.current = seg.segment_id;
-        onActiveSegmentChange(seg.segment_id);
+      if (seg) {
+        if (seg.segment_id !== activeSegIdRef.current) {
+          if (activeSegIdRef.current !== null) {
+            triggeredSfxSegIdsRef.current.delete(activeSegIdRef.current);
+          }
+          activeSegIdRef.current = seg.segment_id;
+          onActiveSegmentChange(seg.segment_id);
+        }
 
-        if (sfxEnabledRef.current && seg.sfx.type !== 'none' && lastSfxSegIdRef.current !== seg.segment_id) {
-          lastSfxSegIdRef.current = seg.segment_id;
-          playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
+        if (
+          sfxEnabledRef.current &&
+          seg.sfx.type !== 'none' &&
+          !triggeredSfxSegIdsRef.current.has(seg.segment_id)
+        ) {
+          const segElapsedNow = Math.max(0, t - seg.start_time);
+          const sfxWin = clampTrackTiming(seg.sfx.timing, seg.duration);
+          if (segElapsedNow >= sfxWin.offset && segElapsedNow <= sfxWin.end + 0.15) {
+            triggeredSfxSegIdsRef.current.add(seg.segment_id);
+            playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
+          }
         }
       }
 
@@ -499,7 +648,7 @@ export function PreviewMonitor({
       seg,
       t
     );
-    renderMotionGraphicPreview(seg, t);
+    applyVisualTimingsToDom(seg, t);
   }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets]);
 
   const handleStepSegment = (direction: -1 | 1) => {
@@ -630,8 +779,13 @@ export function PreviewMonitor({
     showBrollPreview && activeSegment?.b_roll.needed && attachedBroll
   );
   const hasMotionGraphicVisible = Boolean(
-    showBrollPreview && !attachedBroll && hasActiveMotionGraphic(activeSegment)
+    showBrollPreview && activeSegment?.b_roll.needed && !attachedBroll && hasActiveMotionGraphic(activeSegment)
   );
+  const activeOverlayConfig = activeSegment?.b_roll.overlay;
+  const isActiveOverlayMode = Boolean(
+    showBrollPreview && activeSegment?.b_roll.needed && activeOverlayConfig?.mode === 'overlay'
+  );
+  const activeOverlayRect = computeOverlayRectPct(aspectMode, activeOverlayConfig);
 
   const isHeavyFootage = Boolean(
     videoUrl &&
@@ -1073,57 +1227,13 @@ export function PreviewMonitor({
                 }}
                 onEnded={() => onPlayStateChange(false)}
                 style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
-                className={`w-full h-full object-cover ${hasCustomBrollVisible ? 'opacity-0' : 'opacity-100'}`}
+                className="w-full h-full object-cover"
               />
             )}
 
-            {/* Attached Custom B-Roll Layer */}
-            {hasCustomBrollVisible && attachedBroll && (
-              <div
-                className="absolute inset-0"
-                style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
-              >
-                {attachedBroll.kind === 'video' ? (
-                  <video
-                    ref={brollVideoRef}
-                    src={attachedBroll.url}
-                    muted
-                    loop
-                    playsInline
-                    preload="auto"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <img
-                    src={attachedBroll.url}
-                    alt={`Klip B-Roll segmen ${activeSegment?.segment_id ?? ''}`}
-                    className="w-full h-full object-cover"
-                  />
-                )}
-              </div>
-            )}
-
-            {/* Demo Studio Frames when no user video is uploaded */}
-            {!playbackVideoUrl && !hasCustomBrollVisible && (
-              isBrollCueActive ? (
-                brollImgError ? (
-                  <div className="w-full h-full bg-gradient-to-br from-[#161F2D] to-[#0B0E14] flex flex-col items-center justify-center p-6 text-center">
-                    <Film className="w-8 h-8 text-[#94A3B8] mb-2" />
-                    <p className="text-xs font-mono text-[#CBD5E1]">
-                      {activeSegment?.b_roll.stock_search_query_en}
-                    </p>
-                  </div>
-                ) : (
-                  <img
-                    src={DEMO_BROLL_FRAME}
-                    alt="Pratinjau cutaway B-Roll studio"
-                    referrerPolicy="no-referrer"
-                    onError={() => setBrollImgError(true)}
-                    style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
-                    className="w-full h-full object-cover"
-                  />
-                )
-              ) : creatorImgError ? (
+            {/* Demo Studio Creator Frame when no user video is uploaded */}
+            {!playbackVideoUrl && (
+              creatorImgError ? (
                 <div className="w-full h-full bg-gradient-to-br from-[#141B26] to-[#0B0E14] flex flex-col items-center justify-center p-6 text-center">
                   <Monitor className="w-8 h-8 text-[#64748B] mb-2" />
                   <p className="text-xs text-[#94A3B8]">Pratinjau Studio Siap</p>
@@ -1139,14 +1249,109 @@ export function PreviewMonitor({
                 />
               )
             )}
-
-            {/* 60fps Canvas Motion Graphic B-Roll Layer */}
-            <canvas
-              ref={mgCanvasRef}
-              style={{ opacity: 0 }}
-              className="pointer-events-none absolute inset-0 w-full h-full"
-            />
           </div>
+
+          {/* Demo B-Roll Cutaway/Overlay when no user video & no attached B-Roll */}
+          {!playbackVideoUrl && isBrollCueActive && !attachedBroll && !hasMotionGraphicVisible && (
+            <div
+              ref={demoBrollRef}
+              onDoubleClick={() => {
+                if (activeSegment) onDoubleClickBroll?.(activeSegment.segment_id);
+              }}
+              title="Klik ganda untuk edit B-Roll & mode overlay"
+              style={
+                isActiveOverlayMode
+                  ? {
+                      left: `${activeOverlayRect.leftPct}%`,
+                      top: `${activeOverlayRect.topPct}%`,
+                      width: `${activeOverlayRect.widthPct}%`,
+                      height: `${activeOverlayRect.heightPct}%`,
+                      opacity: activeOverlayRect.opacity,
+                    }
+                  : { opacity: 1 }
+              }
+              className={
+                isActiveOverlayMode
+                  ? 'absolute overflow-hidden rounded-xl border border-white/25 shadow-2xl cursor-pointer'
+                  : 'absolute inset-0 cursor-pointer'
+              }
+            >
+              {brollImgError ? (
+                <div className="w-full h-full bg-gradient-to-br from-[#161F2D] to-[#0B0E14] flex flex-col items-center justify-center p-4 text-center">
+                  <Film className="w-7 h-7 text-[#94A3B8] mb-1.5" />
+                  <p className="text-xs font-mono text-[#CBD5E1]">
+                    {activeSegment?.b_roll.stock_search_query_en}
+                  </p>
+                </div>
+              ) : (
+                <img
+                  src={DEMO_BROLL_FRAME}
+                  alt="Pratinjau cutaway B-Roll studio"
+                  referrerPolicy="no-referrer"
+                  onError={() => setBrollImgError(true)}
+                  style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
+                  className="w-full h-full object-cover"
+                />
+              )}
+            </div>
+          )}
+
+          {/* Attached Custom B-Roll Layer (supports both Fullscreen Cutaway & Floating Overlay PIP) */}
+          {hasCustomBrollVisible && attachedBroll && (
+            <div
+              ref={customBrollLayerRef}
+              onDoubleClick={() => {
+                if (activeSegment) onDoubleClickBroll?.(activeSegment.segment_id);
+              }}
+              title="Klik ganda untuk atur overlay & detail B-Roll"
+              style={{
+                ...(isActiveOverlayMode
+                  ? {
+                      left: `${activeOverlayRect.leftPct}%`,
+                      top: `${activeOverlayRect.topPct}%`,
+                      width: `${activeOverlayRect.widthPct}%`,
+                      height: `${activeOverlayRect.heightPct}%`,
+                      opacity: activeOverlayRect.opacity,
+                    }
+                  : { opacity: 1 }),
+                ...(cssColorFilter !== 'none' ? { filter: cssColorFilter } : {}),
+              }}
+              className={
+                isActiveOverlayMode
+                  ? 'absolute overflow-hidden rounded-xl border border-white/25 shadow-2xl cursor-pointer bg-[#0B0E14]'
+                  : 'absolute inset-0 cursor-pointer'
+              }
+            >
+              {attachedBroll.kind === 'video' ? (
+                <video
+                  ref={brollVideoRef}
+                  src={attachedBroll.url}
+                  muted
+                  loop
+                  playsInline
+                  preload="auto"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <img
+                  src={attachedBroll.url}
+                  alt={`Klip B-Roll segmen ${activeSegment?.segment_id ?? ''}`}
+                  className="w-full h-full object-cover"
+                />
+              )}
+            </div>
+          )}
+
+          {/* 60fps Canvas Motion Graphic B-Roll Layer (supports Fullscreen & Floating Overlay Card) */}
+          <canvas
+            ref={mgCanvasRef}
+            onDoubleClick={() => {
+              if (activeSegment) onDoubleClickBroll?.(activeSegment.segment_id);
+            }}
+            title="Klik ganda untuk edit teks & mode overlay B-Roll"
+            style={{ opacity: 0, pointerEvents: 'none' }}
+            className="absolute inset-0 w-full h-full cursor-pointer"
+          />
 
           {/* Pure GPU opacity-only Glitch Flash Overlay */}
           <div
@@ -1165,23 +1370,28 @@ export function PreviewMonitor({
           {/* Measured Scrim for Caption Contrast */}
           <div
             className={`pointer-events-none absolute inset-0 bg-gradient-to-t ${
-              hasMotionGraphicVisible
+              hasMotionGraphicVisible && !isActiveOverlayMode
                 ? 'from-black/55 via-transparent to-transparent'
                 : 'from-black/75 via-black/20 to-black/30'
             }`}
           />
 
-          {/* Active B-Roll Cutaway Overlay Banner (shown for stock cues & attached files; hidden during clean Motion Graphic B-Roll) */}
-          {isBrollCueActive && !hasMotionGraphicVisible && activeSegment && (
-            <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0B0E14]/90 border border-white/10">
+          {/* Active B-Roll Cutaway Overlay Banner (shown for stock cues & attached files; hidden during Motion Graphic B-Roll) */}
+          {(isBrollCueActive || hasCustomBrollVisible) && !hasMotionGraphicVisible && activeSegment && (
+            <div
+              ref={brollCueBannerRef}
+              onDoubleClick={() => onDoubleClickBroll?.(activeSegment.segment_id)}
+              title="Klik ganda untuk edit detail & overlay B-Roll"
+              className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0B0E14]/90 border border-white/10 cursor-pointer"
+            >
               <div className="min-w-0">
                 <p className="text-[11px] font-medium text-[#94A3B8]">
                   {attachedBroll
-                    ? `B-Roll Terpasang · ${attachedBroll.file.name}`
-                    : 'B-Roll Cutaway · Kata Kunci Stok (EN)'}
+                    ? `B-Roll ${isActiveOverlayMode ? 'Overlay' : 'Terpasang'} · ${attachedBroll.file.name}`
+                    : `B-Roll ${isActiveOverlayMode ? 'Overlay' : 'Cutaway'} · Kata Kunci Stok (EN)`}
                 </p>
                 <p className="text-xs font-mono text-white truncate">
-                  {activeSegment.b_roll.stock_search_query_en}
+                  {activeSegment.b_roll.stock_search_query_en || 'Klip B-Roll Kustom'}
                 </p>
               </div>
               <button
@@ -1197,7 +1407,10 @@ export function PreviewMonitor({
 
           {/* Live Dynamic Caption Layer */}
           {activeSegment && (
-            <div className={`pointer-events-none absolute inset-0 flex justify-center ${captionPositionClass}`}>
+            <div
+              ref={captionLayerRef}
+              className={`pointer-events-none absolute inset-0 flex justify-center transition-opacity duration-75 ${captionPositionClass}`}
+            >
               {renderStyledCaption(activeSegment)}
             </div>
           )}

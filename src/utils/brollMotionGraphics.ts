@@ -61,12 +61,26 @@ function wrapTextLines(
   return lines;
 }
 
+let activeOverlayBackdrop = false;
+
 function drawEditorialGridBackdrop(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   segElapsed: number
 ) {
+  if (activeOverlayBackdrop) {
+    ctx.save();
+    drawRoundedRect(ctx, 1, 1, w - 2, h - 2, 16);
+    ctx.fillStyle = 'rgba(11, 15, 23, 0.74)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
   const bgGrad = ctx.createLinearGradient(0, 0, w, h);
   bgGrad.addColorStop(0, '#0C111B');
   bgGrad.addColorStop(1, '#070A10');
@@ -1232,38 +1246,44 @@ export function drawMotionGraphicBRoll(
   segElapsed: number,
   width: number,
   height: number,
-  accentColor = '#FACC15'
+  accentColor = '#FACC15',
+  isOverlay = false
 ): void {
   const mg = seg.b_roll.motion_graphic;
   if (!mg || mg.template === 'none') return;
 
-  switch (mg.template) {
-    case 'headline_highlight':
-      drawHeadlineHighlight(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'trend_chart':
-      drawTrendChart(ctx, mg, segElapsed, width, height);
-      break;
-    case 'big_stat':
-      drawBigStat(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'comparison_card':
-      drawComparisonCard(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'social_proof_card':
-      drawSocialProofCard(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'checklist_steps':
-      drawChecklistSteps(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'kinetic_quote':
-      drawKineticQuote(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'roadmap_timeline':
-      drawRoadmapTimeline(ctx, mg, segElapsed, width, height, accentColor);
-      break;
-    case 'dashboard_mockup':
-      drawDashboardMockup(ctx, mg, segElapsed, width, height, accentColor);
-      break;
+  activeOverlayBackdrop = isOverlay;
+  try {
+    switch (mg.template) {
+      case 'headline_highlight':
+        drawHeadlineHighlight(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'trend_chart':
+        drawTrendChart(ctx, mg, segElapsed, width, height);
+        break;
+      case 'big_stat':
+        drawBigStat(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'comparison_card':
+        drawComparisonCard(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'social_proof_card':
+        drawSocialProofCard(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'checklist_steps':
+        drawChecklistSteps(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'kinetic_quote':
+        drawKineticQuote(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'roadmap_timeline':
+        drawRoadmapTimeline(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'dashboard_mockup':
+        drawDashboardMockup(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+    }
+  } finally {
+    activeOverlayBackdrop = false;
   }
 }

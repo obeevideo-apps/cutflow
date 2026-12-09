@@ -17,11 +17,17 @@ import {
   Music,
   Palette,
   SlidersHorizontal,
+  Maximize2,
+  PictureInPicture2,
+  RotateCcw,
+  Pencil,
 } from 'lucide-react';
 import {
   COLOR_FILTER_PRESETS,
   type AudioMixConfig,
   type BRollMotionGraphic,
+  type BRollOverlayConfig,
+  type BRollOverlayPosition,
   type CameraMotionType,
   type CaptionAnimation,
   type CaptionBoxStyle,
@@ -34,24 +40,54 @@ import {
   type MotionGraphicTemplate,
   type SfxSyncPoint,
   type SfxType,
+  type TrackTimingWindow,
   type TransitionType,
 } from '../types/editor';
-import { countWords, formatTimecode } from '../utils/formatters';
+import {
+  clampTrackTiming,
+  countWords,
+  formatTimecode,
+  MIN_TRACK_ITEM_DURATION,
+  normalizeTrackTiming,
+} from '../utils/formatters';
 import { playSfxCue } from '../utils/sfxEngine';
 import { playbackBus } from '../utils/playbackBus';
 import { hasActiveMotionGraphic } from '../utils/brollMotionGraphics';
 import type { BRollAsset } from '../utils/videoRenderer';
+import {
+  CHART_DIRECTIONS,
+  ensureMotionGraphic,
+  ensureOverlayConfig,
+  MOTION_GRAPHIC_OPTIONS,
+  OVERLAY_POSITIONS,
+} from './BRollEditModal';
+
+export type TimelineTrackType = 'segment' | 'caption' | 'motion' | 'broll' | 'sfx';
 
 interface TimelineWorkbenchProps {
   plan: EditingPlan;
   selectedSegmentId: number | null;
   onSelectSegment: (segmentId: number, seekTime?: number) => void;
-  onUpdateSegment: (segmentId: number, updater: (seg: EditSegment) => EditSegment) => void;
+  onUpdateSegment: (
+    segmentId: number,
+    updater: (seg: EditSegment) => EditSegment,
+    recordHistory?: boolean
+  ) => void;
   onChangeSegmentDuration: (segmentId: number, duration: number) => void;
+  onResizeSegmentEdge: (
+    segmentId: number,
+    edge: 'left' | 'right',
+    nextDuration: number,
+    recordHistory?: boolean
+  ) => void;
+  onBeginTimelineDrag?: () => void;
   onInsertSegmentAfter: (segmentId: number) => void;
   onDuplicateSegment: (segmentId: number) => void;
   onDeleteSegment: (segmentId: number) => void;
-  onSplitAtPlayhead: () => void;
+  activeTrack: TimelineTrackType;
+  onActiveTrackChange: (track: TimelineTrackType) => void;
+  onSplitAtPlayhead: (track?: TimelineTrackType) => void;
+  onOpenBrollModal: (segmentId: number) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -94,40 +130,13 @@ const CAPTION_BOX_STYLES: Array<{ value: CaptionBoxStyle; label: string }> = [
   { value: 'accent_box', label: 'Kotak Aksen' },
 ];
 
-const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
-  { value: 'none', label: 'Tidak ada (Kamera / Stok)' },
-  { value: 'headline_highlight', label: 'Sorotan Berita (Stabilo)' },
-  { value: 'social_proof_card', label: 'Kartu Viral / Notifikasi Sosial (Trending)' },
-  { value: 'checklist_steps', label: 'Checklist 3 Poin Progresif (Trending)' },
-  { value: 'kinetic_quote', label: 'Tipografi Kinetik / Kutipan (Trending)' },
-  { value: 'roadmap_timeline', label: 'Timeline Alur 3 Tahap (Trending)' },
-  { value: 'dashboard_mockup', label: 'Mockup Dashboard Analitik UI (Trending)' },
-  { value: 'trend_chart', label: 'Grafik Tren Data' },
-  { value: 'big_stat', label: 'Statistik Angka Besar' },
-  { value: 'comparison_card', label: 'Kartu Perbandingan A vs B' },
-];
-
-const CHART_DIRECTIONS: Array<{ value: ChartDirection; label: string }> = [
-  { value: 'up', label: 'Naik (Hijau)' },
-  { value: 'down', label: 'Turun (Merah)' },
-  { value: 'volatile', label: 'Fluktuatif (Kuning)' },
-];
-
-function ensureMotionGraphic(seg: EditSegment): BRollMotionGraphic {
-  return (
-    seg.b_roll.motion_graphic || {
-      template: 'none',
-      kicker: 'ANALISIS DATA',
-      title: seg.caption.text || 'Fakta Penting Pasar',
-      highlight_text: seg.caption.highlight_word || seg.caption.text || 'Poin Utama',
-      metric_value: '80%',
-      metric_label: 'Pertumbuhan dalam 12 bulan',
-      chart_direction: 'up',
-      compare_left: 'Tahap / Poin Pertama',
-      compare_right: 'Tahap / Poin Ketiga',
-    }
-  );
-}
+const TRACK_SPLIT_LABELS: Record<TimelineTrackType, string> = {
+  segment: 'Split Segmen',
+  caption: 'Split Caption',
+  motion: 'Split Motion',
+  broll: 'Split B-Roll',
+  sfx: 'Split SFX',
+};
 
 function motionAccentText(type: CameraMotionType): string {
   switch (type) {
@@ -150,10 +159,15 @@ export function TimelineWorkbench({
   onSelectSegment,
   onUpdateSegment,
   onChangeSegmentDuration,
+  onResizeSegmentEdge,
+  onBeginTimelineDrag,
   onInsertSegmentAfter,
   onDuplicateSegment,
   onDeleteSegment,
+  activeTrack,
+  onActiveTrackChange,
   onSplitAtPlayhead,
+  onOpenBrollModal,
   canUndo,
   canRedo,
   onUndo,
@@ -173,6 +187,8 @@ export function TimelineWorkbench({
   const brollInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
+  const tracksLaneRef = useRef<HTMLDivElement | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
   const showStudioExtras =
@@ -208,6 +224,145 @@ export function TimelineWorkbench({
       playheadRef.current.style.left = `${pct}%`;
     });
   }, [totalDuration]);
+
+  const startSegmentEdgeDrag = (
+    seg: EditSegment,
+    edge: 'left' | 'right',
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onActiveTrackChange('segment');
+
+    const laneEl = tracksLaneRef.current;
+    const laneWidth = laneEl ? Math.max(240, laneEl.getBoundingClientRect().width) : 740;
+    const startX = e.clientX;
+    const initialDur = seg.duration;
+    const totalDurSnapshot = totalDuration;
+    let moved = false;
+
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!moved) {
+        if (Math.abs(dx) < 3) return;
+        moved = true;
+        onBeginTimelineDrag?.();
+      }
+      const secDelta = (dx / laneWidth) * totalDurSnapshot;
+      const rawNext = edge === 'right' ? initialDur + secDelta : initialDur - secDelta;
+      const clamped = Number(Math.min(12, Math.max(0.5, rawNext)).toFixed(2));
+      onResizeSegmentEdge(seg.segment_id, edge, clamped, false);
+    };
+
+    const onUp = () => {
+      if (moved) {
+        suppressClickUntilRef.current = performance.now() + 90;
+      }
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const startSubTrackDrag = (
+    track: Exclude<TimelineTrackType, 'segment'>,
+    seg: EditSegment,
+    mode: 'left' | 'right' | 'move',
+    initialTiming: TrackTimingWindow | undefined,
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    onActiveTrackChange(track);
+
+    const laneEl = tracksLaneRef.current;
+    const laneWidth = laneEl ? Math.max(240, laneEl.getBoundingClientRect().width) : 740;
+    const startX = e.clientX;
+    const initWin = clampTrackTiming(initialTiming, seg.duration);
+    const totalDurSnapshot = totalDuration;
+    let moved = false;
+
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = mode === 'move' ? 'grabbing' : 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    const applyTiming = (nextTiming: TrackTimingWindow | undefined) => {
+      onUpdateSegment(
+        seg.segment_id,
+        (s) => {
+          const norm = normalizeTrackTiming(nextTiming, s.duration);
+          switch (track) {
+            case 'caption':
+              return { ...s, caption: { ...s.caption, timing: norm } };
+            case 'motion':
+              return { ...s, camera_motion: { ...s.camera_motion, timing: norm } };
+            case 'broll':
+              return { ...s, b_roll: { ...s.b_roll, timing: norm } };
+            case 'sfx':
+              return { ...s, sfx: { ...s.sfx, timing: norm } };
+          }
+        },
+        false
+      );
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (!moved) {
+        if (Math.abs(dx) < 3) return;
+        moved = true;
+        onBeginTimelineDrag?.();
+      }
+      const secDelta = (dx / laneWidth) * totalDurSnapshot;
+      let nextOffset = initWin.offset;
+      let nextDuration = initWin.duration;
+
+      if (mode === 'left') {
+        const maxOffset = Math.max(0, initWin.end - MIN_TRACK_ITEM_DURATION);
+        nextOffset = Math.min(maxOffset, Math.max(0, initWin.offset + secDelta));
+        nextDuration = Math.max(MIN_TRACK_ITEM_DURATION, initWin.end - nextOffset);
+      } else if (mode === 'right') {
+        const maxDur = Math.max(MIN_TRACK_ITEM_DURATION, seg.duration - initWin.offset);
+        nextDuration = Math.min(maxDur, Math.max(MIN_TRACK_ITEM_DURATION, initWin.duration + secDelta));
+      } else {
+        const maxOffset = Math.max(0, seg.duration - initWin.duration);
+        nextOffset = Math.min(maxOffset, Math.max(0, initWin.offset + secDelta));
+      }
+
+      applyTiming({
+        offset_sec: Number(nextOffset.toFixed(2)),
+        duration_sec: Number(nextDuration.toFixed(2)),
+      });
+    };
+
+    const onUp = () => {
+      if (moved) {
+        suppressClickUntilRef.current = performance.now() + 90;
+      }
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   return (
     <div
@@ -254,12 +409,12 @@ export function TimelineWorkbench({
             </button>
             <button
               type="button"
-              onClick={onSplitAtPlayhead}
-              title="Belah segmen tepat di posisi jarum waktu"
+              onClick={() => onSplitAtPlayhead(activeTrack)}
+              title={`Belah ${activeTrack === 'segment' ? 'segmen' : `klip ${activeTrack}`} tepat di posisi jarum waktu`}
               className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#EA580C]/60 bg-[#EA580C]/10 hover:bg-[#EA580C]/20 text-[11px] font-medium text-[#FDBA74] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Scissors className="w-3 h-3" />
-              Split
+              {TRACK_SPLIT_LABELS[activeTrack]}
             </button>
             <div className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
               <ZoomIn className="w-3 h-3 text-[#64748B]" />
@@ -304,34 +459,44 @@ export function TimelineWorkbench({
           <div className="grid grid-cols-[96px_1fr] sm:grid-cols-[120px_1fr] gap-2 sm:gap-3 items-stretch">
             {/* Track Labels Column (sticky left so track names stay visible when zoomed/scrolled) */}
             <div className="sticky left-0 z-10 bg-[#0E131B] pr-1.5 flex flex-col gap-1.5 pt-5 text-[10px] sm:text-[11px] font-medium text-[#94A3B8]">
-              <div className="h-11 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="truncate">Segmen (2–4s)</span>
-              </div>
-              <div className="h-10 flex items-center gap-1.5">
-                <TypeIcon className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="truncate">Captions</span>
-              </div>
-              <div className="h-9 flex items-center gap-1.5">
-                <Move className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="truncate">Motion Camera</span>
-              </div>
-              <div className="h-9 flex items-center gap-1.5">
-                <Film className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="truncate">B-Roll (EN)</span>
-              </div>
-              <div className="h-9 flex items-center gap-1.5">
-                <Volume2 className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="truncate">SFX Cues</span>
-              </div>
-              <div className="h-8 flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'segment', label: 'Segmen (2–4s)', h: 'h-11', icon: Layers },
+                  { id: 'caption', label: 'Captions', h: 'h-10', icon: TypeIcon },
+                  { id: 'motion', label: 'Motion Camera', h: 'h-9', icon: Move },
+                  { id: 'broll', label: 'B-Roll (EN)', h: 'h-9', icon: Film },
+                  { id: 'sfx', label: 'SFX Cues', h: 'h-9', icon: Volume2 },
+                ] as const
+              ).map((tr) => {
+                const IconComp = tr.icon;
+                const focused = activeTrack === tr.id;
+                return (
+                  <button
+                    key={tr.id}
+                    type="button"
+                    onClick={() => onActiveTrackChange(tr.id)}
+                    title={`Fokus track ${tr.label} untuk Split & Trim`}
+                    className={`${tr.h} flex items-center gap-1.5 pl-1.5 rounded-l text-left transition-colors cursor-pointer border-l-2 ${
+                      focused
+                        ? 'border-[#EA580C] text-white bg-[#141A24]/80'
+                        : 'border-transparent text-[#94A3B8] hover:text-[#E2E8F0]'
+                    }`}
+                  >
+                    <IconComp
+                      className={`w-3.5 h-3.5 shrink-0 ${focused ? 'text-[#EA580C]' : 'text-[#64748B]'}`}
+                    />
+                    <span className="truncate">{tr.label}</span>
+                  </button>
+                );
+              })}
+              <div className="h-8 flex items-center gap-1.5 pl-2 text-[#94A3B8]">
                 <Music className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <span className="truncate">Musik Latar</span>
               </div>
             </div>
 
             {/* Proportional Multi-Track Lanes */}
-            <div className="relative">
+            <div ref={tracksLaneRef} className="relative">
               {/* Time Ruler */}
               <div className="h-5 flex items-center justify-between text-[10px] font-mono tabular-nums text-[#64748B] border-b border-[#1F2735] mb-1.5">
                 {[0, 0.25, 0.5, 0.75, 1].map((frac) => (
@@ -348,23 +513,36 @@ export function TimelineWorkbench({
                 <div className="w-2 h-2 -ml-[3.5px] rounded-xs bg-[#EA580C]" />
               </div>
 
-              {/* Track 1: Segments */}
+              {/* Track 1: Segments (Draggable Start/End Edges) */}
               <div className="flex h-11 gap-1 mb-1.5">
-                {plan.segments.map((seg) => {
+                {plan.segments.map((seg, idx) => {
                   const widthPct = (seg.duration / totalDuration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
+                  const isFocused = isSelected && activeTrack === 'segment';
                   return (
-                    <button
+                    <div
                       key={`t1-${seg.segment_id}`}
-                      type="button"
-                      onClick={() => onSelectSegment(seg.segment_id, seg.start_time + 0.01)}
+                      onClick={() => {
+                        if (performance.now() < suppressClickUntilRef.current) return;
+                        onActiveTrackChange('segment');
+                        onSelectSegment(seg.segment_id, seg.start_time + 0.01);
+                      }}
                       style={{ width: `${widthPct}%` }}
-                      className={`h-full px-2 py-1 rounded border text-left overflow-hidden transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'border-[#EA580C] bg-[#EA580C]/15'
+                      className={`group relative h-full px-2.5 py-1 rounded border text-left overflow-hidden transition-colors cursor-pointer select-none ${
+                        isFocused
+                          ? 'border-[#EA580C] bg-[#EA580C]/20'
+                          : isSelected
+                          ? 'border-[#EA580C]/70 bg-[#EA580C]/10'
                           : 'border-[#242E3F] bg-[#141A24] hover:border-[#3B4A63]'
                       }`}
                     >
+                      {idx > 0 && (
+                        <div
+                          onPointerDown={(e) => startSegmentEdgeDrag(seg, 'left', e)}
+                          title="Geser batas awal segmen"
+                          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#EA580C]/70 active:bg-[#EA580C] z-10 transition-colors"
+                        />
+                      )}
                       <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums text-[#CBD5E1]">
                         <span>#{seg.segment_id}</span>
                         <span>{seg.duration.toFixed(1)}s</span>
@@ -372,127 +550,335 @@ export function TimelineWorkbench({
                       <p className="text-[11px] text-[#94A3B8] truncate mt-0.5">
                         {seg.intonation_mood}
                       </p>
-                    </button>
+                      <div
+                        onPointerDown={(e) => startSegmentEdgeDrag(seg, 'right', e)}
+                        title="Geser ujung kanan untuk perpanjang/perpendek durasi segmen"
+                        className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#EA580C]/70 active:bg-[#EA580C] z-10 transition-colors"
+                      />
+                    </div>
                   );
                 })}
               </div>
 
-              {/* Track 2: Captions */}
+              {/* Track 2: Captions (Draggable Start/End/Slip Trim) */}
               <div className="flex h-10 gap-1 mb-1.5">
                 {plan.segments.map((seg) => {
-                  const widthPct = (seg.duration / totalDuration) * 100;
+                  const segWidthPct = (seg.duration / totalDuration) * 100;
+                  const win = clampTrackTiming(seg.caption.timing, seg.duration);
+                  const leftPct = (win.offset / seg.duration) * 100;
+                  const itemWidthPct = (win.duration / seg.duration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
+                  const isFocused = isSelected && activeTrack === 'caption';
                   return (
-                    <button
+                    <div
                       key={`t2-${seg.segment_id}`}
-                      type="button"
-                      onClick={() => onSelectSegment(seg.segment_id, seg.start_time + 0.01)}
-                      style={{ width: `${widthPct}%` }}
-                      className={`h-full px-2 rounded border text-left overflow-hidden flex items-center transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'border-[#EA580C]/80 bg-[#1B2230]'
-                          : 'border-[#1F2735] bg-[#11161F] hover:border-[#334155]'
-                      }`}
+                      style={{ width: `${segWidthPct}%` }}
+                      className="relative h-full min-w-0 rounded bg-[#080B10]/70"
                     >
-                      <span className="text-xs font-semibold text-[#F8FAFC] truncate">
-                        {seg.caption.text}
-                      </span>
-                    </button>
+                      <div
+                        onPointerDown={(e) =>
+                          startSubTrackDrag('caption', seg, 'move', seg.caption.timing, e)
+                        }
+                        onClick={() => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          onActiveTrackChange('caption');
+                          onSelectSegment(seg.segment_id, seg.start_time + win.offset + 0.01);
+                        }}
+                        title={`${seg.caption.text} (${win.offset.toFixed(1)}s–${win.end.toFixed(1)}s) · Geser ujung untuk trim`}
+                        style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
+                        className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
+                          isFocused
+                            ? 'border-[#EA580C] bg-[#1F293B]'
+                            : isSelected
+                            ? 'border-[#EA580C]/70 bg-[#1B2230]'
+                            : 'border-[#1F2735] bg-[#11161F] hover:border-[#334155]'
+                        }`}
+                      >
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('caption', seg, 'left', seg.caption.timing, e)
+                          }
+                          title="Geser awal Caption"
+                          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#EA580C]/75 z-10"
+                        />
+                        <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+                          {seg.caption.text}
+                        </span>
+                        {win.isTrimmed && (
+                          <span className="text-[9px] font-mono tabular-nums text-[#94A3B8] shrink-0">
+                            {win.duration.toFixed(1)}s
+                          </span>
+                        )}
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('caption', seg, 'right', seg.caption.timing, e)
+                          }
+                          title="Geser akhir Caption"
+                          className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#EA580C]/75 z-10"
+                        />
+                      </div>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* Track 3: Camera Motion */}
+              {/* Track 3: Camera Motion (Draggable Start/End/Slip Trim) */}
               <div className="flex h-9 gap-1 mb-1.5">
                 {plan.segments.map((seg) => {
-                  const widthPct = (seg.duration / totalDuration) * 100;
+                  const segWidthPct = (seg.duration / totalDuration) * 100;
+                  const win = clampTrackTiming(seg.camera_motion.timing, seg.duration);
+                  const leftPct = (win.offset / seg.duration) * 100;
+                  const itemWidthPct = (win.duration / seg.duration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
+                  const isFocused = isSelected && activeTrack === 'motion';
                   return (
-                    <button
+                    <div
                       key={`t3-${seg.segment_id}`}
-                      type="button"
-                      onClick={() => onSelectSegment(seg.segment_id, seg.start_time + 0.01)}
-                      style={{ width: `${widthPct}%` }}
-                      className={`h-full px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'border-[#EA580C]/70 bg-[#161E2B]'
-                          : 'border-[#1F2735] bg-[#0B0E14] hover:border-[#334155]'
-                      }`}
+                      style={{ width: `${segWidthPct}%` }}
+                      className="relative h-full min-w-0 rounded bg-[#080B10]/70"
                     >
-                      <span className={`text-[11px] font-mono truncate ${motionAccentText(seg.camera_motion.type)}`}>
-                        {seg.camera_motion.type}
-                      </span>
-                      <span className="text-[10px] font-mono tabular-nums text-[#64748B] shrink-0">
-                        {Math.round(seg.camera_motion.intensity * 100)}%
-                      </span>
-                    </button>
+                      <div
+                        onPointerDown={(e) =>
+                          startSubTrackDrag('motion', seg, 'move', seg.camera_motion.timing, e)
+                        }
+                        onClick={() => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          onActiveTrackChange('motion');
+                          onSelectSegment(seg.segment_id, seg.start_time + win.offset + 0.01);
+                        }}
+                        title={`Motion ${seg.camera_motion.type} (${win.offset.toFixed(1)}s–${win.end.toFixed(1)}s) · Geser ujung untuk trim`}
+                        style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
+                        className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
+                          isFocused
+                            ? 'border-[#EA580C] bg-[#1B2436]'
+                            : isSelected
+                            ? 'border-[#EA580C]/70 bg-[#161E2B]'
+                            : 'border-[#1F2735] bg-[#0B0E14] hover:border-[#334155]'
+                        }`}
+                      >
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('motion', seg, 'left', seg.camera_motion.timing, e)
+                          }
+                          title="Geser awal Motion Camera"
+                          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#38BDF8]/75 z-10"
+                        />
+                        <span
+                          className={`text-[11px] font-mono truncate ${motionAccentText(
+                            seg.camera_motion.type
+                          )}`}
+                        >
+                          {seg.camera_motion.type}
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-[#64748B] shrink-0">
+                          {win.isTrimmed
+                            ? `${win.duration.toFixed(1)}s`
+                            : `${Math.round(seg.camera_motion.intensity * 100)}%`}
+                        </span>
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('motion', seg, 'right', seg.camera_motion.timing, e)
+                          }
+                          title="Geser akhir Motion Camera"
+                          className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#38BDF8]/75 z-10"
+                        />
+                      </div>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* Track 4: B-Roll */}
+              {/* Track 4: B-Roll (Draggable Trim + Double-Click Quick Edit Pop-up) */}
               <div className="flex h-9 gap-1 mb-1.5">
                 {plan.segments.map((seg) => {
-                  const widthPct = (seg.duration / totalDuration) * 100;
+                  const segWidthPct = (seg.duration / totalDuration) * 100;
                   const attached = brollAssets[seg.segment_id];
                   const hasMg = !attached && hasActiveMotionGraphic(seg);
                   const hasBroll =
                     seg.b_roll.needed &&
                     (Boolean(attached) || hasMg || seg.b_roll.stock_search_query_en.trim().length > 0);
+                  const win = clampTrackTiming(seg.b_roll.timing, seg.duration);
+                  const leftPct = (win.offset / seg.duration) * 100;
+                  const itemWidthPct = (win.duration / seg.duration) * 100;
+                  const isOverlay = seg.b_roll.overlay?.mode === 'overlay';
+                  const isSelected = selectedSegment?.segment_id === seg.segment_id;
+                  const isFocused = isSelected && activeTrack === 'broll';
+
+                  if (!seg.b_roll.needed) {
+                    return (
+                      <button
+                        key={`t4-${seg.segment_id}`}
+                        type="button"
+                        onClick={() => {
+                          onActiveTrackChange('broll');
+                          onSelectSegment(seg.segment_id, seg.start_time + 0.01);
+                        }}
+                        onDoubleClick={() => {
+                          onActiveTrackChange('broll');
+                          onSelectSegment(seg.segment_id);
+                          onOpenBrollModal(seg.segment_id);
+                        }}
+                        title="Klik ganda untuk aktifkan & edit B-Roll"
+                        style={{ width: `${segWidthPct}%` }}
+                        className={`h-full px-2 rounded border text-left overflow-hidden flex items-center transition-colors cursor-pointer ${
+                          isFocused
+                            ? 'border-[#EA580C]/70 bg-[#141A24] text-[#94A3B8]'
+                            : 'border-[#171D28] bg-[#0B0E14] text-[#475569] hover:border-[#242E3F]'
+                        }`}
+                      >
+                        <span className="text-[11px] font-mono truncate">—</span>
+                      </button>
+                    );
+                  }
+
                   return (
-                    <button
+                    <div
                       key={`t4-${seg.segment_id}`}
-                      type="button"
-                      onClick={() => onSelectSegment(seg.segment_id, seg.start_time + 0.01)}
-                      style={{ width: `${widthPct}%` }}
-                      className={`h-full px-2 rounded border text-left overflow-hidden flex items-center transition-colors cursor-pointer ${
-                        attached && seg.b_roll.needed
-                          ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC] hover:border-[#22C55E]'
-                          : hasMg
-                          ? 'border-[#854D0E] bg-[#241B08] text-[#FDE047] hover:border-[#EAB308]'
-                          : hasBroll
-                          ? 'border-[#1E3A5F] bg-[#0F2038] text-[#93C5FD] hover:border-[#3B82F6]'
-                          : 'border-[#171D28] bg-[#0B0E14] text-[#475569]'
-                      }`}
+                      style={{ width: `${segWidthPct}%` }}
+                      className="relative h-full min-w-0 rounded bg-[#080B10]/70"
                     >
-                      <span className="text-[11px] font-mono truncate">
-                        {attached && seg.b_roll.needed
-                          ? attached.file.name
-                          : hasMg
-                          ? `MG · ${seg.b_roll.motion_graphic?.template}`
-                          : hasBroll
-                          ? seg.b_roll.stock_search_query_en
-                          : '—'}
-                      </span>
-                    </button>
+                      <div
+                        onPointerDown={(e) =>
+                          startSubTrackDrag('broll', seg, 'move', seg.b_roll.timing, e)
+                        }
+                        onClick={() => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          onActiveTrackChange('broll');
+                          onSelectSegment(seg.segment_id, seg.start_time + win.offset + 0.01);
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          onActiveTrackChange('broll');
+                          onSelectSegment(seg.segment_id);
+                          onOpenBrollModal(seg.segment_id);
+                        }}
+                        title={`Klik ganda untuk edit B-Roll · Geser ujung untuk atur durasi (${win.offset.toFixed(1)}s–${win.end.toFixed(1)}s)`}
+                        style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
+                        className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
+                          isFocused ? 'ring-1 ring-[#EA580C] ' : ''
+                        }${
+                          attached
+                            ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC] hover:border-[#22C55E]'
+                            : hasMg
+                            ? 'border-[#854D0E] bg-[#241B08] text-[#FDE047] hover:border-[#EAB308]'
+                            : hasBroll
+                            ? 'border-[#1E3A5F] bg-[#0F2038] text-[#93C5FD] hover:border-[#3B82F6]'
+                            : 'border-[#242E3F] bg-[#141A24] text-[#CBD5E1]'
+                        }`}
+                      >
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('broll', seg, 'left', seg.b_roll.timing, e)
+                          }
+                          title="Geser awal B-Roll"
+                          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#FACC15]/75 z-10"
+                        />
+                        <span className="text-[11px] font-mono truncate">
+                          {isOverlay ? '[PIP] ' : ''}
+                          {attached
+                            ? attached.file.name
+                            : hasMg
+                            ? `MG · ${seg.b_roll.motion_graphic?.template}`
+                            : hasBroll
+                            ? seg.b_roll.stock_search_query_en
+                            : 'B-Roll'}
+                        </span>
+                        {win.isTrimmed && (
+                          <span className="text-[9px] font-mono tabular-nums opacity-80 shrink-0">
+                            {win.duration.toFixed(1)}s
+                          </span>
+                        )}
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('broll', seg, 'right', seg.b_roll.timing, e)
+                          }
+                          title="Geser akhir B-Roll"
+                          className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#FACC15]/75 z-10"
+                        />
+                      </div>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* Track 5: SFX */}
+              {/* Track 5: SFX (Draggable Timing/Duration Trim) */}
               <div className="flex h-9 gap-1 mb-1.5">
                 {plan.segments.map((seg) => {
-                  const widthPct = (seg.duration / totalDuration) * 100;
+                  const segWidthPct = (seg.duration / totalDuration) * 100;
                   const hasSfx = seg.sfx.type !== 'none';
+                  const win = clampTrackTiming(seg.sfx.timing, seg.duration);
+                  const leftPct = (win.offset / seg.duration) * 100;
+                  const itemWidthPct = (win.duration / seg.duration) * 100;
+                  const isSelected = selectedSegment?.segment_id === seg.segment_id;
+                  const isFocused = isSelected && activeTrack === 'sfx';
+
+                  if (!hasSfx) {
+                    return (
+                      <button
+                        key={`t5-${seg.segment_id}`}
+                        type="button"
+                        onClick={() => {
+                          onActiveTrackChange('sfx');
+                          onSelectSegment(seg.segment_id, seg.start_time + 0.01);
+                        }}
+                        style={{ width: `${segWidthPct}%` }}
+                        className={`h-full px-2 rounded border text-left overflow-hidden flex items-center transition-colors cursor-pointer ${
+                          isFocused
+                            ? 'border-[#EA580C]/70 bg-[#141A24] text-[#94A3B8]'
+                            : 'border-[#171D28] bg-[#0B0E14] text-[#475569] hover:border-[#242E3F]'
+                        }`}
+                      >
+                        <span className="text-[11px] font-mono truncate">—</span>
+                      </button>
+                    );
+                  }
+
                   return (
-                    <button
+                    <div
                       key={`t5-${seg.segment_id}`}
-                      type="button"
-                      onClick={() => {
-                        onSelectSegment(seg.segment_id, seg.start_time + 0.01);
-                        if (hasSfx) playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMix.sfxVolume);
-                      }}
-                      style={{ width: `${widthPct}%` }}
-                      className={`h-full px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-pointer ${
-                        hasSfx
-                          ? 'border-[#452C14] bg-[#21160B] text-[#FBBF24] hover:border-[#D97706]'
-                          : 'border-[#171D28] bg-[#0B0E14] text-[#475569]'
-                      }`}
+                      style={{ width: `${segWidthPct}%` }}
+                      className="relative h-full min-w-0 rounded bg-[#080B10]/70"
                     >
-                      <span className="text-[11px] font-mono truncate">
-                        {hasSfx ? seg.sfx.type : '—'}
-                      </span>
-                    </button>
+                      <div
+                        onPointerDown={(e) =>
+                          startSubTrackDrag('sfx', seg, 'move', seg.sfx.timing, e)
+                        }
+                        onClick={() => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          onActiveTrackChange('sfx');
+                          onSelectSegment(seg.segment_id, seg.start_time + win.offset + 0.01);
+                          playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMix.sfxVolume);
+                        }}
+                        title={`SFX ${seg.sfx.type} (${win.offset.toFixed(1)}s–${win.end.toFixed(1)}s) · Geser ujung untuk trim`}
+                        style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
+                        className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
+                          isFocused
+                            ? 'border-[#EA580C] bg-[#301E0D] text-[#FDE68A]'
+                            : 'border-[#452C14] bg-[#21160B] text-[#FBBF24] hover:border-[#D97706]'
+                        }`}
+                      >
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('sfx', seg, 'left', seg.sfx.timing, e)
+                          }
+                          title="Geser waktu mulai SFX"
+                          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#F59E0B]/80 z-10"
+                        />
+                        <span className="text-[11px] font-mono truncate">{seg.sfx.type}</span>
+                        {win.isTrimmed && (
+                          <span className="text-[9px] font-mono tabular-nums opacity-80 shrink-0">
+                            {win.offset.toFixed(1)}s
+                          </span>
+                        )}
+                        <div
+                          onPointerDown={(e) =>
+                            startSubTrackDrag('sfx', seg, 'right', seg.sfx.timing, e)
+                          }
+                          title="Geser durasi blok SFX"
+                          className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#F59E0B]/80 z-10"
+                        />
+                      </div>
+                    </div>
                   );
                 })}
               </div>
@@ -899,17 +1285,35 @@ export function TimelineWorkbench({
           >
             {/* Caption Controls */}
             <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Efek Teks (Caption)</span>
-                <span
-                  className={`text-[11px] font-mono tabular-nums ${
-                    countWords(selectedSegment.caption.text) > 4
-                      ? 'text-[#EF4444]'
-                      : 'text-[#94A3B8]'
-                  }`}
-                >
-                  {countWords(selectedSegment.caption.text)}/4 kata
-                </span>
+                <div className="flex items-center gap-2">
+                  {selectedSegment.caption.timing && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          caption: { ...seg.caption, timing: undefined },
+                        }))
+                      }
+                      title="Kembalikan durasi Caption ke penuh segmen"
+                      className="inline-flex items-center gap-1 text-[10px] font-mono text-[#FDBA74] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Penuh
+                    </button>
+                  )}
+                  <span
+                    className={`text-[11px] font-mono tabular-nums ${
+                      countWords(selectedSegment.caption.text) > 4
+                        ? 'text-[#EF4444]'
+                        : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    {countWords(selectedSegment.caption.text)}/4 kata
+                  </span>
+                </div>
               </div>
 
               <div>
@@ -1036,7 +1440,25 @@ export function TimelineWorkbench({
 
             {/* Camera Motion & Transition Controls */}
             <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
-              <span className="block text-xs font-semibold text-white">Motion &amp; Transisi</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">Motion &amp; Transisi</span>
+                {selectedSegment.camera_motion.timing && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        camera_motion: { ...seg.camera_motion, timing: undefined },
+                      }))
+                    }
+                    title="Kembalikan durasi Motion ke penuh segmen"
+                    className="inline-flex items-center gap-1 text-[10px] font-mono text-[#38BDF8] hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    Penuh
+                  </button>
+                )}
+              </div>
               <div>
                 <label className="block text-[11px] text-[#94A3B8] mb-1">Gerakan Kamera</label>
                 <select
@@ -1108,28 +1530,175 @@ export function TimelineWorkbench({
               </p>
             </div>
 
-            {/* B-Roll & Motion Graphic Controls */}
-            <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">B-Roll &amp; Motion Graphic</span>
-                <label className="flex items-center gap-1.5 text-[11px] text-[#CBD5E1] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={selectedSegment.b_roll.needed}
-                    onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                        ...seg,
-                        b_roll: {
-                          ...seg.b_roll,
-                          needed: e.target.checked,
-                        },
-                      }))
-                    }
-                    className="accent-[#EA580C] cursor-pointer"
-                  />
-                  Aktif
-                </label>
+            {/* B-Roll & Motion Graphic Controls (Double-click for Quick Pop-up Editor) */}
+            <div
+              onDoubleClick={() => onOpenBrollModal(selectedSegment.segment_id)}
+              title="Klik ganda untuk buka Pop-up Editor Teks & Overlay B-Roll"
+              className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-semibold text-white truncate">
+                    B-Roll &amp; Motion Graphic
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenBrollModal(selectedSegment.segment_id)}
+                    title="Buka pop-up editor teks B-Roll"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#EA580C] text-[10px] font-medium text-[#CBD5E1] hover:text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    <Pencil className="w-2.5 h-2.5 text-[#EA580C]" />
+                    Pop-up
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {selectedSegment.b_roll.timing && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          b_roll: { ...seg.b_roll, timing: undefined },
+                        }))
+                      }
+                      title="Kembalikan durasi B-Roll ke penuh segmen"
+                      className="inline-flex items-center gap-1 text-[10px] font-mono text-[#FACC15] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Penuh
+                    </button>
+                  )}
+                  <label className="flex items-center gap-1.5 text-[11px] text-[#CBD5E1] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedSegment.b_roll.needed}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          b_roll: {
+                            ...seg.b_roll,
+                            needed: e.target.checked,
+                          },
+                        }))
+                      }
+                      className="accent-[#EA580C] cursor-pointer"
+                    />
+                    Aktif
+                  </label>
+                </div>
               </div>
+
+              {/* B-Roll Display Mode: Layar Penuh vs Overlay Mengambang */}
+              {selectedSegment.b_roll.needed && (() => {
+                const overlay = ensureOverlayConfig(selectedSegment);
+                const updateOverlay = (patch: Partial<BRollOverlayConfig>) =>
+                  onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                    ...seg,
+                    b_roll: {
+                      ...seg.b_roll,
+                      overlay: {
+                        ...ensureOverlayConfig(seg),
+                        ...patch,
+                      },
+                    },
+                  }));
+                return (
+                  <div className="space-y-2 rounded-md border border-[#1F2735] bg-[#0B0E14] p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-medium text-[#94A3B8]">
+                        Mode Tampilan
+                      </span>
+                      <div className="flex items-center p-0.5 rounded bg-[#11161F] border border-[#242E3F]">
+                        <button
+                          type="button"
+                          onClick={() => updateOverlay({ mode: 'fullscreen' })}
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                            overlay.mode === 'fullscreen'
+                              ? 'bg-[#1D2534] text-white'
+                              : 'text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          <Maximize2 className="w-2.5 h-2.5" />
+                          Penuh
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateOverlay({ mode: 'overlay' })}
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                            overlay.mode === 'overlay'
+                              ? 'bg-[#EA580C] text-white'
+                              : 'text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          <PictureInPicture2 className="w-2.5 h-2.5" />
+                          Overlay
+                        </button>
+                      </div>
+                    </div>
+
+                    {overlay.mode === 'overlay' && (
+                      <div className="space-y-2 pt-1.5 border-t border-[#1F2735]">
+                        <div>
+                          <label className="block text-[10px] text-[#94A3B8] mb-1">
+                            Posisi Overlay
+                          </label>
+                          <select
+                            value={overlay.position}
+                            onChange={(e) =>
+                              updateOverlay({
+                                position: e.target.value as BRollOverlayPosition,
+                              })
+                            }
+                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                          >
+                            {OVERLAY_POSITIONS.map((p) => (
+                              <option key={p.value} value={p.value}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
+                              <span>Ukuran</span>
+                              <span className="font-mono tabular-nums text-white">
+                                {Math.round(overlay.scale * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.35}
+                              max={0.88}
+                              step={0.02}
+                              value={overlay.scale}
+                              onChange={(e) => updateOverlay({ scale: Number(e.target.value) })}
+                              className="w-full accent-[#EA580C] cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
+                              <span>Opasitas</span>
+                              <span className="font-mono tabular-nums text-white">
+                                {Math.round(overlay.opacity * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.25}
+                              max={1}
+                              step={0.05}
+                              value={overlay.opacity}
+                              onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })}
+                              className="w-full accent-[#38BDF8] cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Raymond Chin Motion Graphic Template Selector */}
               <div>
@@ -1454,7 +2023,25 @@ export function TimelineWorkbench({
 
             {/* SFX Controls */}
             <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
-              <span className="block text-xs font-semibold text-white">Sound Effect (SFX)</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">Sound Effect (SFX)</span>
+                {selectedSegment.sfx.timing && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        sfx: { ...seg.sfx, timing: undefined },
+                      }))
+                    }
+                    title="Kembalikan timing SFX ke awal segmen"
+                    className="inline-flex items-center gap-1 text-[10px] font-mono text-[#FBBF24] hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    Penuh
+                  </button>
+                )}
+              </div>
               <div>
                 <label className="block text-[11px] text-[#94A3B8] mb-1">Efek Suara</label>
                 <select
