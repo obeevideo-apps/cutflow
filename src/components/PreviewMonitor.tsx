@@ -1019,10 +1019,10 @@ export function PreviewMonitor({
           className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] ${
             aspectMode === '9:16'
               ? compact
-                ? 'w-[180px] sm:w-[205px] xl:w-[225px] aspect-[9/16]'
+                ? 'w-[180px] sm:w-[205px] lg:w-[clamp(180px,64%,360px)] aspect-[9/16]'
                 : 'w-[240px] sm:w-[270px] aspect-[9/16]'
               : compact
-              ? 'w-full max-w-[520px] aspect-video'
+              ? 'w-full max-w-full aspect-video'
               : 'w-full max-w-[740px] aspect-video'
           }`}
         >

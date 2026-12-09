@@ -24,6 +24,10 @@ import { playbackBus } from './utils/playbackBus';
 type WorkspaceTab = 'studio' | 'timeline' | 'json';
 
 const DRAFT_STORAGE_KEY = 'cutflow_studio_draft_v1';
+const PREVIEW_WIDTH_STORAGE_KEY = 'cutflow_timeline_preview_width_v1';
+const DEFAULT_PREVIEW_PANE_WIDTH = 420;
+const MIN_PREVIEW_PANE_WIDTH = 300;
+const MAX_PREVIEW_PANE_WIDTH = 740;
 
 interface StoredDraft {
   plan?: EditingPlan | null;
@@ -127,6 +131,70 @@ export default function App() {
     undo: 0,
     redo: 0,
   });
+
+  // Resizable right-side Preview pane width in Timeline tab
+  const splitWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const [previewPaneWidth, setPreviewPaneWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(PREVIEW_WIDTH_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved >= MIN_PREVIEW_PANE_WIDTH && saved <= MAX_PREVIEW_PANE_WIDTH) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_PREVIEW_PANE_WIDTH;
+  });
+  const [isResizingPreview, setIsResizingPreview] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PREVIEW_WIDTH_STORAGE_KEY, String(Math.round(previewPaneWidth)));
+    } catch {
+      // ignore
+    }
+  }, [previewPaneWidth]);
+
+  const clampPreviewWidth = useCallback((candidate: number) => {
+    const containerW = splitWorkspaceRef.current?.getBoundingClientRect().width || 1280;
+    const dynamicMax = Math.min(MAX_PREVIEW_PANE_WIDTH, Math.max(MIN_PREVIEW_PANE_WIDTH, containerW - 380));
+    return Math.round(Math.min(dynamicMax, Math.max(MIN_PREVIEW_PANE_WIDTH, candidate)));
+  }, []);
+
+  const handleStartResizePreview = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = previewPaneWidth;
+      setIsResizingPreview(true);
+
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        // Preview is on the right: dragging left widens preview, dragging right narrows it
+        const deltaX = startX - moveEvent.clientX;
+        setPreviewPaneWidth(clampPreviewWidth(startWidth + deltaX));
+      };
+
+      const onPointerUp = () => {
+        setIsResizingPreview(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+    },
+    [previewPaneWidth, clampPreviewWidth]
+  );
 
   const syncHistoryCounts = useCallback(() => {
     setHistoryCounts({
@@ -1305,39 +1373,21 @@ export default function App() {
 
               {(activeTab === 'studio' || activeTab === 'timeline') && (
                 <div
+                  ref={splitWorkspaceRef}
                   className={
                     activeTab === 'timeline'
-                      ? 'flex flex-col lg:grid lg:grid-cols-[360px_1fr] xl:grid-cols-[420px_1fr] lg:items-start flex-1 min-w-0'
+                      ? 'flex flex-col lg:flex-row lg:items-stretch flex-1 min-w-0'
                       : 'flex flex-col flex-1 min-w-0'
                   }
                 >
+                  {/* Timeline + Inspector (Left on Desktop Timeline tab, Below Preview on Mobile) */}
                   <div
                     className={
                       activeTab === 'timeline'
-                        ? 'lg:sticky lg:top-0 lg:border-r lg:border-[#1F2735] bg-[#0B0E14] min-w-0'
-                        : 'min-w-0'
+                        ? 'order-2 lg:order-1 flex-1 min-w-0 flex flex-col'
+                        : 'order-2 flex-1 min-w-0 flex flex-col'
                     }
                   >
-                    <PreviewMonitor
-                      videoUrl={videoUrl}
-                      videoFileSize={videoFile?.size ?? null}
-                      bgmUrl={bgmUrl}
-                      audioMix={audioMix}
-                      plan={plan}
-                      isPlaying={isPlaying}
-                      seekRequest={seekRequest}
-                      onPlayStateChange={setIsPlaying}
-                      onVideoDurationDetected={(dur) => setVideoDuration(dur)}
-                      activeSegment={activeSegment}
-                      onActiveSegmentChange={setSelectedSegmentId}
-                      onRequestSeek={handleRequestSeek}
-                      brollAssets={brollAssets}
-                      onDownloadSrt={handleDownloadSrt}
-                      onProxyFileReady={handleProxyFileReady}
-                      compact={activeTab === 'timeline'}
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0 flex flex-col">
                     <TimelineWorkbench
                       plan={plan}
                       selectedSegmentId={selectedSegmentId}
@@ -1365,6 +1415,80 @@ export default function App() {
                       audioMix={audioMix}
                       onAudioMixChange={setAudioMix}
                       onUpdateColorFilter={handleUpdateColorFilter}
+                    />
+                  </div>
+
+                  {/* Interactive Drag Handle (Desktop Timeline tab only) */}
+                  {activeTab === 'timeline' && (
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Geser untuk mengatur lebar panel pratinjau"
+                      aria-valuemin={MIN_PREVIEW_PANE_WIDTH}
+                      aria-valuemax={MAX_PREVIEW_PANE_WIDTH}
+                      aria-valuenow={previewPaneWidth}
+                      tabIndex={0}
+                      title="Geser kiri/kanan untuk ubah ukuran pratinjau (klik ganda untuk reset)"
+                      onPointerDown={handleStartResizePreview}
+                      onDoubleClick={() => setPreviewPaneWidth(DEFAULT_PREVIEW_PANE_WIDTH)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft') {
+                          e.preventDefault();
+                          setPreviewPaneWidth((w) => clampPreviewWidth(w + 24));
+                        } else if (e.key === 'ArrowRight') {
+                          e.preventDefault();
+                          setPreviewPaneWidth((w) => clampPreviewWidth(w - 24));
+                        }
+                      }}
+                      className="hidden lg:block lg:order-2 w-2.5 shrink-0 cursor-col-resize group relative bg-[#0B0E14] select-none focus:outline-none"
+                    >
+                      <div
+                        className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+                          isResizingPreview
+                            ? 'bg-[#EA580C]'
+                            : 'bg-[#1F2735] group-hover:bg-[#EA580C]/80 group-focus-visible:bg-[#EA580C]'
+                        }`}
+                      />
+                      <div
+                        className={`sticky top-1/2 -translate-y-1/2 mx-auto w-1 h-10 rounded-full transition-colors ${
+                          isResizingPreview
+                            ? 'bg-[#EA580C]'
+                            : 'bg-[#334155] group-hover:bg-[#EA580C]'
+                        }`}
+                      />
+                    </div>
+                  )}
+
+                  {/* Preview Monitor (Right on Desktop Timeline tab, Top on Studio & Mobile) */}
+                  <div
+                    style={
+                      activeTab === 'timeline'
+                        ? ({ '--preview-pane-w': `${previewPaneWidth}px` } as React.CSSProperties)
+                        : undefined
+                    }
+                    className={
+                      activeTab === 'timeline'
+                        ? 'order-1 lg:order-3 w-full lg:w-[var(--preview-pane-w)] shrink-0 lg:sticky lg:top-0 lg:self-start bg-[#0B0E14] min-w-0'
+                        : 'order-1 min-w-0'
+                    }
+                  >
+                    <PreviewMonitor
+                      videoUrl={videoUrl}
+                      videoFileSize={videoFile?.size ?? null}
+                      bgmUrl={bgmUrl}
+                      audioMix={audioMix}
+                      plan={plan}
+                      isPlaying={isPlaying}
+                      seekRequest={seekRequest}
+                      onPlayStateChange={setIsPlaying}
+                      onVideoDurationDetected={(dur) => setVideoDuration(dur)}
+                      activeSegment={activeSegment}
+                      onActiveSegmentChange={setSelectedSegmentId}
+                      onRequestSeek={handleRequestSeek}
+                      brollAssets={brollAssets}
+                      onDownloadSrt={handleDownloadSrt}
+                      onProxyFileReady={handleProxyFileReady}
+                      compact={activeTab === 'timeline'}
                     />
                   </div>
                 </div>
