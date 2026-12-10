@@ -3,19 +3,24 @@ import {
   AlertCircle,
   Check,
   Copy,
+  ExternalLink,
   Film,
   Layers,
+  Link2,
   Loader2,
   Maximize2,
   Monitor,
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   Repeat,
   RotateCcw,
+  Search,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -67,6 +72,70 @@ export const OVERLAY_POSITIONS: Array<{ value: BRollOverlayPosition; label: stri
   { value: 'bottom_left', label: 'Kiri Bawah' },
   { value: 'bottom_right', label: 'Kanan Bawah' },
 ];
+
+const CUSTOM_LINKS_STORAGE_KEY = 'cutflow_broll_custom_links_v1';
+
+interface CustomToolLink {
+  id: string;
+  name: string;
+  url: string;
+}
+
+const QUICK_EDITOR_SUGGESTIONS: Array<{ name: string; url: string }> = [
+  { name: 'Canva', url: 'https://www.canva.com' },
+  { name: 'Photopea', url: 'https://www.photopea.com' },
+  { name: 'Remove.bg', url: 'https://www.remove.bg' },
+  { name: 'Whisk', url: 'https://labs.google/fx/tools/whisk' },
+  { name: 'CapCut', url: 'https://www.capcut.com/editor' },
+];
+
+function normalizeToolUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function loadCustomToolLinks(): CustomToolLink[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_LINKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => {
+        const obj = item as Record<string, unknown>;
+        const safeUrl = normalizeToolUrl(String(obj.url || ''));
+        const name = String(obj.name || '').trim().slice(0, 32);
+        if (!safeUrl || !name) return null;
+        return {
+          id: String(obj.id || `${name}-${safeUrl}`),
+          name,
+          url: safeUrl,
+        };
+      })
+      .filter((item): item is CustomToolLink => item !== null)
+      .slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
+function buildStockSearchUrl(provider: 'pexels' | 'pixabay', rawQuery: string): string {
+  const query = rawQuery.trim() || 'cinematic dark studio background';
+  const encoded = encodeURIComponent(query);
+  if (provider === 'pexels') {
+    return `https://www.pexels.com/search/videos/${encoded}/`;
+  }
+  return `https://pixabay.com/videos/search/${encoded}/`;
+}
 
 export function ensureMotionGraphic(seg: EditSegment): BRollMotionGraphic {
   return (
@@ -139,7 +208,20 @@ export function BRollEditModal({
   const [isGeneratingPrompts, setIsGeneratingPrompts] = useState(false);
   const [promptError, setPromptError] = useState<string | null>(null);
   const [copiedTarget, setCopiedTarget] = useState<'flow' | 'gemini' | null>(null);
+  const [customLinks, setCustomLinks] = useState<CustomToolLink[]>(() => loadCustomToolLinks());
+  const [isAddingCustomLink, setIsAddingCustomLink] = useState(false);
+  const [newLinkName, setNewLinkName] = useState('');
+  const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [newLinkError, setNewLinkError] = useState<string | null>(null);
   const elapsedRef = useRef(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CUSTOM_LINKS_STORAGE_KEY, JSON.stringify(customLinks));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [customLinks]);
 
   useEffect(() => {
     setPreviewAspect(defaultAspectMode);
@@ -407,6 +489,199 @@ export function BRollEditModal({
       setIsGeneratingPrompts(false);
     }
   };
+
+  const handleAddCustomLink = (nameInput: string, urlInput: string): boolean => {
+    const cleanName = nameInput.trim().slice(0, 32);
+    const safeUrl = normalizeToolUrl(urlInput);
+    if (!cleanName) {
+      setNewLinkError('Isi nama editor atau tool terlebih dahulu.');
+      return false;
+    }
+    if (!safeUrl) {
+      setNewLinkError('Masukkan URL yang valid (contoh: https://www.canva.com).');
+      return false;
+    }
+    setCustomLinks((prev) => {
+      const exists = prev.some(
+        (item) => item.url.toLowerCase() === safeUrl.toLowerCase() || item.name.toLowerCase() === cleanName.toLowerCase()
+      );
+      if (exists) return prev;
+      return [...prev.slice(-19), { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: cleanName, url: safeUrl }];
+    });
+    setNewLinkError(null);
+    return true;
+  };
+
+  const handleRemoveCustomLink = (id: string) => {
+    setCustomLinks((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const activeStockQuery =
+    segment.b_roll.stock_search_query_en.trim() ||
+    suggestedStock.trim() ||
+    'cinematic dark studio background';
+  const pexelsSearchUrl = buildStockSearchUrl('pexels', activeStockQuery);
+  const pixabaySearchUrl = buildStockSearchUrl('pixabay', activeStockQuery);
+  const suggestedPexelsUrl = buildStockSearchUrl('pexels', suggestedStock || activeStockQuery);
+  const suggestedPixabayUrl = buildStockSearchUrl('pixabay', suggestedStock || activeStockQuery);
+
+  const renderFavoriteToolsSection = () => (
+    <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+          <Link2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+          <span>Editor Foto / Video &amp; Pembuat Aset Favorit</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setIsAddingCustomLink((v) => !v);
+            setNewLinkError(null);
+          }}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer"
+        >
+          <Plus className="w-3 h-3" />
+          {isAddingCustomLink ? 'Tutup Form' : '+ Tambah Link Sendiri'}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <a
+          href="https://flow.google"
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => handleCopyPrompt('flow', flowPrompt)}
+          title="Salin prompt Flow & buka Google Flow di tab baru"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#EA580C]/45 bg-[#EA580C]/10 hover:bg-[#EA580C] text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors"
+        >
+          <span>Google Flow</span>
+          <ExternalLink className="w-2.5 h-2.5" />
+        </a>
+        <a
+          href="https://gemini.google.com/app"
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => handleCopyPrompt('gemini', geminiPrompt)}
+          title="Salin prompt Gemini & buka Gemini di tab baru"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#38BDF8]/45 bg-[#38BDF8]/10 hover:bg-[#0284C7] text-[11px] font-medium text-[#7DD3FC] hover:text-white transition-colors"
+        >
+          <span>Gemini</span>
+          <ExternalLink className="w-2.5 h-2.5" />
+        </a>
+
+        {customLinks.map((link) => (
+          <div
+            key={link.id}
+            className="inline-flex items-center rounded border border-[#242E3F] bg-[#11161F] overflow-hidden"
+          >
+            <a
+              href={link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={link.url}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#E2E8F0] hover:text-white hover:bg-[#1D2534] transition-colors"
+            >
+              <span>{link.name}</span>
+              <ExternalLink className="w-2.5 h-2.5 text-[#94A3B8]" />
+            </a>
+            <button
+              type="button"
+              onClick={() => handleRemoveCustomLink(link.id)}
+              title={`Hapus ${link.name}`}
+              aria-label={`Hapus ${link.name}`}
+              className="px-1.5 py-1 text-[#64748B] hover:text-[#FCA5A5] hover:bg-[#1D2534] transition-colors cursor-pointer border-l border-[#1F2735]"
+            >
+              <Trash2 className="w-2.5 h-2.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {isAddingCustomLink && (
+        <div className="rounded-md border border-[#1F2735] bg-[#11161F] p-2.5 space-y-2.5">
+          <div>
+            <span className="block text-[10px] text-[#94A3B8] mb-1.5">
+              Saran Cepat (klik untuk langsung simpan):
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_EDITOR_SUGGESTIONS.map((item) => {
+                const alreadyAdded = customLinks.some(
+                  (c) => c.name.toLowerCase() === item.name.toLowerCase()
+                );
+                return (
+                  <button
+                    key={item.name}
+                    type="button"
+                    disabled={alreadyAdded}
+                    onClick={() => handleAddCustomLink(item.name, item.url)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
+                      alreadyAdded
+                        ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC]'
+                        : 'border-[#242E3F] bg-[#0B0E14] text-[#CBD5E1] hover:border-[#EA580C] hover:text-white'
+                    }`}
+                  >
+                    {alreadyAdded ? <Check className="w-2.5 h-2.5" /> : <Plus className="w-2.5 h-2.5" />}
+                    {item.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2 items-end">
+            <div>
+              <label className="block text-[10px] text-[#94A3B8] mb-1">Nama Tool</label>
+              <input
+                type="text"
+                value={newLinkName}
+                onChange={(e) => {
+                  setNewLinkName(e.target.value);
+                  setNewLinkError(null);
+                }}
+                placeholder="Mis. Kling AI / Runway"
+                className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-[#EA580C]"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] text-[#94A3B8] mb-1">Alamat URL</label>
+              <input
+                type="url"
+                value={newLinkUrl}
+                onChange={(e) => {
+                  setNewLinkUrl(e.target.value);
+                  setNewLinkError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (handleAddCustomLink(newLinkName, newLinkUrl)) {
+                      setNewLinkName('');
+                      setNewLinkUrl('');
+                    }
+                  }
+                }}
+                placeholder="https://..."
+                className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-[#EA580C]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (handleAddCustomLink(newLinkName, newLinkUrl)) {
+                  setNewLinkName('');
+                  setNewLinkUrl('');
+                }
+              }}
+              className="px-3 py-1 rounded bg-[#EA580C] hover:bg-[#F97316] text-[11px] font-semibold text-white transition-colors cursor-pointer shrink-0"
+            >
+              Simpan Link
+            </button>
+          </div>
+          {newLinkError && <p className="text-[10px] text-[#FCA5A5]">{newLinkError}</p>}
+        </div>
+      )}
+    </div>
+  );
 
   const updateBroll = (patch: Partial<EditSegment['b_roll']>) => {
     onUpdateSegment(segment.segment_id, (seg) => ({
@@ -787,22 +1062,35 @@ export function BRollEditModal({
 
                 {/* Box 1: Google Flow / Veo Video Prompt */}
                 <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-white">
                       Prompt Video — Google Flow (Veo)
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyPrompt('flow', flowPrompt)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#E2E8F0] hover:text-white transition-colors cursor-pointer"
-                    >
-                      {copiedTarget === 'flow' ? (
-                        <Check className="w-3 h-3 text-[#4ADE80]" />
-                      ) : (
-                        <Copy className="w-3 h-3 text-[#EA580C]" />
-                      )}
-                      {copiedTarget === 'flow' ? 'Tersalin!' : 'Salin Prompt Flow'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPrompt('flow', flowPrompt)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#E2E8F0] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {copiedTarget === 'flow' ? (
+                          <Check className="w-3 h-3 text-[#4ADE80]" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[#EA580C]" />
+                        )}
+                        {copiedTarget === 'flow' ? 'Tersalin!' : 'Salin'}
+                      </button>
+                      <a
+                        href="https://flow.google"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => handleCopyPrompt('flow', flowPrompt)}
+                        title="Salin prompt & buka Google Flow di tab baru"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#EA580C]/50 bg-[#EA580C]/15 hover:bg-[#EA580C] text-[11px] font-semibold text-[#FDBA74] hover:text-white transition-colors"
+                      >
+                        <span>Buka Google Flow</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
                   </div>
                   <textarea
                     rows={4}
@@ -814,22 +1102,35 @@ export function BRollEditModal({
 
                 {/* Box 2: Gemini Image Prompt */}
                 <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-white">
                       Prompt Gambar / Ilustrasi — Gemini
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyPrompt('gemini', geminiPrompt)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#38BDF8] text-[11px] font-medium text-[#E2E8F0] hover:text-white transition-colors cursor-pointer"
-                    >
-                      {copiedTarget === 'gemini' ? (
-                        <Check className="w-3 h-3 text-[#4ADE80]" />
-                      ) : (
-                        <Copy className="w-3 h-3 text-[#38BDF8]" />
-                      )}
-                      {copiedTarget === 'gemini' ? 'Tersalin!' : 'Salin Prompt Gemini'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPrompt('gemini', geminiPrompt)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#38BDF8] text-[11px] font-medium text-[#E2E8F0] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {copiedTarget === 'gemini' ? (
+                          <Check className="w-3 h-3 text-[#4ADE80]" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[#38BDF8]" />
+                        )}
+                        {copiedTarget === 'gemini' ? 'Tersalin!' : 'Salin'}
+                      </button>
+                      <a
+                        href="https://gemini.google.com/app"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => handleCopyPrompt('gemini', geminiPrompt)}
+                        title="Salin prompt & buka Gemini di tab baru"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#38BDF8]/50 bg-[#38BDF8]/15 hover:bg-[#0284C7] text-[11px] font-semibold text-[#7DD3FC] hover:text-white transition-colors"
+                      >
+                        <span>Buka Gemini</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
                   </div>
                   <textarea
                     rows={3}
@@ -839,26 +1140,53 @@ export function BRollEditModal({
                   />
                 </div>
 
-                {/* Apply suggested stock keywords */}
-                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <span className="block text-[10px] text-[#94A3B8]">
-                      Kata Kunci Stok Disarankan (EN)
-                    </span>
-                    <span className="block text-xs font-mono text-white truncate">
-                      {suggestedStock}
-                    </span>
+                {/* Apply suggested stock keywords + direct Pexels / Pixabay search */}
+                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-[10px] text-[#94A3B8]">
+                        Kata Kunci Stok Disarankan (EN)
+                      </span>
+                      <span className="block text-xs font-mono text-white truncate">
+                        {suggestedStock}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateBroll({ needed: true, stock_search_query_en: suggestedStock })
+                      }
+                      className="px-2.5 py-1.5 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer shrink-0"
+                    >
+                      Pakai ke Segmen
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateBroll({ needed: true, stock_search_query_en: suggestedStock })
-                    }
-                    className="px-2.5 py-1.5 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer shrink-0"
-                  >
-                    Pakai ke Segmen
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#1F2735]">
+                    <span className="text-[10px] text-[#94A3B8] mr-1">Cari video stok langsung:</span>
+                    <a
+                      href={suggestedPexelsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#14B8A6]/45 bg-[#14B8A6]/10 hover:bg-[#0D9488] text-[11px] font-medium text-[#5EEAD4] hover:text-white transition-colors"
+                    >
+                      <Search className="w-3 h-3" />
+                      <span>Pexels</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                    <a
+                      href={suggestedPixabayUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#22C55E]/45 bg-[#22C55E]/10 hover:bg-[#16A34A] text-[11px] font-medium text-[#86EFAC] hover:text-white transition-colors"
+                    >
+                      <Search className="w-3 h-3" />
+                      <span>Pixabay</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
                 </div>
+
+                {renderFavoriteToolsSection()}
               </div>
             ) : (
               <>
@@ -1229,6 +1557,30 @@ export function BRollEditModal({
                     placeholder="close up smartphone screen night"
                     className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                   />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <a
+                      href={pexelsSearchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Cari "${activeStockQuery}" di Pexels Video`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#14B8A6]/45 bg-[#14B8A6]/10 hover:bg-[#0D9488] text-[10px] font-medium text-[#5EEAD4] hover:text-white transition-colors"
+                    >
+                      <Search className="w-2.5 h-2.5" />
+                      <span>Cari Pexels</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                    <a
+                      href={pixabaySearchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Cari "${activeStockQuery}" di Pixabay Video`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#22C55E]/45 bg-[#22C55E]/10 hover:bg-[#16A34A] text-[10px] font-medium text-[#86EFAC] hover:text-white transition-colors"
+                    >
+                      <Search className="w-2.5 h-2.5" />
+                      <span>Cari Pixabay</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[11px] text-[#94A3B8] mb-1">
@@ -1275,6 +1627,8 @@ export function BRollEditModal({
                   )}
                 </div>
               </div>
+
+              {renderFavoriteToolsSection()}
 
               {brollWin.isTrimmed && (
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2735] text-[11px] text-[#94A3B8]">

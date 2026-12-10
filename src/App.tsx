@@ -9,6 +9,8 @@ import {
   RotateCcw,
   Columns3,
   PanelRight,
+  Save,
+  Check,
 } from 'lucide-react';
 import {
   SAMPLE_BRIEFS,
@@ -68,6 +70,15 @@ interface StoredDraft {
   directorNotes?: string;
   selectedSegmentId?: number | null;
   audioMix?: AudioMixConfig;
+  savedAt?: string;
+}
+
+function formatClockTime(date: Date): string {
+  return date.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }
 
 interface HistorySnapshot {
@@ -130,6 +141,26 @@ export default function App() {
   // Analysis & Playback state
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [analysisStatus, setAnalysisStatus] = useState<string>('');
+  const [isExtractingCaptions, setIsExtractingCaptions] = useState<boolean>(false);
+  const [extractCaptionStatus, setExtractCaptionStatus] = useState<string>('');
+  const [extractedFootageCaptions, setExtractedFootageCaptions] = useState<{
+    fullTranscript: string;
+    segments: Array<{
+      segment_id: number;
+      start_time: number;
+      end_time: number;
+      transcript_excerpt: string;
+      caption_text: string;
+      highlight_word: string;
+    }>;
+  } | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(() => {
+    if (!initialDraft.savedAt) return null;
+    const d = new Date(initialDraft.savedAt);
+    return Number.isNaN(d.getTime()) ? null : formatClockTime(d);
+  });
+  const [justSaved, setJustSaved] = useState<boolean>(false);
+  const saveFeedbackTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [plan, setPlan] = useState<EditingPlan | null>(initialDraft.plan ?? null);
 
@@ -329,29 +360,56 @@ export default function App() {
     [syncHistoryCounts]
   );
 
+  const saveDraftNow = useCallback(
+    (showFeedback = false) => {
+      try {
+        const now = new Date();
+        const payload: StoredDraft = {
+          plan,
+          selectedStyle,
+          transcript,
+          visualContext,
+          targetDuration,
+          directorNotes,
+          selectedSegmentId,
+          audioMix: {
+            voiceVolume: audioMix.voiceVolume,
+            bgmVolume: audioMix.bgmVolume,
+            sfxVolume: audioMix.sfxVolume,
+            autoDucking: audioMix.autoDucking,
+          },
+          savedAt: now.toISOString(),
+        };
+        window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+        setLastSavedAt(formatClockTime(now));
+        if (showFeedback) {
+          setJustSaved(true);
+          if (saveFeedbackTimerRef.current !== null) {
+            window.clearTimeout(saveFeedbackTimerRef.current);
+          }
+          saveFeedbackTimerRef.current = window.setTimeout(() => {
+            setJustSaved(false);
+          }, 2200);
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, selectedSegmentId, audioMix]
+  );
+
   // Persist editing plan and brief draft locally so page reloads never lose progress
   useEffect(() => {
-    try {
-      const payload: StoredDraft = {
-        plan,
-        selectedStyle,
-        transcript,
-        visualContext,
-        targetDuration,
-        directorNotes,
-        selectedSegmentId,
-        audioMix: {
-          voiceVolume: audioMix.voiceVolume,
-          bgmVolume: audioMix.bgmVolume,
-          sfxVolume: audioMix.sfxVolume,
-          autoDucking: audioMix.autoDucking,
-        },
-      };
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, selectedSegmentId, audioMix]);
+    saveDraftNow(false);
+  }, [saveDraftNow]);
+
+  useEffect(() => {
+    return () => {
+      if (saveFeedbackTimerRef.current !== null) {
+        window.clearTimeout(saveFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   // Manage Object URL lifecycle cleanly
   useEffect(() => {
@@ -514,15 +572,17 @@ export default function App() {
   };
 
   const uploadVideoToGeminiResumable = async (
-    file: File
+    file: File,
+    onStatus?: (msg: string) => void
   ): Promise<{ fileName: string; fileUri: string; mimeType: string }> => {
+    const reportStatus = onStatus ?? setAnalysisStatus;
     const maxBytes = 150 * 1024 * 1024;
     if (file.size > maxBytes) {
       throw new Error('Ukuran file melebihi batas maksimum 150 MB.');
     }
 
     const startUploadSession = async () => {
-      setAnalysisStatus('Menyiapkan sesi unggahan video...');
+      reportStatus('Menyiapkan sesi unggahan video...');
       const initRes = await fetchApiJson(
         '/api/gemini-upload-init',
         {
@@ -579,7 +639,7 @@ export default function App() {
 
           offset = end;
           const pct = Math.round((offset / file.size) * 100);
-          setAnalysisStatus(`Mengunggah video ${pct}%...`);
+          reportStatus(`Mengunggah video ${pct}%...`);
 
           if (isFinal) {
             const bodyData = (await directRes.json().catch(() => null)) as {
@@ -592,7 +652,7 @@ export default function App() {
               finalMimeType = bodyData.file.mimeType || finalMimeType;
               finalState = bodyData.file.state || 'PROCESSING';
             } else {
-              setAnalysisStatus('Menyelesaikan sesi unggahan video...');
+              reportStatus('Menyelesaikan sesi unggahan video...');
               const resolveRes = await fetchApiJson(
                 '/api/gemini-upload-chunk',
                 {
@@ -648,7 +708,7 @@ export default function App() {
       if (!chunkRes.ok) {
         throw new Error(extractApiErrorMessage(chunkRes.data, 'Gagal mengunggah video.'));
       }
-      setAnalysisStatus('Mengunggah video 100%...');
+      reportStatus('Mengunggah video 100%...');
       finalFileName = String(chunkRes.data.fileName || '');
       finalFileUri = String(chunkRes.data.fileUri || '');
       finalMimeType = String(chunkRes.data.mimeType || finalMimeType);
@@ -668,7 +728,7 @@ export default function App() {
       if (Date.now() > deadline) {
         throw new Error('Waktu tunggu pemrosesan video habis. Coba gunakan video yang lebih ringkas.');
       }
-      setAnalysisStatus('Memproses video & audio di server Gemini...');
+      reportStatus('Memproses video & audio di server Gemini...');
       await new Promise((r) => setTimeout(r, 2000));
       const statusRes = await fetchApiJson(
         '/api/gemini-file-status',
@@ -793,6 +853,159 @@ export default function App() {
     if (!plan) return;
     const styled = applyStylePresetToPlan(plan, selectedStyle);
     commitPlan(styled, true);
+  };
+
+  const handleApplyExtractedCaptions = useCallback(
+    (
+      extracted: {
+        fullTranscript: string;
+        segments: Array<{
+          segment_id: number;
+          start_time: number;
+          end_time: number;
+          transcript_excerpt: string;
+          caption_text: string;
+          highlight_word: string;
+        }>;
+      },
+      createIfMissing = true
+    ) => {
+      const currentPlan = planRef.current;
+      if (currentPlan) {
+        commitPlan((prev) => ({
+          ...prev,
+          segments: prev.segments.map((seg, idx) => {
+            const match =
+              extracted.segments.find((s) => s.segment_id === seg.segment_id) ||
+              extracted.segments[idx];
+            if (!match) return seg;
+            return {
+              ...seg,
+              transcript_excerpt: match.transcript_excerpt || seg.transcript_excerpt,
+              caption: {
+                ...seg.caption,
+                text: match.caption_text || seg.caption.text,
+                highlight_word: match.highlight_word || seg.caption.highlight_word,
+              },
+            };
+          }),
+        }));
+        return;
+      }
+
+      if (!createIfMissing) return;
+      const dur =
+        videoDuration && videoDuration > 0
+          ? videoDuration
+          : extracted.segments.length > 0
+          ? extracted.segments[extracted.segments.length - 1].end_time
+          : targetDuration || 18;
+      const basePlan = createManualEditingPlan(dur, selectedStyle);
+      const updatedSegments = basePlan.segments.map((seg, idx) => {
+        const match = extracted.segments[idx];
+        if (!match) return seg;
+        return {
+          ...seg,
+          transcript_excerpt: match.transcript_excerpt || seg.transcript_excerpt,
+          caption: {
+            ...seg.caption,
+            text: match.caption_text || seg.caption.text,
+            highlight_word: match.highlight_word || seg.caption.highlight_word,
+          },
+        };
+      });
+      const { segments: synced, totalDuration } = recalculateSegmentTimeline(updatedSegments);
+      const finalPlan: EditingPlan = {
+        ...basePlan,
+        total_duration_sec: totalDuration,
+        segments: synced,
+      };
+      clearHistory();
+      setPlan(finalPlan);
+      const firstId = finalPlan.segments[0]?.segment_id ?? null;
+      setSelectedSegmentId(firstId);
+      handleRequestSeek(0, firstId ?? undefined);
+    },
+    [commitPlan, videoDuration, targetDuration, selectedStyle, clearHistory, handleRequestSeek]
+  );
+
+  const handleExtractCaptionsFromFootage = async (target: 'sidebar' | 'timeline') => {
+    if (!videoFile) {
+      setErrorMsg('Unggah file video atau audio mentah terlebih dahulu di panel Media untuk mengekstrak caption.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsExtractingCaptions(true);
+    setExtractCaptionStatus('Mengunggah media...');
+
+    try {
+      const fileToAnalyze = proxyFileForAnalysis || videoFile;
+      const uploaded = await uploadVideoToGeminiResumable(fileToAnalyze, setExtractCaptionStatus);
+      setExtractCaptionStatus('Mengekstrak ucapan...');
+
+      const currentPlan = planRef.current;
+      const existingSegmentsPayload =
+        target === 'timeline' && currentPlan
+          ? currentPlan.segments.map((s) => ({
+              segment_id: s.segment_id,
+              start_time: s.start_time,
+              end_time: s.end_time,
+              duration: s.duration,
+            }))
+          : undefined;
+
+      const res = await fetchApiJson(
+        '/api/extract-captions',
+        {
+          file_uri: uploaded.fileUri,
+          file_name: uploaded.fileName,
+          mime_type: uploaded.mimeType,
+          duration_sec: videoDuration ?? undefined,
+          existing_segments: existingSegmentsPayload,
+        },
+        'ekstraksi caption dari footage',
+        1
+      );
+
+      if (!res.ok) {
+        throw new Error(extractApiErrorMessage(res.data, 'Gagal mengekstrak caption dari footage.'));
+      }
+
+      const fullTranscript = String(res.data.full_transcript || '').trim();
+      const rawSegs = Array.isArray(res.data.segments) ? res.data.segments : [];
+      const extractedSegments = rawSegs.map((item, idx) => {
+        const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        return {
+          segment_id: Number(obj.segment_id ?? idx + 1),
+          start_time: Number(obj.start_time ?? idx * 3),
+          end_time: Number(obj.end_time ?? idx * 3 + 3),
+          transcript_excerpt: String(obj.transcript_excerpt || ''),
+          caption_text: String(obj.caption_text || ''),
+          highlight_word: String(obj.highlight_word || ''),
+        };
+      });
+
+      const payload = {
+        fullTranscript,
+        segments: extractedSegments,
+      };
+      setExtractedFootageCaptions(payload);
+      if (fullTranscript) {
+        setTranscript(fullTranscript);
+      }
+
+      if (target === 'timeline' && currentPlan) {
+        handleApplyExtractedCaptions(payload, false);
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal mengekstrak caption dari footage.';
+      setErrorMsg(message);
+    } finally {
+      setIsExtractingCaptions(false);
+      setExtractCaptionStatus('');
+    }
   };
 
   const handleCreateManualTimeline = () => {
@@ -1337,9 +1550,15 @@ export default function App() {
     }
   };
 
-  // Studio keyboard shortcuts: Space (Play/Pause), ArrowLeft/Right (Step), Ctrl/Cmd+Z/Y (Undo/Redo)
+  // Studio keyboard shortcuts: Ctrl/Cmd+S (Save), Space (Play/Pause), ArrowLeft/Right (Step), Ctrl/Cmd+Z/Y (Undo/Redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveDraftNow(true);
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
@@ -1379,7 +1598,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, plan, videoUrl, selectedSegmentId, handleRequestSeek, handleUndo, handleRedo]);
+  }, [activeTab, plan, videoUrl, selectedSegmentId, handleRequestSeek, handleUndo, handleRedo, saveDraftNow]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
     setBrollAssets((prev) => {
@@ -1438,6 +1657,7 @@ export default function App() {
       videoDuration={videoDuration}
       onSelectVideo={(file) => {
         setVideoFile(file);
+        setExtractedFootageCaptions(null);
         setErrorMsg(null);
         setIsPlaying(false);
         handleRequestSeek(0);
@@ -1460,6 +1680,15 @@ export default function App() {
       audioLock={audioLock}
       onAudioLockChange={setAudioLock}
       onApplyStyleInstant={handleApplyStyleInstant}
+      isExtractingCaptions={isExtractingCaptions}
+      extractCaptionStatus={extractCaptionStatus}
+      onExtractCaptions={() => handleExtractCaptionsFromFootage('sidebar')}
+      hasExtractedFromFootage={Boolean(extractedFootageCaptions)}
+      onApplyExtractedToTimeline={() => {
+        if (extractedFootageCaptions) {
+          handleApplyExtractedCaptions(extractedFootageCaptions, true);
+        }
+      }}
       hiddenInWorkspace={Boolean(plan && activeTab === 'timeline')}
       embeddedInSplit={embeddedInSplit}
     />
@@ -1538,6 +1767,9 @@ export default function App() {
         }
         isPlaying={isPlaying}
         onTogglePlay={() => setIsPlaying((prev) => !prev)}
+        hasVideoFootage={Boolean(videoFile)}
+        isExtractingCaptions={isExtractingCaptions}
+        onExtractCaptionsToTimeline={() => handleExtractCaptionsFromFootage('timeline')}
       />
     ) : null;
 
@@ -1630,8 +1862,30 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Reset, Install App & Primary Action */}
+        {/* Zone 3: Save, Reset, Install App & Primary Action */}
         <div className="shrink-0 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => saveDraftNow(true)}
+            title={
+              lastSavedAt
+                ? `Auto-save aktif · Terakhir disimpan ${lastSavedAt} · Klik atau Ctrl+S`
+                : 'Simpan draf proyek di browser (Ctrl+S)'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              justSaved
+                ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC]'
+                : 'border-[#1F2735] bg-[#11161F] hover:border-[#EA580C] text-[#CBD5E1] hover:text-white'
+            }`}
+          >
+            {justSaved ? <Check className="w-3.5 h-3.5 text-[#4ADE80]" /> : <Save className="w-3.5 h-3.5" />}
+            <span>{justSaved ? 'Tersimpan' : 'Simpan'}</span>
+            {!justSaved && lastSavedAt && (
+              <span className="hidden xl:inline text-[10px] font-mono text-[#64748B]">
+                {lastSavedAt}
+              </span>
+            )}
+          </button>
           {plan && (
             <button
               type="button"

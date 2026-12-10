@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Upload, FileVideo, X, Sparkles, FileText, Loader2, ChevronDown, ChevronUp, Lock, Wand2 } from 'lucide-react';
+import { Upload, FileVideo, X, Sparkles, FileText, Loader2, ChevronDown, ChevronUp, Lock, Wand2, Captions, Copy, Check } from 'lucide-react';
 import { PROMPT_DIRECTOR_CHIPS, STYLE_PRESETS, SAMPLE_BRIEFS } from '../types/editor';
 import { formatFileSize, formatTimecode } from '../utils/formatters';
 
@@ -29,6 +29,11 @@ interface StudioSidebarProps {
   audioLock?: boolean;
   onAudioLockChange?: (locked: boolean) => void;
   onApplyStyleInstant?: () => void;
+  isExtractingCaptions?: boolean;
+  extractCaptionStatus?: string;
+  onExtractCaptions?: () => void;
+  hasExtractedFromFootage?: boolean;
+  onApplyExtractedToTimeline?: () => void;
   hiddenInWorkspace?: boolean;
   embeddedInSplit?: boolean;
 }
@@ -57,6 +62,11 @@ export function StudioSidebar({
   audioLock = true,
   onAudioLockChange,
   onApplyStyleInstant,
+  isExtractingCaptions = false,
+  extractCaptionStatus = '',
+  onExtractCaptions,
+  hasExtractedFromFootage = false,
+  onApplyExtractedToTimeline,
   hiddenInWorkspace = false,
   embeddedInSplit = false,
 }: StudioSidebarProps) {
@@ -65,6 +75,7 @@ export function StudioSidebar({
   const [useCustomStyle, setUseCustomStyle] = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState<boolean>(!hasPlan);
   const [sidebarTab, setSidebarTab] = useState<'source' | 'style'>('source');
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
 
   useEffect(() => {
     setMobileExpanded(!hasPlan);
@@ -257,13 +268,81 @@ export function StudioSidebar({
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="mt-3 text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer"
-                >
-                  Ganti file video
-                </button>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#1F2735]">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer"
+                  >
+                    Ganti file video
+                  </button>
+                  {onExtractCaptions && (
+                    <button
+                      type="button"
+                      onClick={onExtractCaptions}
+                      disabled={isAnalyzing || isExtractingCaptions}
+                      title="Ekstrak ucapan & caption langsung dari audio/video footage"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#38BDF8]/45 bg-[#38BDF8]/10 hover:bg-[#0284C7] disabled:opacity-50 text-[11px] font-semibold text-[#7DD3FC] hover:text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {isExtractingCaptions ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Captions className="w-3.5 h-3.5" />
+                      )}
+                      {isExtractingCaptions
+                        ? extractCaptionStatus || 'Mengekstrak...'
+                        : 'Extract Caption'}
+                    </button>
+                  )}
+                </div>
+
+                {hasExtractedFromFootage && (
+                  <div className="mt-3 pt-2.5 border-t border-[#1F2735] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#7DD3FC]">
+                        Naskah Hasil Ekstrak Footage
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!transcript.trim()) return;
+                          try {
+                            await navigator.clipboard.writeText(transcript);
+                            setCopiedTranscript(true);
+                            window.setTimeout(() => setCopiedTranscript(false), 1600);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-[#CBD5E1] hover:text-white cursor-pointer"
+                      >
+                        {copiedTranscript ? (
+                          <Check className="w-3 h-3 text-[#4ADE80]" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedTranscript ? 'Tersalin' : 'Salin'}
+                      </button>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={transcript}
+                      onChange={(e) => onTranscriptChange(e.target.value)}
+                      className="w-full rounded-md border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-[11px] leading-relaxed text-[#F1F5F9] focus:outline-none focus:border-[#38BDF8]"
+                    />
+                    {onApplyExtractedToTimeline && (
+                      <button
+                        type="button"
+                        onClick={onApplyExtractedToTimeline}
+                        className="w-full px-2.5 py-1.5 rounded-md border border-[#EA580C]/60 bg-[#EA580C]/15 hover:bg-[#EA580C] text-[11px] font-semibold text-[#FDBA74] hover:text-white transition-colors cursor-pointer"
+                      >
+                        {hasPlan
+                          ? 'Terapkan Caption ke Segmen Timeline'
+                          : 'Buat Timeline dari Caption Ini'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

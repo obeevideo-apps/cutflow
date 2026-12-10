@@ -1101,3 +1101,256 @@ export async function generateBRollPromptPack(body: Record<string, unknown>): Pr
   };
 }
 
+const EXTRACT_CAPTIONS_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    full_transcript: {
+      type: Type.STRING,
+      description:
+        'Transkrip lengkap ucapan dalam video/audio dari awal hingga akhir dengan tanda baca rapi.',
+    },
+    detected_language: {
+      type: Type.STRING,
+      description: 'Kode bahasa utama ucapan (misal: id, en).',
+    },
+    segments: {
+      type: Type.ARRAY,
+      description: 'Daftar caption per segmen waktu sesuai ucapan di audio/video.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          segment_id: { type: Type.INTEGER, description: 'Nomor urut segmen.' },
+          start_time: { type: Type.NUMBER, description: 'Waktu mulai segmen (detik).' },
+          end_time: { type: Type.NUMBER, description: 'Waktu selesai segmen (detik).' },
+          transcript_excerpt: {
+            type: Type.STRING,
+            description: 'Cuplikan ucapan yang terdengar pada rentang waktu segmen ini.',
+          },
+          caption_text: {
+            type: Type.STRING,
+            description: 'Teks caption layar yang kuat MAKSIMAL 4 KATA.',
+          },
+          highlight_word: {
+            type: Type.STRING,
+            description: 'Satu kata paling penting di dalam caption_text.',
+          },
+        },
+        required: [
+          'segment_id',
+          'start_time',
+          'end_time',
+          'transcript_excerpt',
+          'caption_text',
+          'highlight_word',
+        ],
+      },
+    },
+  },
+  required: ['full_transcript', 'detected_language', 'segments'],
+};
+
+export interface ExtractedCaptionSegment {
+  segment_id: number;
+  start_time: number;
+  end_time: number;
+  transcript_excerpt: string;
+  caption_text: string;
+  highlight_word: string;
+}
+
+export async function extractCaptionsFromMedia(body: Record<string, unknown>): Promise<{
+  full_transcript: string;
+  detected_language: string;
+  segments: ExtractedCaptionSegment[];
+}> {
+  const ai = getGeminiClient();
+  const fileUriInput = String(body.file_uri || '').trim();
+  const fileNameInput = String(body.file_name || '').trim();
+  const mimeTypeInput = String(body.mime_type || 'video/mp4').trim();
+  const durationHint = body.duration_sec ? Number(body.duration_sec) : undefined;
+  const rawExisting = Array.isArray(body.existing_segments) ? body.existing_segments : [];
+
+  if (!fileUriInput) {
+    const err = new Error('File video atau audio belum diunggah untuk ekstraksi caption.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+
+  const safeUri = assertValidGeminiFileUri(fileUriInput);
+  const cleanupFileName = fileNameInput ? assertValidGeminiFileName(fileNameInput) : null;
+
+  const existingSegments = rawExisting.slice(0, 80).map((item, idx) => {
+    const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const start = Number(obj.start_time ?? idx * 3);
+    const end = Number(obj.end_time ?? start + 3);
+    return {
+      segment_id: Number(obj.segment_id ?? idx + 1),
+      start_time: Number.isFinite(start) ? start : idx * 3,
+      end_time: Number.isFinite(end) ? end : start + 3,
+    };
+  });
+
+  const promptParts = [
+    'Dengarkan audio dan ucapan di dalam video/audio terlampir secara akurat dari awal sampai akhir.',
+    'Tugasmu KHUSUS mengekstrak transkrip ucapan (speech-to-text) dan menyusun caption pendek maksimal 4 kata per segmen.',
+    durationHint && Number.isFinite(durationHint) && durationHint > 0
+      ? `Durasi media: ${durationHint.toFixed(1)} detik.`
+      : '',
+    existingSegments.length > 0
+      ? `PERTAHANKAN TEPAT ${existingSegments.length} SEGMEN BERIKUT ini. Untuk setiap segmen, dengarkan ucapan yang terjadi pada rentang start_time sampai end_time tersebut lalu isi transcript_excerpt, caption_text (MAKSIMAL 4 KATA), dan highlight_word:\n${JSON.stringify(
+          existingSegments
+        )}`
+      : 'Pecah ucapan menjadi segmen-segmen rapi berdurasi sekitar 2.0–4.0 detik secara berurutan dari awal hingga akhir media.',
+    'Jika pada suatu segmen hening atau tidak ada ucapan, isi transcript_excerpt dengan string kosong "" dan caption_text dengan string kosong "".',
+    'Kembalikan hanya JSON valid sesuai skema.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const parts: Array<Record<string, unknown>> = [
+    {
+      fileData: {
+        fileUri: safeUri,
+        mimeType:
+          mimeTypeInput.startsWith('video/') || mimeTypeInput.startsWith('audio/')
+            ? mimeTypeInput
+            : 'video/mp4',
+      },
+    },
+    { text: promptParts },
+  ];
+
+  try {
+    const now = Date.now();
+    const candidates: Array<{ model: string; maxTries: number }> = [
+      { model: 'gemini-4-hydrogen', maxTries: 2 },
+      { model: 'gemini-3.1-flash-lite', maxTries: 2 },
+    ];
+
+    let responseText = '';
+    let lastError: unknown;
+
+    for (const { model, maxTries } of candidates) {
+      const blockedUntil = dailyQuotaExhaustedUntil.get(model) || 0;
+      if (blockedUntil > now) continue;
+
+      for (let attempt = 0; attempt < maxTries; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+        }
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: { parts },
+            config: {
+              systemInstruction:
+                'Kamu adalah mesin transkripsi video dan penyusun caption pendek untuk konten kreator Indonesia & Inggris. Kembalikan hanya JSON valid tanpa markdown.',
+              responseMimeType: 'application/json',
+              responseSchema: EXTRACT_CAPTIONS_SCHEMA,
+            },
+          });
+          responseText = (response.text ?? '').trim();
+          if (responseText) break;
+        } catch (err) {
+          lastError = err;
+          const info = extractReadableError(err);
+          console.warn(
+            `[extract-captions] ${model} try ${attempt + 1}/${maxTries} failed (${info.status}): ${info.message}`
+          );
+          if (info.isDailyQuotaExhausted) {
+            dailyQuotaExhaustedUntil.set(model, Date.now() + 10 * 60 * 1000);
+            break;
+          }
+          if (!info.isTransient) {
+            throw err;
+          }
+        }
+      }
+      if (responseText) break;
+    }
+
+    if (!responseText) {
+      if (lastError) throw lastError;
+      throw new Error('Model tidak mengembalikan hasil ekstraksi caption.');
+    }
+
+    const parsed = JSON.parse(
+      responseText
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim()
+    ) as Record<string, unknown>;
+
+    const rawSegments = Array.isArray(parsed.segments) ? parsed.segments : [];
+    const normalizeCaptionWords = (text: string): string => {
+      const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+      return words.slice(0, 4).join(' ');
+    };
+    const pickHighlight = (captionText: string, rawHighlight: string): string => {
+      const cleanHighlight = rawHighlight.trim();
+      if (cleanHighlight) return cleanHighlight;
+      const words = captionText.split(' ').filter(Boolean);
+      return words[words.length - 1] || '';
+    };
+
+    const sanitizedSegments: ExtractedCaptionSegment[] =
+      existingSegments.length > 0
+        ? existingSegments.map((target, idx) => {
+            const matched =
+              (rawSegments.find((r) => {
+                const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+                return Number(o.segment_id) === target.segment_id;
+              }) as Record<string, unknown> | undefined) ||
+              (rawSegments[idx] as Record<string, unknown> | undefined) ||
+              {};
+            const excerpt = String(matched.transcript_excerpt || '').trim();
+            const cap = normalizeCaptionWords(String(matched.caption_text || excerpt || ''));
+            return {
+              segment_id: target.segment_id,
+              start_time: target.start_time,
+              end_time: target.end_time,
+              transcript_excerpt: excerpt,
+              caption_text: cap,
+              highlight_word: pickHighlight(cap, String(matched.highlight_word || '')),
+            };
+          })
+        : rawSegments.map((item, idx) => {
+            const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+            const start = Number(obj.start_time ?? idx * 3);
+            const end = Number(obj.end_time ?? start + 3);
+            const excerpt = String(obj.transcript_excerpt || '').trim();
+            const cap = normalizeCaptionWords(String(obj.caption_text || excerpt || ''));
+            return {
+              segment_id: idx + 1,
+              start_time: Number.isFinite(start) ? Number(start.toFixed(2)) : idx * 3,
+              end_time: Number.isFinite(end) ? Number(Math.max(start + 0.5, end).toFixed(2)) : start + 3,
+              transcript_excerpt: excerpt,
+              caption_text: cap,
+              highlight_word: pickHighlight(cap, String(obj.highlight_word || '')),
+            };
+          });
+
+    const fullTranscript =
+      String(parsed.full_transcript || '').trim() ||
+      sanitizedSegments
+        .map((s) => s.transcript_excerpt)
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+
+    return {
+      full_transcript: fullTranscript,
+      detected_language: String(parsed.detected_language || 'id').trim() || 'id',
+      segments: sanitizedSegments,
+    };
+  } finally {
+    if (cleanupFileName) {
+      ai.files.delete({ name: cleanupFileName }).catch(() => {
+        // Best-effort cleanup of temporary Gemini File API asset
+      });
+    }
+  }
+}
+
+

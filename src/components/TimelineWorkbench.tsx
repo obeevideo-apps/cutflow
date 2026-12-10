@@ -23,6 +23,8 @@ import {
   Pencil,
   Play,
   Pause,
+  Captions,
+  Loader2,
 } from 'lucide-react';
 import {
   CAPTION_COLOR_PALETTES,
@@ -122,6 +124,9 @@ interface TimelineWorkbenchProps {
   onToggleStudioExtras?: (next?: boolean) => void;
   isPlaying?: boolean;
   onTogglePlay?: () => void;
+  hasVideoFootage?: boolean;
+  isExtractingCaptions?: boolean;
+  onExtractCaptionsToTimeline?: () => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -211,6 +216,9 @@ export function TimelineWorkbench({
   onToggleStudioExtras,
   isPlaying = false,
   onTogglePlay,
+  hasVideoFootage = false,
+  isExtractingCaptions = false,
+  onExtractCaptionsToTimeline,
 }: TimelineWorkbenchProps) {
   const brollInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
@@ -1558,9 +1566,29 @@ export function TimelineWorkbench({
                 isDetailPane && detailSubTab !== 'caption' ? 'hidden' : ''
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Efek Teks (Caption)</span>
                 <div className="flex items-center gap-2">
+                  {onExtractCaptionsToTimeline && (
+                    <button
+                      type="button"
+                      onClick={onExtractCaptionsToTimeline}
+                      disabled={isExtractingCaptions}
+                      title={
+                        hasVideoFootage
+                          ? 'Ekstrak otomatis naskah & caption dari footage ke semua segmen tanpa mengubah B-Roll atau durasi'
+                          : 'Unggah video/audio di panel Media terlebih dahulu untuk mengekstrak caption'
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#38BDF8]/45 bg-[#38BDF8]/10 hover:bg-[#0284C7] disabled:opacity-50 text-[10px] font-semibold text-[#7DD3FC] hover:text-white transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {isExtractingCaptions ? (
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      ) : (
+                        <Captions className="w-2.5 h-2.5" />
+                      )}
+                      {isExtractingCaptions ? 'Mengekstrak...' : 'Extract Caption'}
+                    </button>
+                  )}
                   {selectedSegment.caption.timing && (
                     <button
                       type="button"
