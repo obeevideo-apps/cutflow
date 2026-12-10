@@ -1044,7 +1044,7 @@ export function TimelineWorkbench({
         <div
           className={`bg-[#11161F] min-w-0 ${
             isDetailPane
-              ? 'flex-1 min-h-0 overflow-y-auto p-3.5'
+              ? '@container flex-1 min-h-0 overflow-y-auto p-3.5'
               : 'border-b border-[#1F2735] px-3.5 sm:px-5 py-4'
           }`}
         >
@@ -1063,7 +1063,11 @@ export function TimelineWorkbench({
             </div>
           )}
 
-          <div className={`grid gap-4 ${isDetailPane ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'}`}>
+          <div
+            className={`grid gap-3.5 ${
+              isDetailPane ? 'grid-cols-1 @lg:grid-cols-2' : 'grid-cols-1 lg:grid-cols-2'
+            }`}
+          >
             {/* BGM & Audio Mixer Card */}
             <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1290,12 +1294,12 @@ export function TimelineWorkbench({
       {showInspector && (!isDetailPane || !showStudioExtras) && selectedSegment && (
         <div
           className={`bg-[#0B0E14] min-w-0 ${
-            isDetailPane ? 'flex-1 min-h-0 overflow-y-auto p-3' : 'p-3.5 sm:p-5'
+            isDetailPane ? '@container flex-1 min-h-0 overflow-y-auto p-3' : 'p-3.5 sm:p-5'
           }`}
         >
           {isDetailPane ? (
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2.5 border-b border-[#1F2735]">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <label className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
                   <span>Dur</span>
                   <input
@@ -1336,22 +1340,36 @@ export function TimelineWorkbench({
                   </select>
                 </label>
               </div>
-              {selectedSegment.sfx.type !== 'none' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    playSfxCue(
-                      selectedSegment.sfx.type,
-                      selectedSegment.sfx.volume_db,
-                      audioMix.sfxVolume
-                    )
-                  }
-                  className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#F1F5F9] cursor-pointer whitespace-nowrap"
+              {selectedSegment.transcript_excerpt && (
+                <p
+                  title={selectedSegment.transcript_excerpt}
+                  className="hidden @md:flex flex-1 min-w-0 items-center gap-1.5 px-2.5 py-1 rounded border border-[#1F2735] bg-[#11161F] text-[11px] text-[#CBD5E1]"
                 >
-                  <Volume2 className="w-3 h-3 text-[#F59E0B]" />
-                  <span>{selectedSegment.sfx.type}</span>
-                </button>
+                  <span className="text-[#64748B] shrink-0">Ucapan:</span>
+                  <span className="truncate">&ldquo;{selectedSegment.transcript_excerpt}&rdquo;</span>
+                </p>
               )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="hidden @lg:inline font-mono tabular-nums text-[10px] text-[#94A3B8] px-2 py-1 rounded border border-[#1F2735] bg-[#11161F]">
+                  {formatTimecode(selectedSegment.start_time)} – {formatTimecode(selectedSegment.end_time)}
+                </span>
+                {selectedSegment.sfx.type !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      playSfxCue(
+                        selectedSegment.sfx.type,
+                        selectedSegment.sfx.volume_db,
+                        audioMix.sfxVolume
+                      )
+                    }
+                    className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#F1F5F9] cursor-pointer whitespace-nowrap"
+                  >
+                    <Volume2 className="w-3 h-3 text-[#F59E0B]" />
+                    <span>{selectedSegment.sfx.type}</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <>
@@ -1500,120 +1518,138 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">Teks Layar</label>
-                <input
-                  type="text"
-                  value={selectedSegment.caption.text}
-                  onChange={(e) =>
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      caption: { ...seg.caption, text: e.target.value },
-                    }))
-                  }
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">Kata Sorotan</label>
-                <input
-                  type="text"
-                  value={selectedSegment.caption.highlight_word}
-                  onChange={(e) =>
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      caption: { ...seg.caption, highlight_word: e.target.value },
-                    }))
-                  }
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
+              <div
+                className={
+                  isDetailPane
+                    ? 'grid grid-cols-1 @md:grid-cols-2 @xl:grid-cols-3 gap-3'
+                    : 'space-y-3'
+                }
+              >
                 <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Animasi</label>
-                  <select
-                    value={selectedSegment.caption.animation}
-                    onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                        ...seg,
-                        caption: { ...seg.caption, animation: e.target.value as CaptionAnimation },
-                      }))
-                    }
-                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
-                  >
-                    {CAPTION_ANIMATIONS.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Posisi</label>
-                  <select
-                    value={selectedSegment.caption.position}
-                    onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                        ...seg,
-                        caption: { ...seg.caption, position: e.target.value as CaptionPosition },
-                      }))
-                    }
-                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
-                  >
-                    {CAPTION_POSITIONS.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Gaya Latar</label>
-                  <select
-                    value={selectedSegment.caption.box_style || 'none'}
-                    onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                        ...seg,
-                        caption: { ...seg.caption, box_style: e.target.value as CaptionBoxStyle },
-                      }))
-                    }
-                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                  >
-                    {CAPTION_BOX_STYLES.map((b) => (
-                      <option key={b.value} value={b.value}>
-                        {b.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
-                    <span>Ukuran</span>
-                    <span className="font-mono tabular-nums text-white">
-                      {(selectedSegment.caption.font_scale ?? 1).toFixed(1)}x
-                    </span>
-                  </div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">Teks Layar</label>
                   <input
-                    type="range"
-                    min={0.8}
-                    max={1.4}
-                    step={0.1}
-                    value={selectedSegment.caption.font_scale ?? 1}
+                    type="text"
+                    value={selectedSegment.caption.text}
                     onChange={(e) =>
                       onUpdateSegment(selectedSegment.segment_id, (seg) => ({
                         ...seg,
-                        caption: { ...seg.caption, font_scale: Number(e.target.value) },
+                        caption: { ...seg.caption, text: e.target.value },
                       }))
                     }
-                    className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">Kata Sorotan</label>
+                  <input
+                    type="text"
+                    value={selectedSegment.caption.highlight_word}
+                    onChange={(e) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        caption: { ...seg.caption, highlight_word: e.target.value },
+                      }))
+                    }
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                  />
+                </div>
+
+                <div
+                  className={
+                    isDetailPane ? 'grid grid-cols-2 gap-2 @xl:contents' : 'grid grid-cols-2 gap-2'
+                  }
+                >
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Animasi</label>
+                    <select
+                      value={selectedSegment.caption.animation}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          caption: { ...seg.caption, animation: e.target.value as CaptionAnimation },
+                        }))
+                      }
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                    >
+                      {CAPTION_ANIMATIONS.map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Posisi</label>
+                    <select
+                      value={selectedSegment.caption.position}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          caption: { ...seg.caption, position: e.target.value as CaptionPosition },
+                        }))
+                      }
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                    >
+                      {CAPTION_POSITIONS.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div
+                  className={
+                    isDetailPane ? 'grid grid-cols-2 gap-2 @xl:contents' : 'grid grid-cols-2 gap-2'
+                  }
+                >
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Gaya Latar</label>
+                    <select
+                      value={selectedSegment.caption.box_style || 'none'}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          caption: { ...seg.caption, box_style: e.target.value as CaptionBoxStyle },
+                        }))
+                      }
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                    >
+                      {CAPTION_BOX_STYLES.map((b) => (
+                        <option key={b.value} value={b.value}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                      <span>Ukuran</span>
+                      <span className="font-mono tabular-nums text-white">
+                        {(selectedSegment.caption.font_scale ?? 1).toFixed(1)}x
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.8}
+                      max={1.4}
+                      step={0.1}
+                      value={selectedSegment.caption.font_scale ?? 1}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          caption: { ...seg.caption, font_scale: Number(e.target.value) },
+                        }))
+                      }
+                      className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
+                    />
+                  </div>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
+
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pt-2 border-t border-[#1F2735]">
                 <button
                   type="button"
                   onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
@@ -1665,84 +1701,94 @@ export function TimelineWorkbench({
                   </button>
                 )}
               </div>
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">Gerakan Kamera</label>
-                <select
-                  value={selectedSegment.camera_motion.type}
-                  onChange={(e) =>
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      camera_motion: {
-                        ...seg.camera_motion,
-                        type: e.target.value as CameraMotionType,
-                      },
-                    }))
-                  }
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
-                >
-                  {CAMERA_MOTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">Transisi Masuk</label>
-                <select
-                  value={selectedSegment.transition || 'none'}
-                  onChange={(e) =>
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      transition: e.target.value as TransitionType,
-                    }))
-                  }
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                >
-                  {TRANSITIONS.map((tr) => (
-                    <option key={tr.value} value={tr.value}>
-                      {tr.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
-                  <span>Intensitas Motion</span>
-                  <span className="font-mono tabular-nums text-white">
-                    {selectedSegment.camera_motion.intensity.toFixed(1)}
-                  </span>
+              <div
+                className={
+                  isDetailPane
+                    ? 'grid grid-cols-1 @md:grid-cols-3 gap-3 items-start'
+                    : 'space-y-3'
+                }
+              >
+                <div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">Gerakan Kamera</label>
+                  <select
+                    value={selectedSegment.camera_motion.type}
+                    onChange={(e) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        camera_motion: {
+                          ...seg.camera_motion,
+                          type: e.target.value as CameraMotionType,
+                        },
+                      }))
+                    }
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                  >
+                    {CAMERA_MOTIONS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <input
-                  type="range"
-                  min={0.1}
-                  max={1}
-                  step={0.1}
-                  value={selectedSegment.camera_motion.intensity}
-                  onChange={(e) =>
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      camera_motion: {
-                        ...seg.camera_motion,
-                        intensity: Number(e.target.value),
-                      },
-                    }))
-                  }
-                  className="w-full accent-[#EA580C] cursor-pointer"
-                />
+                <div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">Transisi Masuk</label>
+                  <select
+                    value={selectedSegment.transition || 'none'}
+                    onChange={(e) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        transition: e.target.value as TransitionType,
+                      }))
+                    }
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                  >
+                    {TRANSITIONS.map((tr) => (
+                      <option key={tr.value} value={tr.value}>
+                        {tr.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                    <span>Intensitas Motion</span>
+                    <span className="font-mono tabular-nums text-white">
+                      {selectedSegment.camera_motion.intensity.toFixed(1)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.1}
+                    value={selectedSegment.camera_motion.intensity}
+                    onChange={(e) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        camera_motion: {
+                          ...seg.camera_motion,
+                          intensity: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full accent-[#EA580C] cursor-pointer mt-2"
+                  />
+                </div>
               </div>
-              <p className="text-[11px] text-[#94A3B8] leading-snug">
-                {selectedSegment.camera_motion.trigger_reason}
-              </p>
-              {onApplyTransitionToAll && (
-                <button
-                  type="button"
-                  onClick={() => onApplyTransitionToAll(selectedSegment.transition || 'none')}
-                  className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
-                >
-                  Terapkan transisi ({selectedSegment.transition || 'none'}) ke semua segmen
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1F2735]">
+                <p className="text-[11px] text-[#94A3B8] leading-snug">
+                  {selectedSegment.camera_motion.trigger_reason}
+                </p>
+                {onApplyTransitionToAll && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyTransitionToAll(selectedSegment.transition || 'none')}
+                    className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer shrink-0"
+                  >
+                    Terapkan transisi ({selectedSegment.transition || 'none'}) ke semua segmen
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* B-Roll & Motion Graphic Controls (Double-click for Quick Pop-up Editor) */}
@@ -1805,139 +1851,220 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
-              {/* B-Roll Display Mode: Layar Penuh vs Overlay Mengambang */}
-              {selectedSegment.b_roll.needed && (() => {
-                const overlay = ensureOverlayConfig(selectedSegment);
-                const updateOverlay = (patch: Partial<BRollOverlayConfig>) =>
-                  onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                    ...seg,
-                    b_roll: {
-                      ...seg.b_roll,
-                      overlay: {
-                        ...ensureOverlayConfig(seg),
-                        ...patch,
-                      },
-                    },
-                  }));
-                return (
-                  <div className="space-y-2 rounded-md border border-[#1F2735] bg-[#0B0E14] p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-medium text-[#94A3B8]">
-                        Mode Tampilan
-                      </span>
-                      <div className="flex items-center p-0.5 rounded bg-[#11161F] border border-[#242E3F]">
-                        <button
-                          type="button"
-                          onClick={() => updateOverlay({ mode: 'fullscreen' })}
-                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
-                            overlay.mode === 'fullscreen'
-                              ? 'bg-[#1D2534] text-white'
-                              : 'text-[#94A3B8] hover:text-white'
-                          }`}
-                        >
-                          <Maximize2 className="w-2.5 h-2.5" />
-                          Penuh
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateOverlay({ mode: 'overlay' })}
-                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
-                            overlay.mode === 'overlay'
-                              ? 'bg-[#EA580C] text-white'
-                              : 'text-[#94A3B8] hover:text-white'
-                          }`}
-                        >
-                          <PictureInPicture2 className="w-2.5 h-2.5" />
-                          Overlay
-                        </button>
-                      </div>
-                    </div>
-
-                    {onApplyBrollModeToAll && (
-                      <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1F2735]">
-                        <button
-                          type="button"
-                          onClick={() => onApplyBrollModeToAll('overlay')}
-                          className="text-[10px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
-                        >
-                          Semua B-Roll: Overlay
-                        </button>
-                        <span className="text-[#334155]" aria-hidden="true">·</span>
-                        <button
-                          type="button"
-                          onClick={() => onApplyBrollModeToAll('fullscreen')}
-                          className="text-[10px] font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer"
-                        >
-                          Semua B-Roll: Penuh
-                        </button>
-                      </div>
-                    )}
-
-                    {overlay.mode === 'overlay' && (
-                      <div className="space-y-2 pt-1.5 border-t border-[#1F2735]">
-                        <div>
-                          <label className="block text-[10px] text-[#94A3B8] mb-1">
-                            Posisi Overlay
-                          </label>
-                          <select
-                            value={overlay.position}
-                            onChange={(e) =>
-                              updateOverlay({
-                                position: e.target.value as BRollOverlayPosition,
-                              })
-                            }
-                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                          >
-                            {OVERLAY_POSITIONS.map((p) => (
-                              <option key={p.value} value={p.value}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
-                              <span>Ukuran</span>
-                              <span className="font-mono tabular-nums text-white">
-                                {Math.round(overlay.scale * 100)}%
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0.35}
-                              max={0.88}
-                              step={0.02}
-                              value={overlay.scale}
-                              onChange={(e) => updateOverlay({ scale: Number(e.target.value) })}
-                              className="w-full accent-[#EA580C] cursor-pointer"
-                            />
-                          </div>
-                          <div>
-                            <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
-                              <span>Opasitas</span>
-                              <span className="font-mono tabular-nums text-white">
-                                {Math.round(overlay.opacity * 100)}%
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0.25}
-                              max={1}
-                              step={0.05}
-                              value={overlay.opacity}
-                              onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })}
-                              className="w-full accent-[#38BDF8] cursor-pointer"
-                            />
+              <div
+                className={
+                  isDetailPane
+                    ? 'grid grid-cols-1 @lg:grid-cols-2 gap-3.5 items-start'
+                    : 'space-y-3'
+                }
+              >
+                <div className="space-y-3">
+                  {/* B-Roll Display Mode: Layar Penuh vs Overlay Mengambang */}
+                  {selectedSegment.b_roll.needed && (() => {
+                    const overlay = ensureOverlayConfig(selectedSegment);
+                    const updateOverlay = (patch: Partial<BRollOverlayConfig>) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        b_roll: {
+                          ...seg.b_roll,
+                          overlay: {
+                            ...ensureOverlayConfig(seg),
+                            ...patch,
+                          },
+                        },
+                      }));
+                    return (
+                      <div className="space-y-2 rounded-md border border-[#1F2735] bg-[#0B0E14] p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-medium text-[#94A3B8]">
+                            Mode Tampilan
+                          </span>
+                          <div className="flex items-center p-0.5 rounded bg-[#11161F] border border-[#242E3F]">
+                            <button
+                              type="button"
+                              onClick={() => updateOverlay({ mode: 'fullscreen' })}
+                              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                                overlay.mode === 'fullscreen'
+                                  ? 'bg-[#1D2534] text-white'
+                                  : 'text-[#94A3B8] hover:text-white'
+                              }`}
+                            >
+                              <Maximize2 className="w-2.5 h-2.5" />
+                              Penuh
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateOverlay({ mode: 'overlay' })}
+                              className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                                overlay.mode === 'overlay'
+                                  ? 'bg-[#EA580C] text-white'
+                                  : 'text-[#94A3B8] hover:text-white'
+                              }`}
+                            >
+                              <PictureInPicture2 className="w-2.5 h-2.5" />
+                              Overlay
+                            </button>
                           </div>
                         </div>
+
+                        {onApplyBrollModeToAll && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1F2735]">
+                            <button
+                              type="button"
+                              onClick={() => onApplyBrollModeToAll('overlay')}
+                              className="text-[10px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
+                            >
+                              Semua B-Roll: Overlay
+                            </button>
+                            <span className="text-[#334155]" aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => onApplyBrollModeToAll('fullscreen')}
+                              className="text-[10px] font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer"
+                            >
+                              Semua B-Roll: Penuh
+                            </button>
+                          </div>
+                        )}
+
+                        {overlay.mode === 'overlay' && (
+                          <div className="space-y-2 pt-1.5 border-t border-[#1F2735]">
+                            <div>
+                              <label className="block text-[10px] text-[#94A3B8] mb-1">
+                                Posisi Overlay
+                              </label>
+                              <select
+                                value={overlay.position}
+                                onChange={(e) =>
+                                  updateOverlay({
+                                    position: e.target.value as BRollOverlayPosition,
+                                  })
+                                }
+                                className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                              >
+                                {OVERLAY_POSITIONS.map((p) => (
+                                  <option key={p.value} value={p.value}>
+                                    {p.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
+                                  <span>Ukuran</span>
+                                  <span className="font-mono tabular-nums text-white">
+                                    {Math.round(overlay.scale * 100)}%
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0.35}
+                                  max={0.88}
+                                  step={0.02}
+                                  value={overlay.scale}
+                                  onChange={(e) => updateOverlay({ scale: Number(e.target.value) })}
+                                  className="w-full accent-[#EA580C] cursor-pointer"
+                                />
+                              </div>
+                              <div>
+                                <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
+                                  <span>Opasitas</span>
+                                  <span className="font-mono tabular-nums text-white">
+                                    {Math.round(overlay.opacity * 100)}%
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0.25}
+                                  max={1}
+                                  step={0.05}
+                                  value={overlay.opacity}
+                                  onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })}
+                                  className="w-full accent-[#38BDF8] cursor-pointer"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
+                    );
+                  })()}
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">
+                      Kata Kunci Video Stok (Inggris)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!selectedSegment.b_roll.needed}
+                      value={selectedSegment.b_roll.stock_search_query_en}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          b_roll: {
+                            ...seg.b_roll,
+                            stock_search_query_en: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="Contoh: close up smartphone screen night"
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs font-mono text-white disabled:opacity-45 focus:outline-none focus:border-[#EA580C]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">
+                      Sisipkan Klip B-Roll (Opsional untuk Render)
+                    </label>
+                    <input
+                      ref={brollInputRef}
+                      type="file"
+                      accept="video/*,image/*"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        if (file) {
+                          onAttachBroll(selectedSegment.segment_id, file);
+                          if (!selectedSegment.b_roll.needed) {
+                            onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                              ...seg,
+                              b_roll: { ...seg.b_roll, needed: true },
+                            }));
+                          }
+                        }
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                    {selectedBrollAsset ? (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-[#166534] bg-[#0B2416] text-xs text-[#86EFAC]">
+                        <span className="truncate font-mono text-[11px]">
+                          {selectedBrollAsset.file.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onAttachBroll(selectedSegment.segment_id, null)}
+                          aria-label="Hapus klip B-Roll"
+                          className="text-[#86EFAC] hover:text-white cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!selectedSegment.b_roll.needed}
+                        onClick={() => brollInputRef.current?.click()}
+                        className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-dashed border-[#2A3548] hover:border-[#475569] disabled:opacity-40 bg-[#0B0E14] text-xs text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Unggah Video / Foto B-Roll
+                      </button>
                     )}
                   </div>
-                );
-              })()}
+                </div>
 
-              {/* Raymond Chin Motion Graphic Template Selector */}
+                <div className="space-y-3">
+                  {/* Raymond Chin Motion Graphic Template Selector */}
               <div>
                 <label className="block text-[11px] text-[#94A3B8] mb-1">
                   Template Motion Graphic (Explainer)
@@ -2183,79 +2310,11 @@ export function TimelineWorkbench({
                   );
                 })()}
 
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">
-                  Kata Kunci Video Stok (Inggris)
-                </label>
-                <input
-                  type="text"
-                  disabled={!selectedSegment.b_roll.needed}
-                  value={selectedSegment.b_roll.stock_search_query_en}
-                  onChange={(e) =>
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      b_roll: {
-                        ...seg.b_roll,
-                        stock_search_query_en: e.target.value,
-                      },
-                    }))
-                  }
-                  placeholder="Contoh: close up smartphone screen night"
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs font-mono text-white disabled:opacity-45 focus:outline-none focus:border-[#EA580C]"
-                />
+                  <p className="text-[11px] text-[#94A3B8] leading-snug">
+                    {selectedSegment.b_roll.visual_note || 'Pertahankan sudut kamera pembicara utama.'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">
-                  Sisipkan Klip B-Roll (Opsional untuk Render)
-                </label>
-                <input
-                  ref={brollInputRef}
-                  type="file"
-                  accept="video/*,image/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0] || null;
-                    if (file) {
-                      onAttachBroll(selectedSegment.segment_id, file);
-                      if (!selectedSegment.b_roll.needed) {
-                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                          ...seg,
-                          b_roll: { ...seg.b_roll, needed: true },
-                        }));
-                      }
-                    }
-                    e.target.value = '';
-                  }}
-                  className="hidden"
-                />
-                {selectedBrollAsset ? (
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-[#166534] bg-[#0B2416] text-xs text-[#86EFAC]">
-                    <span className="truncate font-mono text-[11px]">
-                      {selectedBrollAsset.file.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onAttachBroll(selectedSegment.segment_id, null)}
-                      aria-label="Hapus klip B-Roll"
-                      className="text-[#86EFAC] hover:text-white cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!selectedSegment.b_roll.needed}
-                    onClick={() => brollInputRef.current?.click()}
-                    className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-dashed border-[#2A3548] hover:border-[#475569] disabled:opacity-40 bg-[#0B0E14] text-xs text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Unggah Video / Foto B-Roll
-                  </button>
-                )}
-              </div>
-              <p className="text-[11px] text-[#94A3B8] leading-snug">
-                {selectedSegment.b_roll.visual_note || 'Pertahankan sudut kamera pembicara utama.'}
-              </p>
             </div>
 
             {/* SFX Controls */}
@@ -2266,81 +2325,105 @@ export function TimelineWorkbench({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Sound Effect (SFX)</span>
-                {selectedSegment.sfx.timing && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                        ...seg,
-                        sfx: { ...seg.sfx, timing: undefined },
-                      }))
-                    }
-                    title="Kembalikan timing SFX ke awal segmen"
-                    className="inline-flex items-center gap-1 text-[10px] font-mono text-[#FBBF24] hover:text-white cursor-pointer"
-                  >
-                    <RotateCcw className="w-2.5 h-2.5" />
-                    Penuh
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {selectedSegment.sfx.type !== 'none' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playSfxCue(
+                          selectedSegment.sfx.type,
+                          selectedSegment.sfx.volume_db,
+                          audioMix.sfxVolume
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#F59E0B] text-[10px] font-medium text-[#F1F5F9] cursor-pointer"
+                    >
+                      <Volume2 className="w-3 h-3 text-[#F59E0B]" />
+                      Tes Suara
+                    </button>
+                  )}
+                  {selectedSegment.sfx.timing && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          sfx: { ...seg.sfx, timing: undefined },
+                        }))
+                      }
+                      title="Kembalikan timing SFX ke awal segmen"
+                      className="inline-flex items-center gap-1 text-[10px] font-mono text-[#FBBF24] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Penuh
+                    </button>
+                  )}
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">Efek Suara</label>
-                <select
-                  value={selectedSegment.sfx.type}
-                  onChange={(e) => {
-                    const nextType = e.target.value as SfxType;
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      sfx: { ...seg.sfx, type: nextType },
-                    }));
-                    if (nextType !== 'none') {
-                      playSfxCue(nextType, selectedSegment.sfx.volume_db);
-                    }
-                  }}
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
-                >
-                  {SFX_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div
+                className={
+                  isDetailPane ? 'grid grid-cols-1 @md:grid-cols-3 gap-3' : 'space-y-3'
+                }
+              >
                 <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Titik Sinkron</label>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">Efek Suara</label>
                   <select
-                    value={selectedSegment.sfx.sync_point}
-                    onChange={(e) =>
+                    value={selectedSegment.sfx.type}
+                    onChange={(e) => {
+                      const nextType = e.target.value as SfxType;
                       onUpdateSegment(selectedSegment.segment_id, (seg) => ({
                         ...seg,
-                        sfx: { ...seg.sfx, sync_point: e.target.value as SfxSyncPoint },
-                      }))
-                    }
-                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                        sfx: { ...seg.sfx, type: nextType },
+                      }));
+                      if (nextType !== 'none') {
+                        playSfxCue(nextType, selectedSegment.sfx.volume_db, audioMix.sfxVolume);
+                      }
+                    }}
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                   >
-                    {SFX_SYNC_POINTS.map((sp) => (
-                      <option key={sp} value={sp}>
-                        {sp}
+                    {SFX_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Volume (dB)</label>
-                  <input
-                    type="number"
-                    min={-24}
-                    max={0}
-                    value={selectedSegment.sfx.volume_db}
-                    onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                        ...seg,
-                        sfx: { ...seg.sfx, volume_db: Number(e.target.value) },
-                      }))
-                    }
-                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
-                  />
+                <div className={isDetailPane ? 'grid grid-cols-2 gap-3 @md:contents' : 'grid grid-cols-2 gap-2'}>
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Titik Sinkron</label>
+                    <select
+                      value={selectedSegment.sfx.sync_point}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          sfx: { ...seg.sfx, sync_point: e.target.value as SfxSyncPoint },
+                        }))
+                      }
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                    >
+                      {SFX_SYNC_POINTS.map((sp) => (
+                        <option key={sp} value={sp}>
+                          {sp}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Volume (dB)</label>
+                    <input
+                      type="number"
+                      min={-24}
+                      max={0}
+                      value={selectedSegment.sfx.volume_db}
+                      onChange={(e) =>
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          sfx: { ...seg.sfx, volume_db: Number(e.target.value) },
+                        }))
+                      }
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                    />
+                  </div>
                 </div>
               </div>
             </div>

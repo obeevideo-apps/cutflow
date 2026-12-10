@@ -1895,7 +1895,7 @@ export default function App() {
                           aria-orientation="vertical"
                           aria-label="Geser lebar panel Detail"
                           title="Geser untuk ubah lebar Detail (klik ganda untuk reset)"
-                          onPointerDown={startPaneDrag('detailWidth', 'x', 260, 560, true)}
+                          onPointerDown={startPaneDrag('detailWidth', 'x', 260, 720, true)}
                           onDoubleClick={() =>
                             setPaneSizes((p) => ({
                               ...p,
