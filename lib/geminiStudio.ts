@@ -122,14 +122,17 @@ Aturan Analisis WAJIB:
      * "kinetic_quote" (poster kutipan tipografi kinetik kontras tinggi — isi kicker, title sebagai kalimat kutipan, highlight_text sebagai frasa blok warna)
      * "roadmap_timeline" (alur progres 3 tahap 01-02-03 — isi kicker, title, compare_left sebagai tahap 1, highlight_text sebagai tahap 2, compare_right sebagai tahap 3)
      * "dashboard_mockup" (jendela UI analitik SaaS/bar chart modern — isi kicker sebagai domain/modul, title, metric_value, metric_label, chart_direction)
+     * "chat_popup" (balon chat WA/DM pop-up untuk dialog/testimoni/storytelling — isi kicker sebagai nama kontak, compare_left sebagai pesan masuk, highlight_text sebagai balasan utama, compare_right sebagai balasan penutup opsional)
+     * "search_bar" (animasi mengetik pertanyaan di kotak search bar + kartu hasil teratas — isi kicker sebagai domain misal "google.com/search", title sebagai kata kunci pencarian, highlight_text sebagai jawaban sorotan, metric_value misal "1.4M hasil", metric_label sebagai ringkasan)
+     * "photo_collage" (kolase 3 polaroid dokumenter + selotip + stempel — isi kicker label arsip, title judul kolase, compare_left label foto 1, highlight_text label foto utama, compare_right label foto 3, metric_value kata stempel misal "TERBUKTI")
    - Jika segmen mempertahankan visual pembicara (b_roll.needed = false) atau hanya cocok video stok murni, set motion_graphic.template = "none".
 5. Sound Effect (SFX): Tambahkan penanda efek suara — HANYA gunakan salah satu dari: "whoosh", "pop", "bass_drop", "riser", atau "none" — yang sinkron dengan kemunculan teks atau transisi motion.
 6. Gaya Visual (selected_style): Sesuaikan seluruh pilihan gaya visual, ritme pacing, warna highlight, gaya font, intensitas motion, dan kepadatan SFX dengan parameter selected_style yang diberikan pengguna:
    - "raymond_explainer": editorial bisnis gelap, sorotan kuning (#FACC15), padukan B-Roll motion graphic variatif >= 50% segmen.
    - "tutorial_step": edukasi/how-to dengan checklist_steps & roadmap_timeline agar langkah jelas.
-   - "news_breaking": sorotan berita cepat dengan headline_highlight & variasi glitch/zoom.
+   - "news_breaking": sorotan berita cepat dengan headline_highlight, search_bar & variasi glitch/zoom.
    - "finance_boardroom": ekonomi/data pro dengan dashboard_mockup, trend_chart, dan big_stat.
-   - "storytelling_warm": naratif hangat dengan kinetic_quote, transisi crossfade halus, dan posisi caption lower_third.
+   - "storytelling_warm": naratif hangat dengan kinetic_quote, photo_collage, chat_popup, transisi crossfade halus, dan posisi caption lower_third.
 7. Audio Lock (Jika Diberikan Daftar Segmen Terkunci): Jika pengguna menyertakan daftar segmen terkunci (segment_id, start_time, end_time, duration, transcript_excerpt), PERTAHANKAN jumlah segmen, start_time, end_time, duration, dan transcript_excerpt persis sama, dan hanya arahkan ulang caption, camera_motion, b_roll, sfx, serta transition.
 
 Output HARUS berupa JSON murni yang valid sesuai skema tanpa markdown fence atau komentar tambahan.`;
@@ -242,6 +245,9 @@ export const EDITING_PLAN_SCHEMA = {
                       'kinetic_quote',
                       'roadmap_timeline',
                       'dashboard_mockup',
+                      'chat_popup',
+                      'search_bar',
+                      'photo_collage',
                     ],
                   },
                   kicker: {
@@ -358,6 +364,9 @@ export function sanitizeEditingPlan(
     'kinetic_quote',
     'roadmap_timeline',
     'dashboard_mockup',
+    'chat_popup',
+    'search_bar',
+    'photo_collage',
   ]);
   const validChartDirs = new Set(['up', 'down', 'volatile']);
 
@@ -988,3 +997,107 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
     }
   }
 }
+
+const BROLL_PROMPT_PACK_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    flow_veo_prompt: {
+      type: Type.STRING,
+      description:
+        'Prompt sinematik Bahasa Inggris siap tempel ke Google Flow / Veo untuk video B-Roll sesuai durasi, rasio aspek, dan gerakan kamera.',
+    },
+    gemini_image_prompt: {
+      type: Type.STRING,
+      description:
+        'Prompt Bahasa Inggris detail untuk menghasilkan gambar/ilustrasi editorial di Gemini agar serasi dengan gaya video.',
+    },
+    stock_keywords_en: {
+      type: Type.STRING,
+      description: '4 sampai 6 kata kunci singkat Bahasa Inggris untuk mencari klip stok.',
+    },
+    visual_direction_id: {
+      type: Type.STRING,
+      description: 'Arahan singkat Bahasa Indonesia (1 kalimat) cara memadukan B-Roll ini dengan talking-head.',
+    },
+  },
+  required: ['flow_veo_prompt', 'gemini_image_prompt', 'stock_keywords_en', 'visual_direction_id'],
+};
+
+export async function generateBRollPromptPack(body: Record<string, unknown>): Promise<{
+  flow_veo_prompt: string;
+  gemini_image_prompt: string;
+  stock_keywords_en: string;
+  visual_direction_id: string;
+}> {
+  const ai = getGeminiClient();
+  const transcriptExcerpt = String(body.transcript_excerpt || '').trim();
+  const captionText = String(body.caption_text || '').trim();
+  const visualNote = String(body.visual_note || '').trim();
+  const stockQuery = String(body.stock_search_query_en || '').trim();
+  const aspectMode = body.aspect_mode === '16:9' ? '16:9' : '9:16';
+  const durationSec = Math.max(1.5, Math.min(10, Number(body.duration_sec || 3)));
+  const cameraMotion = String(body.camera_motion || 'zoom_in').trim();
+  const mood = String(body.mood || 'cinematic_dark').trim();
+  const selectedStyle = String(body.selected_style || 'raymond_explainer').trim();
+  const customIdea = String(body.custom_idea || '').trim();
+
+  if (!transcriptExcerpt && !captionText && !visualNote && !stockQuery && !customIdea) {
+    const err = new Error('Isi keterangan segmen atau ide visual terlebih dahulu untuk meracik prompt.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+
+  const prompt = [
+    'Buatkan paket prompt B-Roll AI yang sangat spesifik, konkret, dan langsung siap tempel (copy-paste ready) untuk Google Flow (Veo) dan Gemini.',
+    `Konteks segmen video:`,
+    `- Ucapan / Transkrip: "${transcriptExcerpt || '-'}"`,
+    `- Teks Caption: "${captionText || '-'}"`,
+    `- Catatan Visual / Kata Kunci Awal: "${visualNote || stockQuery || '-'}"`,
+    customIdea ? `- Arahan Tambahan Kreator: "${customIdea}"` : '',
+    `- Gaya Editing Proyek: ${selectedStyle}`,
+    `- Mood Sinematografi Diminta: ${mood}`,
+    `- Gerakan Kamera Segmen: ${cameraMotion}`,
+    `- Rasio Layar: ${aspectMode} (${aspectMode === '9:16' ? 'vertical Reels/TikTok framing' : '16:9 widescreen framing'})`,
+    `- Durasi Klip: ${durationSec.toFixed(1)} detik`,
+    '',
+    'Aturan Prompt:',
+    '1. flow_veo_prompt (Bahasa Inggris, 45–80 kata): Deskripsikan aksi visual yang relevan dengan topik segmen, pencahayaan, lensa, gerakan kamera yang mulus, rasio aspek, dan tambahkan instruksi "no text, no letters, no watermarks" agar aman ditumpuk caption.',
+    '2. gemini_image_prompt (Bahasa Inggris, 35–65 kata): Deskripsikan gambar editorial/ilustrasi statis beresolusi tinggi dengan komposisi ruang bersih untuk overlay, tanpa teks di dalam gambar.',
+    '3. stock_keywords_en (4–6 kata Bahasa Inggris saja).',
+    '4. visual_direction_id (1 kalimat padat Bahasa Indonesia tentang cara penempatan overlay/cut terbaik).',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      systemInstruction:
+        'Kamu adalah AI Cinematographer & Prompt Engineer untuk kreator video explainer. Kembalikan hanya JSON valid sesuai skema.',
+      responseMimeType: 'application/json',
+      responseSchema: BROLL_PROMPT_PACK_SCHEMA,
+    },
+  });
+
+  const text = (response.text ?? '').trim();
+  if (!text) {
+    throw new Error('Model tidak mengembalikan hasil prompt B-Roll.');
+  }
+
+  const parsed = JSON.parse(
+    text
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim()
+  ) as Record<string, unknown>;
+
+  return {
+    flow_veo_prompt: String(parsed.flow_veo_prompt || '').trim(),
+    gemini_image_prompt: String(parsed.gemini_image_prompt || '').trim(),
+    stock_keywords_en: String(parsed.stock_keywords_en || '').trim(),
+    visual_direction_id: String(parsed.visual_direction_id || '').trim(),
+  };
+}
+

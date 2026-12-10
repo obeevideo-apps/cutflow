@@ -92,7 +92,10 @@ export type MotionGraphicTemplate =
   | 'checklist_steps'
   | 'kinetic_quote'
   | 'roadmap_timeline'
-  | 'dashboard_mockup';
+  | 'dashboard_mockup'
+  | 'chat_popup'
+  | 'search_bar'
+  | 'photo_collage';
 
 export type ChartDirection = 'up' | 'down' | 'volatile';
 

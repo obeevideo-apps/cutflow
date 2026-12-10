@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import {
   forwardGeminiResumableChunk,
+  generateBRollPromptPack,
   getGeminiFileStatus,
   mapAnalysisError,
   runStatelessAnalysis,
@@ -78,6 +79,18 @@ async function startServer() {
     } catch (err: unknown) {
       const mapped = mapAnalysisError(err);
       console.error('Error in /api/analyze-video:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/generate-broll-prompts', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await generateBRollPromptPack(body);
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/generate-broll-prompts:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
   });

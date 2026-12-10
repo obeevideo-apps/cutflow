@@ -1247,6 +1247,471 @@ function drawDashboardMockup(
   ctx.restore();
 }
 
+/**
+ * Template 10: Trending Chat / DM Bubble Pop-Up (WA / iMessage / DM Storytelling)
+ */
+function drawChatPopup(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const cardW = isPortrait ? w * 0.88 : w * 0.72;
+  const cardH = isPortrait ? h * 0.48 : h * 0.66;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+  const enter = easeOutBack(segElapsed / 0.3);
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.88 + 0.12 * enter, 0.88 + 0.12 * enter);
+
+  // Phone / Chat container
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 36;
+  ctx.shadowOffsetY = 16;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
+  ctx.fillStyle = '#0F1520';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = '#253042';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Chat Header
+  const headerH = Math.max(38, cardH * 0.15);
+  drawRoundedRect(ctx, cardX, cardY, cardW, headerH, 16);
+  ctx.fillStyle = '#161E2C';
+  ctx.fill();
+  ctx.fillRect(cardX, cardY + headerH - 12, cardW, 12);
+
+  const avR = Math.max(12, headerH * 0.3);
+  const avX = cardX + 18 + avR;
+  const avY = cardY + headerH / 2;
+  ctx.beginPath();
+  ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+  ctx.fillStyle = accentColor || '#FACC15';
+  ctx.fill();
+
+  const senderName = (mg.kicker || 'Klien / Partner').trim();
+  ctx.font = `800 ${Math.round(avR * 0.95)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#0B0E14';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(senderName.charAt(0).toUpperCase() || 'K', avX, avY + 1);
+
+  const nameFont = Math.max(12, Math.round(cardW * 0.032));
+  ctx.textAlign = 'left';
+  ctx.font = `700 ${nameFont}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillText(senderName.slice(0, 26), avX + avR + 10, avY - nameFont * 0.36);
+
+  ctx.font = `600 ${Math.max(10, Math.round(nameFont * 0.72))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#4ADE80';
+  const statusLabel = segElapsed > 0.35 && segElapsed < 0.95 ? 'sedang mengetik...' : 'aktif sekarang';
+  ctx.fillText(statusLabel, avX + avR + 10, avY + nameFont * 0.52);
+
+  // Chat Bubbles
+  const padX = cardW * 0.06;
+  const maxBubbleW = cardW * 0.74;
+  const fontSize = Math.max(12, Math.round(cardW * (isPortrait ? 0.038 : 0.03)));
+  const lineH = fontSize * 1.32;
+  let cursorY = cardY + headerH + Math.max(14, cardH * 0.06);
+
+  const msg1 = mg.compare_left || 'Gimana caranya biar penonton nggak langsung skip?';
+  const msg2 = mg.highlight_text || 'Ganti B-Roll tiap 3 detik & pakai hook visual!';
+  const msg3 = mg.compare_right || '';
+
+  const messages: Array<{ text: string; isSelf: boolean; delay: number; time: string }> = [
+    { text: msg1, isSelf: false, delay: 0.08, time: '10:02' },
+    { text: msg2, isSelf: true, delay: 0.48, time: '10:03' },
+  ];
+  if (msg3.trim()) {
+    messages.push({ text: msg3, isSelf: false, delay: 0.95, time: '10:03' });
+  }
+
+  messages.forEach((m) => {
+    const p = easeOutBack((segElapsed - m.delay) / 0.34);
+    const alpha = easeOutCubic((segElapsed - m.delay) / 0.22);
+    if (alpha <= 0.01) return;
+
+    ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+    const lines = wrapTextLines(ctx, m.text, maxBubbleW - 24, 3);
+    const longest = Math.max(80, ...lines.map((l) => ctx.measureText(l).width));
+    const bubbleW = Math.min(maxBubbleW, longest + 28);
+    const bubbleH = lines.length * lineH + 22;
+    const bx = m.isSelf ? cardX + cardW - padX - bubbleW : cardX + padX;
+
+    if (cursorY + bubbleH > cardY + cardH - 10) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, (1 - Math.min(1.05, p)) * 18);
+
+    drawRoundedRect(ctx, bx, cursorY, bubbleW, bubbleH, 12);
+    ctx.fillStyle = m.isSelf ? accentColor || '#FACC15' : '#1E293B';
+    ctx.fill();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = m.isSelf ? '#0B0E14' : '#F8FAFC';
+    lines.forEach((ln, li) => {
+      ctx.fillText(ln, bx + 12, cursorY + 9 + li * lineH);
+    });
+
+    ctx.font = `500 ${Math.max(9, Math.round(fontSize * 0.65))}px "JetBrains Mono", monospace`;
+    ctx.fillStyle = m.isSelf ? 'rgba(11, 14, 20, 0.72)' : '#94A3B8';
+    ctx.textAlign = 'right';
+    ctx.fillText(m.isSelf ? `${m.time} ✓✓` : m.time, bx + bubbleW - 10, cursorY + bubbleH - 13);
+
+    ctx.restore();
+    cursorY += bubbleH + Math.max(10, cardH * 0.035);
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Template 11: Trending Search Bar Typing + Featured Result Snippet
+ */
+function drawSearchBar(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const cardW = isPortrait ? w * 0.88 : w * 0.76;
+  const startX = (w - cardW) / 2;
+  const enter = easeOutCubic(segElapsed / 0.25);
+
+  const barH = Math.max(46, Math.round(cardW * (isPortrait ? 0.13 : 0.095)));
+  const barY = h * (isPortrait ? 0.23 : 0.22);
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+
+  // Top browser/engine label
+  const domainSize = Math.max(11, Math.round(cardW * 0.025));
+  ctx.font = `600 ${domainSize}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText((mg.kicker || 'google.com/search').toLowerCase(), startX + 4, barY - 10);
+
+  // Search Pill Bar
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 10;
+  drawRoundedRect(ctx, startX, barY, cardW, barH, 14);
+  ctx.fillStyle = '#141B26';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = accentColor || '#FACC15';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Magnifying Glass Icon
+  const iconR = Math.max(7, barH * 0.18);
+  const iconCx = startX + 20 + iconR;
+  const iconCy = barY + barH / 2 - 1;
+  ctx.strokeStyle = accentColor || '#FACC15';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(iconCx, iconCy, iconR, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(iconCx + iconR * 0.7, iconCy + iconR * 0.7);
+  ctx.lineTo(iconCx + iconR * 1.45, iconCy + iconR * 1.45);
+  ctx.stroke();
+
+  // Typewriter query text
+  const fullQuery = (mg.title || 'kenapa konten video cepat dilupakan?').trim();
+  const typeProg = Math.min(1, Math.max(0, (segElapsed - 0.06) / 0.85));
+  const visibleChars = Math.max(1, Math.floor(fullQuery.length * typeProg));
+  const typedText = fullQuery.slice(0, visibleChars);
+  const showCaret = Math.floor(segElapsed * 3.5) % 2 === 0 || typeProg < 1;
+
+  const queryFont = Math.max(13, Math.round(cardW * (isPortrait ? 0.042 : 0.032)));
+  ctx.font = `700 ${queryFont}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  const textX = iconCx + iconR + 16;
+  const maxQueryW = cardW - (textX - startX) - 24;
+  let displayStr = typedText;
+  while (displayStr.length > 4 && ctx.measureText(displayStr).width > maxQueryW) {
+    displayStr = displayStr.slice(1);
+  }
+  ctx.fillText(displayStr, textX, barY + barH / 2);
+
+  if (showCaret) {
+    const caretX = textX + ctx.measureText(displayStr).width + 3;
+    ctx.fillStyle = accentColor || '#FACC15';
+    ctx.fillRect(caretX, barY + barH * 0.28, 2.5, barH * 0.44);
+  }
+
+  // Featured Answer Card sliding up below search bar
+  const resultProg = easeOutBack((segElapsed - 0.55) / 0.38);
+  const resultAlpha = easeOutCubic((segElapsed - 0.55) / 0.24);
+  if (resultAlpha > 0.01) {
+    const resY = barY + barH + 18;
+    const resH = isPortrait ? h * 0.25 : h * 0.36;
+
+    ctx.save();
+    ctx.globalAlpha = resultAlpha;
+    ctx.translate(0, (1 - Math.min(1.04, resultProg)) * 20);
+
+    drawRoundedRect(ctx, startX, resY, cardW, resH, 14);
+    ctx.fillStyle = '#11161F';
+    ctx.fill();
+    ctx.strokeStyle = '#242E3F';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const pad = cardW * 0.06;
+    const badgeFont = Math.max(11, Math.round(cardW * 0.025));
+    ctx.font = `700 ${badgeFont}px "JetBrains Mono", monospace`;
+    ctx.fillStyle = '#38BDF8';
+    ctx.textBaseline = 'top';
+    ctx.fillText(
+      `HASIL TERATAS · ${(mg.metric_value || '1.4M hasil').toUpperCase()}`,
+      startX + pad,
+      resY + pad
+    );
+
+    const hlSweep = easeOutCubic((segElapsed - 0.72) / 0.5);
+    const ansFont = Math.max(16, Math.round(cardW * (isPortrait ? 0.052 : 0.04)));
+    ctx.font = `800 ${ansFont}px "Plus Jakarta Sans", sans-serif`;
+    const ansLines = wrapTextLines(
+      ctx,
+      mg.highlight_text || 'Visual statis membuat 70% penonton berhenti menonton.',
+      cardW - pad * 2,
+      2
+    );
+    const ansTop = resY + pad + badgeFont + 10;
+    ansLines.forEach((ln, idx) => {
+      const ly = ansTop + idx * (ansFont * 1.32);
+      const lw = ctx.measureText(ln).width;
+      if (idx === 0 && hlSweep > 0.02) {
+        ctx.fillStyle = accentColor || '#FACC15';
+        ctx.fillRect(startX + pad - 4, ly + ansFont * 0.08, (lw + 8) * hlSweep, ansFont * 0.95);
+        ctx.fillStyle = '#0B0E14';
+      } else {
+        ctx.fillStyle = '#F8FAFC';
+      }
+      ctx.fillText(ln, startX + pad, ly);
+    });
+
+    const subFont = Math.max(12, Math.round(cardW * (isPortrait ? 0.032 : 0.026)));
+    ctx.font = `500 ${subFont}px "DM Sans", sans-serif`;
+    ctx.fillStyle = '#94A3B8';
+    const subLines = wrapTextLines(
+      ctx,
+      mg.metric_label || 'Sisipkan perubahan visual dan motion graphic agar retensi tetap tinggi.',
+      cardW - pad * 2,
+      2
+    );
+    const subTop = ansTop + ansLines.length * (ansFont * 1.32) + 10;
+    subLines.forEach((ln, idx) => {
+      ctx.fillText(ln, startX + pad, subTop + idx * (subFont * 1.35));
+    });
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Template 12: Trending Documentary Polaroid Photo Collage + Evidence Stamp
+ */
+function drawPhotoCollage(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  accentColor: string
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const headY = h * (isPortrait ? 0.14 : 0.12);
+  const fade = easeOutCubic(segElapsed / 0.25);
+
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  const kickerSize = Math.max(11, Math.round(Math.min(w, h) * 0.022));
+  ctx.font = `700 ${kickerSize}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = accentColor || '#FACC15';
+  ctx.fillText((mg.kicker || 'ARSIP DOKUMENTER').toUpperCase(), w / 2, headY);
+
+  const titleSize = Math.max(18, Math.round(Math.min(w, h) * 0.042));
+  ctx.font = `800 ${titleSize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#F8FAFC';
+  ctx.fillText(mg.title || 'Kronologi & Bukti Lapangan', w / 2, headY + kickerSize + 6);
+  ctx.restore();
+
+  const frames = [
+    {
+      label: mg.compare_left || 'Tahap Awal',
+      delay: 0.06,
+      rot: -0.09,
+      cx: isPortrait ? w * 0.34 : w * 0.27,
+      cy: isPortrait ? h * 0.36 : h * 0.48,
+      motif: 'bars' as const,
+      tint: '#1E293B',
+      accent: '#38BDF8',
+    },
+    {
+      label: mg.compare_right || 'Dampak Akhir',
+      delay: 0.2,
+      rot: 0.08,
+      cx: isPortrait ? w * 0.67 : w * 0.73,
+      cy: isPortrait ? h * 0.42 : h * 0.5,
+      motif: 'wave' as const,
+      tint: '#172521',
+      accent: '#4ADE80',
+    },
+    {
+      label: mg.highlight_text || 'Temuan Utama',
+      delay: 0.34,
+      rot: -0.025,
+      cx: w * 0.5,
+      cy: isPortrait ? h * 0.56 : h * 0.55,
+      motif: 'focus' as const,
+      tint: '#1E1B2E',
+      accent: accentColor || '#FACC15',
+    },
+  ];
+
+  const cardW = isPortrait ? w * 0.44 : w * 0.29;
+  const cardH = cardW * 1.15;
+
+  frames.forEach((fr, idx) => {
+    const enter = easeOutBack((segElapsed - fr.delay) / 0.38);
+    const alpha = easeOutCubic((segElapsed - fr.delay) / 0.24);
+    if (alpha <= 0.01) return;
+
+    const drift = Math.sin(segElapsed * 1.6 + idx * 1.4) * 2.5;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(fr.cx, fr.cy + drift);
+    ctx.rotate(fr.rot + (1 - Math.min(1, enter)) * 0.08);
+    ctx.scale(0.82 + 0.18 * Math.min(1.04, enter), 0.82 + 0.18 * Math.min(1.04, enter));
+
+    // Polaroid paper frame
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 12;
+    drawRoundedRect(ctx, -cardW / 2, -cardH / 2, cardW, cardH, 6);
+    ctx.fillStyle = '#F3EFE6';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+
+    // Tape strip on top edge
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.72)';
+    ctx.fillRect(-cardW * 0.16, -cardH / 2 - 7, cardW * 0.32, 14);
+
+    // Photo inner box
+    const pad = cardW * 0.08;
+    const photoW = cardW - pad * 2;
+    const photoH = cardH * 0.68;
+    const px = -photoW / 2;
+    const py = -cardH / 2 + pad;
+    ctx.fillStyle = fr.tint;
+    ctx.fillRect(px, py, photoW, photoH);
+
+    // Crisp vector scene artwork inside each polaroid
+    ctx.save();
+    ctx.strokeStyle = fr.accent;
+    ctx.fillStyle = fr.accent;
+    if (fr.motif === 'bars') {
+      const bars = [0.35, 0.62, 0.48, 0.85];
+      const bw = (photoW * 0.65) / bars.length;
+      bars.forEach((bh, bi) => {
+        const bx = px + photoW * 0.175 + bi * bw * 1.05;
+        const hPx = photoH * 0.58 * bh;
+        ctx.globalAlpha = alpha * (bi === 3 ? 0.95 : 0.45);
+        ctx.fillRect(bx, py + photoH * 0.78 - hPx, bw * 0.72, hPx);
+      });
+    } else if (fr.motif === 'wave') {
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      const steps = 10;
+      for (let s = 0; s <= steps; s++) {
+        const wx = px + photoW * 0.12 + (photoW * 0.76 * s) / steps;
+        const wy = py + photoH * (0.72 - (s / steps) * 0.44 + Math.sin(s * 1.4) * 0.08);
+        if (s === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      }
+      ctx.stroke();
+    } else {
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, py + photoH * 0.48, Math.min(photoW, photoH) * 0.24, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, py + photoH * 0.48, Math.min(photoW, photoH) * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Caption under photo
+    const capFont = Math.max(10, Math.round(cardW * 0.085));
+    ctx.font = `700 ${capFont}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = '#0F172A';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const capLines = wrapTextLines(ctx, fr.label, photoW, 2);
+    const capY = py + photoH + (cardH - pad - photoH) / 2;
+    capLines.forEach((ln, li, arr) => {
+      const off = (li - (arr.length - 1) / 2) * (capFont * 1.15);
+      ctx.fillText(ln, 0, capY + off);
+    });
+
+    // Evidence stamp on last main frame
+    if (idx === 2 && segElapsed > 0.55) {
+      const stampText = (mg.metric_value || 'TERBUKTI').trim().toUpperCase().slice(0, 12);
+      const stampAlpha = easeOutCubic((segElapsed - 0.55) / 0.2);
+      ctx.save();
+      ctx.globalAlpha = stampAlpha;
+      ctx.translate(photoW * 0.18, py + photoH * 0.22);
+      ctx.rotate(-0.18);
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 2.2;
+      const stFont = Math.max(10, Math.round(cardW * 0.082));
+      ctx.font = `800 ${stFont}px "JetBrains Mono", monospace`;
+      const stW = ctx.measureText(stampText).width + 14;
+      drawRoundedRect(ctx, -stW / 2, -stFont * 0.72, stW, stFont * 1.44, 4);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FCA5A5';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(stampText, 0, 1);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  });
+}
+
 export function hasActiveMotionGraphic(seg: EditSegment | null | undefined): boolean {
   if (!seg || !seg.b_roll.needed) return false;
   const tpl = seg.b_roll.motion_graphic?.template;
@@ -1298,6 +1763,15 @@ export function drawMotionGraphicBRoll(
         break;
       case 'dashboard_mockup':
         drawDashboardMockup(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'chat_popup':
+        drawChatPopup(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'search_bar':
+        drawSearchBar(ctx, mg, segElapsed, width, height, accentColor);
+        break;
+      case 'photo_collage':
+        drawPhotoCollage(ctx, mg, segElapsed, width, height, accentColor);
         break;
     }
   } finally {

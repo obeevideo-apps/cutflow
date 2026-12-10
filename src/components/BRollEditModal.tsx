@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Check,
+  Copy,
   Film,
   Layers,
+  Loader2,
   Maximize2,
   Monitor,
   Pause,
@@ -9,7 +13,9 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -20,9 +26,15 @@ import type {
   ChartDirection,
   EditSegment,
   MotionGraphicTemplate,
+  StyleProfile,
 } from '../types/editor';
 import { clampTrackTiming, computeOverlayRectPct, formatTimecode } from '../utils/formatters';
 import { drawMotionGraphicBRoll } from '../utils/brollMotionGraphics';
+import {
+  buildDeterministicBRollPrompts,
+  PROMPT_VISUAL_MOODS,
+  type PromptVisualMood,
+} from '../utils/brollPromptBuilder';
 import type { BRollAsset } from '../utils/videoRenderer';
 
 export const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
@@ -36,6 +48,9 @@ export const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label
   { value: 'trend_chart', label: 'Grafik Tren Data' },
   { value: 'big_stat', label: 'Statistik Angka Besar' },
   { value: 'comparison_card', label: 'Kartu Perbandingan A vs B' },
+  { value: 'chat_popup', label: 'Chat Pop-Up (WA / DM)' },
+  { value: 'search_bar', label: 'Search Bar (Animasi Ketik)' },
+  { value: 'photo_collage', label: 'Kolase Foto Dokumenter' },
 ];
 
 export const CHART_DIRECTIONS: Array<{ value: ChartDirection; label: string }> = [
@@ -84,6 +99,8 @@ interface BRollEditModalProps {
   segment: EditSegment | null;
   attachedAsset?: BRollAsset;
   highlightColor?: string;
+  selectedStyle?: string;
+  styleProfile?: StyleProfile;
   defaultAspectMode?: '16:9' | '9:16';
   videoUrl?: string | null;
   onClose: () => void;
@@ -95,6 +112,8 @@ export function BRollEditModal({
   segment,
   attachedAsset,
   highlightColor = '#FACC15',
+  selectedStyle,
+  styleProfile,
   defaultAspectMode = '9:16',
   videoUrl = null,
   onClose,
@@ -110,6 +129,16 @@ export function BRollEditModal({
   const [isPlaying, setIsPlaying] = useState(true);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [previewElapsed, setPreviewElapsed] = useState(0);
+  const [modalTab, setModalTab] = useState<'editor' | 'prompts'>('editor');
+  const [promptMood, setPromptMood] = useState<PromptVisualMood>('cinematic_dark');
+  const [customIdea, setCustomIdea] = useState('');
+  const [flowPrompt, setFlowPrompt] = useState('');
+  const [geminiPrompt, setGeminiPrompt] = useState('');
+  const [suggestedStock, setSuggestedStock] = useState('');
+  const [visualTipId, setVisualTipId] = useState('');
+  const [isGeneratingPrompts, setIsGeneratingPrompts] = useState(false);
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<'flow' | 'gemini' | null>(null);
   const elapsedRef = useRef(0);
 
   useEffect(() => {
@@ -121,7 +150,24 @@ export function BRollEditModal({
     elapsedRef.current = 0;
     setPreviewElapsed(0);
     setIsPlaying(true);
+    setPromptError(null);
+    setCustomIdea('');
   }, [segment?.segment_id]);
+
+  useEffect(() => {
+    if (!segment) return;
+    const built = buildDeterministicBRollPrompts({
+      segment,
+      aspectMode: previewAspect,
+      mood: promptMood,
+      selectedStyle,
+      styleProfile,
+    });
+    setFlowPrompt(built.flowVeoPrompt);
+    setGeminiPrompt(built.geminiImagePrompt);
+    setSuggestedStock(built.stockKeywordsEn);
+    setVisualTipId(built.visualDirectionId);
+  }, [segment?.segment_id, previewAspect, promptMood, selectedStyle, styleProfile]);
 
   useEffect(() => {
     if (!segment) return;
@@ -271,28 +317,96 @@ export function BRollEditModal({
   const isOverlayMode = segment.b_roll.needed && overlay.mode === 'overlay';
   const overlayRect = computeOverlayRectPct(previewAspect, overlay);
 
-  const isThreeStep = tpl === 'checklist_steps' || tpl === 'roadmap_timeline';
+  const isThreeStep =
+    tpl === 'checklist_steps' || tpl === 'roadmap_timeline' || tpl === 'photo_collage';
+  const isChat = tpl === 'chat_popup';
+  const isSearch = tpl === 'search_bar';
+  const isCollage = tpl === 'photo_collage';
   const hasHighlightInput =
-    tpl === 'headline_highlight' || tpl === 'social_proof_card' || tpl === 'kinetic_quote';
+    tpl === 'headline_highlight' ||
+    tpl === 'social_proof_card' ||
+    tpl === 'kinetic_quote' ||
+    isSearch;
   const hasMetricInput =
     tpl === 'trend_chart' ||
     tpl === 'big_stat' ||
     tpl === 'social_proof_card' ||
-    tpl === 'dashboard_mockup';
+    tpl === 'dashboard_mockup' ||
+    isSearch;
   const hasChartDirInput = tpl === 'trend_chart' || tpl === 'dashboard_mockup';
 
   const kickerLabel =
     tpl === 'social_proof_card'
       ? 'Handle / Akun'
-      : tpl === 'dashboard_mockup'
-      ? 'Domain / Modul'
+      : tpl === 'dashboard_mockup' || isSearch
+      ? 'Domain / Sumber'
+      : isChat
+      ? 'Nama Kontak Chat'
+      : isCollage
+      ? 'Label Arsip'
       : 'Kicker / Label Atas';
   const titleLabel =
     tpl === 'social_proof_card'
       ? 'Isi Postingan'
       : tpl === 'kinetic_quote'
       ? 'Kalimat Kutipan'
+      : isSearch
+      ? 'Kata Kunci Pencarian (Ketik)'
+      : isChat
+      ? 'Topik Percakapan'
       : 'Judul / Teks Utama Kartu';
+
+  const handleCopyPrompt = async (kind: 'flow' | 'gemini', value: string) => {
+    if (!value.trim()) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedTarget(kind);
+      window.setTimeout(() => setCopiedTarget((cur) => (cur === kind ? null : cur)), 1800);
+    } catch {
+      // Fallback ignored if clipboard denied
+    }
+  };
+
+  const handleRefinePromptsWithAi = async () => {
+    setIsGeneratingPrompts(true);
+    setPromptError(null);
+    try {
+      const res = await fetch('/api/generate-broll-prompts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          transcript_excerpt: segment.transcript_excerpt,
+          caption_text: segment.caption.text,
+          visual_note: segment.b_roll.visual_note,
+          stock_search_query_en: segment.b_roll.stock_search_query_en,
+          aspect_mode: previewAspect,
+          duration_sec: brollWin.duration,
+          camera_motion: segment.camera_motion.type,
+          mood: promptMood,
+          selected_style: selectedStyle,
+          custom_idea: customIdea,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        flow_veo_prompt?: string;
+        gemini_image_prompt?: string;
+        stock_keywords_en?: string;
+        visual_direction_id?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || `Gagal meracik prompt (${res.status}).`);
+      }
+      if (data.flow_veo_prompt) setFlowPrompt(data.flow_veo_prompt);
+      if (data.gemini_image_prompt) setGeminiPrompt(data.gemini_image_prompt);
+      if (data.stock_keywords_en) setSuggestedStock(data.stock_keywords_en);
+      if (data.visual_direction_id) setVisualTipId(data.visual_direction_id);
+    } catch (err: unknown) {
+      setPromptError(err instanceof Error ? err.message : 'Gagal menghubungi layanan AI prompt.');
+    } finally {
+      setIsGeneratingPrompts(false);
+    }
+  };
 
   const updateBroll = (patch: Partial<EditSegment['b_roll']>) => {
     onUpdateSegment(segment.segment_id, (seg) => ({
@@ -569,8 +683,185 @@ export function BRollEditModal({
             </div>
           </div>
 
-          {/* RIGHT: B-Roll Overlay, Template, Text & Custom Media Controls */}
+          {/* RIGHT: Mode Tabs (Editor & Overlay vs Google Flow & Gemini Prompt Builder) */}
           <div className="space-y-3.5 min-w-0">
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0E14] border border-[#1F2735]">
+              <button
+                type="button"
+                onClick={() => setModalTab('editor')}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  modalTab === 'editor'
+                    ? 'bg-[#1D2534] text-white'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#EA580C]" />
+                Editor &amp; Overlay
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab('prompts')}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  modalTab === 'prompts'
+                    ? 'bg-[#1D2534] text-white'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#FACC15]" />
+                Prompt Google Flow &amp; Gemini
+              </button>
+            </div>
+
+            {modalTab === 'prompts' ? (
+              <div className="space-y-3">
+                {/* Mood + AI Enhance Controls */}
+                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-semibold text-white">
+                        Generator Prompt B-Roll AI
+                      </span>
+                      <p className="text-[11px] text-[#94A3B8] mt-0.5">
+                        {previewAspect} · {brollWin.duration.toFixed(1)}s · Gerak{' '}
+                        {segment.camera_motion.type}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRefinePromptsWithAi}
+                      disabled={isGeneratingPrompts}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      {isGeneratingPrompts ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      {isGeneratingPrompts ? 'Meracik...' : 'Perkaya via AI'}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {PROMPT_VISUAL_MOODS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setPromptMood(m.id)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                          promptMood === m.id
+                            ? 'border-[#EA580C] bg-[#EA580C]/15 text-white'
+                            : 'border-[#242E3F] bg-[#11161F] text-[#94A3B8] hover:text-white'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">
+                      Arahan Visual Tambahan (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={customIdea}
+                      onChange={(e) => setCustomIdea(e.target.value)}
+                      placeholder="Contoh: close-up tangan mengetik laptop di meja gelap dengan cahaya lampu meja hangat"
+                      className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                    />
+                  </div>
+
+                  {promptError && (
+                    <div className="flex items-start gap-2 rounded border border-[#7F1D1D] bg-[#450A0A]/50 px-2.5 py-2 text-[11px] text-[#FECACA]">
+                      <AlertCircle className="w-3.5 h-3.5 text-[#F87171] shrink-0 mt-0.5" />
+                      <span>{promptError}</span>
+                    </div>
+                  )}
+
+                  {visualTipId && (
+                    <p className="text-[11px] text-[#94A3B8] border-t border-[#1F2735] pt-2">
+                      {visualTipId}
+                    </p>
+                  )}
+                </div>
+
+                {/* Box 1: Google Flow / Veo Video Prompt */}
+                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Prompt Video — Google Flow (Veo)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPrompt('flow', flowPrompt)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#E2E8F0] hover:text-white transition-colors cursor-pointer"
+                    >
+                      {copiedTarget === 'flow' ? (
+                        <Check className="w-3 h-3 text-[#4ADE80]" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-[#EA580C]" />
+                      )}
+                      {copiedTarget === 'flow' ? 'Tersalin!' : 'Salin Prompt Flow'}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={flowPrompt}
+                    onChange={(e) => setFlowPrompt(e.target.value)}
+                    className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-2 text-xs text-[#F1F5F9] leading-relaxed focus:outline-none focus:border-[#EA580C]"
+                  />
+                </div>
+
+                {/* Box 2: Gemini Image Prompt */}
+                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Prompt Gambar / Ilustrasi — Gemini
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyPrompt('gemini', geminiPrompt)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#38BDF8] text-[11px] font-medium text-[#E2E8F0] hover:text-white transition-colors cursor-pointer"
+                    >
+                      {copiedTarget === 'gemini' ? (
+                        <Check className="w-3 h-3 text-[#4ADE80]" />
+                      ) : (
+                        <Copy className="w-3 h-3 text-[#38BDF8]" />
+                      )}
+                      {copiedTarget === 'gemini' ? 'Tersalin!' : 'Salin Prompt Gemini'}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={geminiPrompt}
+                    onChange={(e) => setGeminiPrompt(e.target.value)}
+                    className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-2 text-xs text-[#F1F5F9] leading-relaxed focus:outline-none focus:border-[#38BDF8]"
+                  />
+                </div>
+
+                {/* Apply suggested stock keywords */}
+                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <span className="block text-[10px] text-[#94A3B8]">
+                      Kata Kunci Stok Disarankan (EN)
+                    </span>
+                    <span className="block text-xs font-mono text-white truncate">
+                      {suggestedStock}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateBroll({ needed: true, stock_search_query_en: suggestedStock })
+                    }
+                    className="px-2.5 py-1.5 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    Pakai ke Segmen
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
             {/* 1. Overlay Mode & Framing Controls */}
             <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -720,6 +1011,8 @@ export function BRollEditModal({
                       <label className="block text-[11px] text-[#94A3B8] mb-1">
                         {tpl === 'kinetic_quote'
                           ? 'Frasa Blok Highlight'
+                          : isSearch
+                          ? 'Hasil Teratas / Jawaban Sorotan'
                           : 'Teks Sorotan / Stabilo Kuning'}
                       </label>
                       <input
@@ -736,19 +1029,23 @@ export function BRollEditModal({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
-                          {tpl === 'social_proof_card' ? 'Angka Viral' : 'Angka / Metrik'}
+                          {tpl === 'social_proof_card'
+                            ? 'Angka Viral'
+                            : isSearch
+                            ? 'Badge Jumlah Hasil'
+                            : 'Angka / Metrik'}
                         </label>
                         <input
                           type="text"
                           value={mg.metric_value}
                           onChange={(e) => updateMg({ metric_value: e.target.value })}
-                          placeholder="+240% / 24.8K"
+                          placeholder={isSearch ? '1.4M hasil' : '+240% / 24.8K'}
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
-                          Keterangan Metrik
+                          {isSearch ? 'Cuplikan Deskripsi' : 'Keterangan Metrik'}
                         </label>
                         <input
                           type="text"
@@ -805,44 +1102,113 @@ export function BRollEditModal({
                     </div>
                   )}
 
-                  {isThreeStep && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {isChat && (
+                    <div className="space-y-2.5">
                       <div>
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
-                          {tpl === 'roadmap_timeline' ? 'Tahap 01' : 'Poin 1'}
+                          Pesan Masuk (Balon Kiri)
                         </label>
                         <input
                           type="text"
                           value={mg.compare_left}
                           onChange={(e) => updateMg({ compare_left: e.target.value })}
-                          placeholder="Langkah pertama..."
+                          placeholder="Pesan pertanyaan..."
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
-                          {tpl === 'roadmap_timeline' ? 'Tahap 02 (Sorotan)' : 'Poin 2 (Sorotan)'}
+                          Balasan Utama (Balon Kanan · Sorot)
                         </label>
                         <input
                           type="text"
                           value={mg.highlight_text}
                           onChange={(e) => updateMg({ highlight_text: e.target.value })}
-                          placeholder="Langkah kedua..."
+                          placeholder="Jawaban utama..."
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
-                          {tpl === 'roadmap_timeline' ? 'Tahap 03' : 'Poin 3'}
+                          Balasan Penutup (Opsional)
                         </label>
                         <input
                           type="text"
                           value={mg.compare_right}
                           onChange={(e) => updateMg({ compare_right: e.target.value })}
-                          placeholder="Langkah ketiga..."
+                          placeholder="Respons lanjutan..."
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {isThreeStep && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] text-[#94A3B8] mb-1">
+                            {tpl === 'roadmap_timeline'
+                              ? 'Tahap 01'
+                              : isCollage
+                              ? 'Label Foto Kiri'
+                              : 'Poin 1'}
+                          </label>
+                          <input
+                            type="text"
+                            value={mg.compare_left}
+                            onChange={(e) => updateMg({ compare_left: e.target.value })}
+                            placeholder="Langkah pertama..."
+                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#94A3B8] mb-1">
+                            {tpl === 'roadmap_timeline'
+                              ? 'Tahap 02 (Sorotan)'
+                              : isCollage
+                              ? 'Label Foto Utama'
+                              : 'Poin 2 (Sorotan)'}
+                          </label>
+                          <input
+                            type="text"
+                            value={mg.highlight_text}
+                            onChange={(e) => updateMg({ highlight_text: e.target.value })}
+                            placeholder="Langkah kedua..."
+                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#94A3B8] mb-1">
+                            {tpl === 'roadmap_timeline'
+                              ? 'Tahap 03'
+                              : isCollage
+                              ? 'Label Foto Kanan'
+                              : 'Poin 3'}
+                          </label>
+                          <input
+                            type="text"
+                            value={mg.compare_right}
+                            onChange={(e) => updateMg({ compare_right: e.target.value })}
+                            placeholder="Langkah ketiga..."
+                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                          />
+                        </div>
+                      </div>
+                      {isCollage && (
+                        <div>
+                          <label className="block text-[11px] text-[#94A3B8] mb-1">
+                            Teks Stempel Bukti (Misal TERBUKTI / +320%)
+                          </label>
+                          <input
+                            type="text"
+                            value={mg.metric_value}
+                            onChange={(e) => updateMg({ metric_value: e.target.value })}
+                            placeholder="TERBUKTI"
+                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-[#FCA5A5] focus:outline-none focus:border-[#EA580C]"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -927,6 +1293,8 @@ export function BRollEditModal({
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
         </div>
 

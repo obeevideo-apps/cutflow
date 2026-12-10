@@ -2122,6 +2122,8 @@ export default function App() {
         segment={brollModalSegment}
         attachedAsset={brollModalSegment ? brollAssets[brollModalSegment.segment_id] : undefined}
         highlightColor={plan?.style_profile?.highlight_color || '#FACC15'}
+        selectedStyle={plan?.selected_style}
+        styleProfile={plan?.style_profile}
         videoUrl={videoUrl}
         onClose={() => setBrollModalSegmentId(null)}
         onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}

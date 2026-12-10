@@ -2247,7 +2247,7 @@ export function TimelineWorkbench({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2 rounded-md border border-[#1F2735] bg-[#0B0E14] px-2.5 py-2">
                     <span className="text-[11px] text-[#94A3B8]">
-                      Klik ganda blok B-Roll di Timeline untuk editor + Preview Loop
+                      Klik ganda blok B-Roll di Timeline untuk editor, Loop &amp; Prompt Flow/Gemini
                     </span>
                     <button
                       type="button"
@@ -2255,7 +2255,7 @@ export function TimelineWorkbench({
                       className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#EA580C] hover:bg-[#F97316] text-[10px] font-semibold text-white shrink-0 cursor-pointer"
                     >
                       <Play className="w-2.5 h-2.5" />
-                      Preview &amp; Edit
+                      Preview &amp; Prompt AI
                     </button>
                   </div>
 
@@ -2265,29 +2265,45 @@ export function TimelineWorkbench({
                 selectedSegment.b_roll.motion_graphic.template !== 'none' && (() => {
                   const mg = selectedSegment.b_roll.motion_graphic;
                   const tpl = mg.template;
-                  const isThreeStep = tpl === 'checklist_steps' || tpl === 'roadmap_timeline';
+                  const isThreeStep =
+                    tpl === 'checklist_steps' ||
+                    tpl === 'roadmap_timeline' ||
+                    tpl === 'photo_collage';
+                  const isChat = tpl === 'chat_popup';
+                  const isSearch = tpl === 'search_bar';
+                  const isCollage = tpl === 'photo_collage';
                   const hasHighlightInput =
                     tpl === 'headline_highlight' ||
                     tpl === 'social_proof_card' ||
-                    tpl === 'kinetic_quote';
+                    tpl === 'kinetic_quote' ||
+                    isSearch;
                   const hasMetricInput =
                     tpl === 'trend_chart' ||
                     tpl === 'big_stat' ||
                     tpl === 'social_proof_card' ||
-                    tpl === 'dashboard_mockup';
+                    tpl === 'dashboard_mockup' ||
+                    isSearch;
                   const hasChartDirInput = tpl === 'trend_chart' || tpl === 'dashboard_mockup';
 
                   const kickerLabel =
                     tpl === 'social_proof_card'
                       ? 'Handle / Akun'
-                      : tpl === 'dashboard_mockup'
-                      ? 'Domain / Modul'
+                      : tpl === 'dashboard_mockup' || isSearch
+                      ? 'Domain / Sumber'
+                      : isChat
+                      ? 'Nama Kontak Chat'
+                      : isCollage
+                      ? 'Label Arsip'
                       : 'Kicker';
                   const titleLabel =
                     tpl === 'social_proof_card'
                       ? 'Isi Postingan'
                       : tpl === 'kinetic_quote'
                       ? 'Kalimat Kutipan'
+                      : isSearch
+                      ? 'Kata Kunci Pencarian'
+                      : isChat
+                      ? 'Topik Percakapan'
                       : 'Judul Kartu';
 
                   const updateMg = (patch: Partial<BRollMotionGraphic>) =>
@@ -2318,6 +2334,10 @@ export function TimelineWorkbench({
                                 ? '@creator.id'
                                 : tpl === 'dashboard_mockup'
                                 ? 'analytics.app'
+                                : isSearch
+                                ? 'google.com/search'
+                                : isChat
+                                ? 'Klien Bisnis'
                                 : 'DATA PASAR'
                             }
                             className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
@@ -2342,6 +2362,8 @@ export function TimelineWorkbench({
                           <label className="block text-[10px] text-[#94A3B8] mb-1">
                             {tpl === 'kinetic_quote'
                               ? 'Frasa Blok Highlight'
+                              : isSearch
+                              ? 'Hasil Teratas / Jawaban'
                               : 'Teks Sorotan / Stabilo'}
                           </label>
                           <input
@@ -2358,19 +2380,23 @@ export function TimelineWorkbench({
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
-                              {tpl === 'social_proof_card' ? 'Angka Viral' : 'Angka / Metrik'}
+                              {tpl === 'social_proof_card'
+                                ? 'Angka Viral'
+                                : isSearch
+                                ? 'Badge Jumlah Hasil'
+                                : 'Angka / Metrik'}
                             </label>
                             <input
                               type="text"
                               value={mg.metric_value}
                               onChange={(e) => updateMg({ metric_value: e.target.value })}
-                              placeholder="+240% / 24.8K"
+                              placeholder={isSearch ? '1.4M hasil' : '+240% / 24.8K'}
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
-                              Keterangan Metrik
+                              {isSearch ? 'Cuplikan Deskripsi' : 'Keterangan Metrik'}
                             </label>
                             <input
                               type="text"
@@ -2427,11 +2453,56 @@ export function TimelineWorkbench({
                         </div>
                       )}
 
+                      {isChat && (
+                        <div className="space-y-2">
+                          <div>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              Pesan Masuk (Balon Kiri)
+                            </label>
+                            <input
+                              type="text"
+                              value={mg.compare_left}
+                              onChange={(e) => updateMg({ compare_left: e.target.value })}
+                              placeholder="Pertanyaan klien..."
+                              className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              Balasan Utama (Balon Kanan · Sorot)
+                            </label>
+                            <input
+                              type="text"
+                              value={mg.highlight_text}
+                              onChange={(e) => updateMg({ highlight_text: e.target.value })}
+                              placeholder="Jawaban utama..."
+                              className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              Balasan Penutup (Opsional)
+                            </label>
+                            <input
+                              type="text"
+                              value={mg.compare_right}
+                              onChange={(e) => updateMg({ compare_right: e.target.value })}
+                              placeholder="Respons lanjutan..."
+                              className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                            />
+                          </div>
+                        </div>
+                      )}
+
                       {isThreeStep && (
                         <div className="space-y-2">
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
-                              {tpl === 'roadmap_timeline' ? 'Tahap 01' : 'Poin 1'}
+                              {tpl === 'roadmap_timeline'
+                                ? 'Tahap 01'
+                                : isCollage
+                                ? 'Label Foto Kiri'
+                                : 'Poin 1'}
                             </label>
                             <input
                               type="text"
@@ -2443,7 +2514,11 @@ export function TimelineWorkbench({
                           </div>
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
-                              {tpl === 'roadmap_timeline' ? 'Tahap 02 (Sorotan)' : 'Poin 2 (Sorotan)'}
+                              {tpl === 'roadmap_timeline'
+                                ? 'Tahap 02 (Sorotan)'
+                                : isCollage
+                                ? 'Label Foto Utama'
+                                : 'Poin 2 (Sorotan)'}
                             </label>
                             <input
                               type="text"
@@ -2455,7 +2530,11 @@ export function TimelineWorkbench({
                           </div>
                           <div>
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
-                              {tpl === 'roadmap_timeline' ? 'Tahap 03' : 'Poin 3'}
+                              {tpl === 'roadmap_timeline'
+                                ? 'Tahap 03'
+                                : isCollage
+                                ? 'Label Foto Kanan'
+                                : 'Poin 3'}
                             </label>
                             <input
                               type="text"
@@ -2465,6 +2544,20 @@ export function TimelineWorkbench({
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>
+                          {isCollage && (
+                            <div>
+                              <label className="block text-[10px] text-[#94A3B8] mb-1">
+                                Teks Stempel Bukti
+                              </label>
+                              <input
+                                type="text"
+                                value={mg.metric_value}
+                                onChange={(e) => updateMg({ metric_value: e.target.value })}
+                                placeholder="TERBUKTI"
+                                className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs font-mono text-[#FCA5A5] focus:outline-none focus:border-[#EA580C]"
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
