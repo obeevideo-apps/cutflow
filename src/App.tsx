@@ -22,6 +22,8 @@ import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
 import { TimelineWorkbench, type TimelineTrackType } from './components/TimelineWorkbench';
 import { BRollEditModal } from './components/BRollEditModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
 import {
   clampTrackTiming,
@@ -1465,8 +1467,9 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Single Primary Action */}
-        <div className="shrink-0 flex items-center">
+        {/* Zone 3: Install App & Primary Action */}
+        <div className="shrink-0 flex items-center gap-2">
+          <PWAInstallButton />
           {plan ? (
             <button
               type="button"
@@ -2012,6 +2015,8 @@ export default function App() {
         onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}
         onAttachBroll={handleAttachBroll}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

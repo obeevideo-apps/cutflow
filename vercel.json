@@ -8,9 +8,24 @@
       "maxDuration": 60
     }
   },
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/((?!api/|assets/|sw\\.js|registerSW\\.js|workbox-|manifest\\.webmanifest|favicon\\.ico|apple-touch-icon\\.png|icon\\.svg|pwa-).*)",
       "destination": "/index.html"
     }
   ]
