@@ -71,11 +71,28 @@ function drawEditorialGridBackdrop(
 ) {
   if (activeOverlayBackdrop) {
     ctx.save();
-    drawRoundedRect(ctx, 1, 1, w - 2, h - 2, 16);
-    ctx.fillStyle = 'rgba(11, 15, 23, 0.74)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1.5;
+    drawRoundedRect(ctx, 0, 0, w, h, 14);
+    ctx.clip();
+
+    const ovGrad = ctx.createLinearGradient(0, 0, w, h);
+    ovGrad.addColorStop(0, '#0C111B');
+    ovGrad.addColorStop(1, '#070A10');
+    ctx.fillStyle = ovGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    const gridStep = Math.max(18, Math.round(Math.min(w, h) * 0.085));
+    const drift = (segElapsed * 12) % gridStep;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = -gridStep + drift; x < w + gridStep; x += gridStep) {
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+    }
+    for (let y = -gridStep + drift; y < h + gridStep; y += gridStep) {
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+    }
     ctx.stroke();
     ctx.restore();
     return;

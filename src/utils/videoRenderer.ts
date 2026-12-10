@@ -755,6 +755,19 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.restore();
           }
 
+          if (flashWhiteAlpha > 0.01) {
+            ctx.fillStyle = `rgba(255, 255, 255, ${flashWhiteAlpha.toFixed(3)})`;
+            ctx.fillRect(0, 0, width, height);
+          }
+
+          // Measured contrast scrim behind floating overlays so captions stay legible without dimming overlays
+          const scrim = ctx.createLinearGradient(0, 0, 0, height);
+          scrim.addColorStop(0, useFullscreenMg ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.22)');
+          scrim.addColorStop(0.5, useFullscreenMg ? 'rgba(0, 0, 0, 0.05)' : 'rgba(0, 0, 0, 0.18)');
+          scrim.addColorStop(1, useFullscreenMg ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.68)');
+          ctx.fillStyle = scrim;
+          ctx.fillRect(0, 0, width, height);
+
           // Floating Overlay B-Roll Layer (PIP / Card floating over main footage)
           if (activeSeg && isOverlayMode && brollWin) {
             const brollElapsed = Math.max(0, segElapsed - brollWin.offset);
@@ -803,26 +816,13 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
                 drawCover(ctx, overlayMedia, ow, oh);
                 ctx.filter = 'none';
                 ctx.restore();
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-                ctx.lineWidth = 2;
-                ctx.stroke();
               }
             }
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+            ctx.lineWidth = 2;
+            ctx.stroke();
             ctx.restore();
           }
-
-          if (flashWhiteAlpha > 0.01) {
-            ctx.fillStyle = `rgba(255, 255, 255, ${flashWhiteAlpha.toFixed(3)})`;
-            ctx.fillRect(0, 0, width, height);
-          }
-
-          // Measured contrast scrim so captions stay legible on bright frames
-          const scrim = ctx.createLinearGradient(0, 0, 0, height);
-          scrim.addColorStop(0, useFullscreenMg ? 'rgba(0, 0, 0, 0.06)' : 'rgba(0, 0, 0, 0.22)');
-          scrim.addColorStop(0.5, useFullscreenMg ? 'rgba(0, 0, 0, 0.05)' : 'rgba(0, 0, 0, 0.18)');
-          scrim.addColorStop(1, useFullscreenMg ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.68)');
-          ctx.fillStyle = scrim;
-          ctx.fillRect(0, 0, width, height);
 
           // Burn-in dynamic caption (<=4 words) inside caption timing window
           if (activeSeg && captionActiveNow && captionWin) {

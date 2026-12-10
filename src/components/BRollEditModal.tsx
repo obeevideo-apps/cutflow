@@ -61,7 +61,7 @@ export function ensureOverlayConfig(seg: EditSegment): BRollOverlayConfig {
       mode: 'fullscreen',
       position: 'top_center',
       scale: 0.56,
-      opacity: 0.96,
+      opacity: 1,
     }
   );
 }

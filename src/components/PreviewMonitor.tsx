@@ -383,6 +383,7 @@ export function PreviewMonitor({
     if (customLayer) {
       if (brollActiveNow && attached) {
         customLayer.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
+        customLayer.style.zIndex = isOverlayMode ? '10' : '0';
         customLayer.style.pointerEvents = 'auto';
       } else {
         customLayer.style.opacity = '0';
@@ -393,6 +394,7 @@ export function PreviewMonitor({
     if (demoBroll) {
       if (hasStockDemo) {
         demoBroll.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
+        demoBroll.style.zIndex = isOverlayMode ? '10' : '0';
         demoBroll.style.pointerEvents = 'auto';
       } else {
         demoBroll.style.opacity = '0';
@@ -439,8 +441,9 @@ export function PreviewMonitor({
         canvas.style.width = `${rect.widthPct}%`;
         canvas.style.height = `${rect.heightPct}%`;
         canvas.style.borderRadius = '12px';
-        canvas.style.border = '1px solid rgba(255, 255, 255, 0.22)';
-        canvas.style.boxShadow = '0 16px 38px rgba(0, 0, 0, 0.58)';
+        canvas.style.border = '1px solid rgba(255, 255, 255, 0.24)';
+        canvas.style.boxShadow = '0 16px 38px rgba(0, 0, 0, 0.65)';
+        canvas.style.zIndex = '10';
       } else {
         canvas.style.left = '0%';
         canvas.style.top = '0%';
@@ -449,10 +452,12 @@ export function PreviewMonitor({
         canvas.style.borderRadius = '0px';
         canvas.style.border = 'none';
         canvas.style.boxShadow = 'none';
+        canvas.style.zIndex = '0';
       }
 
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      ctx.clearRect(0, 0, targetW, targetH);
 
       const currentPlan = planRef.current;
       const preset = STYLE_PRESETS.find((p) => p.id === currentPlan?.selected_style);
@@ -1276,8 +1281,8 @@ export function PreviewMonitor({
               }
               className={
                 isActiveOverlayMode
-                  ? 'absolute overflow-hidden rounded-xl border border-white/25 shadow-2xl cursor-pointer'
-                  : 'absolute inset-0 cursor-pointer'
+                  ? 'absolute z-10 overflow-hidden rounded-xl border border-white/25 bg-[#0B0E14] shadow-2xl cursor-pointer'
+                  : 'absolute inset-0 z-0 cursor-pointer'
               }
             >
               {brollImgError ? (
@@ -1322,8 +1327,8 @@ export function PreviewMonitor({
               }}
               className={
                 isActiveOverlayMode
-                  ? 'absolute overflow-hidden rounded-xl border border-white/25 shadow-2xl cursor-pointer bg-[#0B0E14]'
-                  : 'absolute inset-0 cursor-pointer'
+                  ? 'absolute z-10 overflow-hidden rounded-xl border border-white/25 shadow-2xl cursor-pointer bg-[#0B0E14]'
+                  : 'absolute inset-0 z-0 cursor-pointer'
               }
             >
               {attachedBroll.kind === 'video' ? (
@@ -1361,19 +1366,19 @@ export function PreviewMonitor({
           <div
             ref={glitchOverlayRef}
             style={{ opacity: 0 }}
-            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-transparent via-[#EA580C]/40 to-[#38BDF8]/30 mix-blend-screen"
+            className="pointer-events-none absolute inset-0 z-[2] bg-gradient-to-b from-transparent via-[#EA580C]/40 to-[#38BDF8]/30 mix-blend-screen"
           />
 
           {/* Pure GPU opacity-only CapCut White Flash Transition Overlay */}
           <div
             ref={flashOverlayRef}
             style={{ opacity: 0 }}
-            className="pointer-events-none absolute inset-0 bg-white"
+            className="pointer-events-none absolute inset-0 z-[2] bg-white"
           />
 
-          {/* Measured Scrim for Caption Contrast */}
+          {/* Measured Scrim for Caption Contrast (placed behind floating B-Roll overlays so overlays stay 100% opaque & vivid) */}
           <div
-            className={`pointer-events-none absolute inset-0 bg-gradient-to-t ${
+            className={`pointer-events-none absolute inset-0 z-[1] bg-gradient-to-t ${
               hasMotionGraphicVisible && !isActiveOverlayMode
                 ? 'from-black/55 via-transparent to-transparent'
                 : 'from-black/75 via-black/20 to-black/30'
@@ -1386,7 +1391,7 @@ export function PreviewMonitor({
               ref={brollCueBannerRef}
               onDoubleClick={() => onDoubleClickBroll?.(activeSegment.segment_id)}
               title="Klik ganda untuk edit detail & overlay B-Roll"
-              className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0B0E14]/90 border border-white/10 cursor-pointer"
+              className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0B0E14]/90 border border-white/10 cursor-pointer"
             >
               <div className="min-w-0">
                 <p className="text-[11px] font-medium text-[#94A3B8]">
@@ -1413,7 +1418,7 @@ export function PreviewMonitor({
           {activeSegment && (
             <div
               ref={captionLayerRef}
-              className={`pointer-events-none absolute inset-0 flex justify-center transition-opacity duration-75 ${captionPositionClass}`}
+              className={`pointer-events-none absolute inset-0 z-20 flex justify-center transition-opacity duration-75 ${captionPositionClass}`}
             >
               {renderStyledCaption(activeSegment)}
             </div>
@@ -1421,7 +1426,7 @@ export function PreviewMonitor({
 
           {/* Safe-Zone Guide Overlay (Preview-only, never burned into render export) */}
           {showSafeZone && (
-            <div className="pointer-events-none absolute inset-0 z-10">
+            <div className="pointer-events-none absolute inset-0 z-30">
               {aspectMode === '9:16' ? (
                 <div className="absolute top-[11%] bottom-[22%] left-[7%] right-[16%] border border-dashed border-[#38BDF8]/75 rounded-md">
                   <span className="absolute -top-4 left-1 text-[9px] font-mono text-[#7DD3FC] bg-black/75 px-1 rounded">

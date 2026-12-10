@@ -88,7 +88,7 @@ export function computeOverlayRectPct(
   overlay?: BRollOverlayConfig
 ): { leftPct: number; topPct: number; widthPct: number; heightPct: number; opacity: number } {
   const scale = Math.min(0.88, Math.max(0.35, overlay?.scale ?? 0.56));
-  const opacity = Math.min(1, Math.max(0.25, overlay?.opacity ?? 0.96));
+  const opacity = Math.min(1, Math.max(0.25, overlay?.opacity ?? 1));
   const pos = overlay?.position || 'top_center';
 
   const widthPct = scale * 100;
@@ -255,7 +255,7 @@ export function applyStylePresetToPlan(plan: EditingPlan, styleId: string): Edit
           mode: 'overlay',
           position: nextBroll.overlay?.position || 'top_center',
           scale: nextBroll.overlay?.scale ?? 0.56,
-          opacity: nextBroll.overlay?.opacity ?? 0.96,
+          opacity: nextBroll.overlay?.opacity ?? 1,
         };
       }
       nextTransition = 'none';
