@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Upload, FileVideo, X, Sparkles, FileText, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
-import { STYLE_PRESETS, SAMPLE_BRIEFS } from '../types/editor';
+import { Upload, FileVideo, X, Sparkles, FileText, Loader2, ChevronDown, ChevronUp, Lock, Wand2 } from 'lucide-react';
+import { PROMPT_DIRECTOR_CHIPS, STYLE_PRESETS, SAMPLE_BRIEFS } from '../types/editor';
 import { formatFileSize, formatTimecode } from '../utils/formatters';
 
 export type InputMode = 'video' | 'transcript';
@@ -26,6 +26,9 @@ interface StudioSidebarProps {
   onAnalyze: () => void;
   onLoadSampleBrief: (briefId: string) => void;
   hasPlan?: boolean;
+  audioLock?: boolean;
+  onAudioLockChange?: (locked: boolean) => void;
+  onApplyStyleInstant?: () => void;
   hiddenInWorkspace?: boolean;
   embeddedInSplit?: boolean;
 }
@@ -51,6 +54,9 @@ export function StudioSidebar({
   onAnalyze,
   onLoadSampleBrief,
   hasPlan = false,
+  audioLock = true,
+  onAudioLockChange,
+  onApplyStyleInstant,
   hiddenInWorkspace = false,
   embeddedInSplit = false,
 }: StudioSidebarProps) {
@@ -377,13 +383,13 @@ export function StudioSidebar({
           )}
         </div>
 
-        {/* Optional Director Notes */}
+        {/* Optional Director Notes & Quick Prompt-Director Chips */}
         <div>
           <label
             htmlFor="cf-notes"
             className="block text-xs font-medium text-[#94A3B8] mb-1.5"
           >
-            Catatan Arahan Tambahan (Opsional)
+            Catatan Arahan Sutradara (Opsional)
           </label>
           <input
             id="cf-notes"
@@ -393,15 +399,73 @@ export function StudioSidebar({
             placeholder="Misal: tonjolkan angka, lebih banyak B-Roll produk"
             className="w-full rounded-lg border border-[#1F2735] bg-[#0B0E14] px-3 py-2 text-xs text-[#F1F5F9] placeholder-[#475569] focus:outline-none focus:border-[#EA580C]"
           />
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {PROMPT_DIRECTOR_CHIPS.map((chip) => {
+              const isAdded = directorNotes.includes(chip.directive);
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => {
+                    if (isAdded) {
+                      const next = directorNotes
+                        .replace(chip.directive, '')
+                        .replace(/\s{2,}/g, ' ')
+                        .trim();
+                      onDirectorNotesChange(next);
+                    } else {
+                      const next = directorNotes.trim()
+                        ? `${directorNotes.trim()} ${chip.directive}`
+                        : chip.directive;
+                      onDirectorNotesChange(next);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded border text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    isAdded
+                      ? 'border-[#EA580C] bg-[#EA580C]/15 text-[#FDBA74]'
+                      : 'border-[#1F2735] bg-[#0B0E14] text-[#94A3B8] hover:border-[#334155] hover:text-white'
+                  }`}
+                >
+                  {isAdded ? `✓ ${chip.label}` : `+ ${chip.label}`}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Pinned Primary Analyze Action */}
+      {/* Pinned Primary Analyze & Audio-Locked Re-Style Actions */}
       <div
         className={`${
           showMobileContent ? 'block' : 'hidden lg:block'
-        } p-3.5 sm:p-4 border-t border-[#1F2735] bg-[#11161F]`}
+        } p-3.5 sm:p-4 border-t border-[#1F2735] bg-[#11161F] space-y-2`}
       >
+        {hasPlan && (
+          <div className="flex items-center justify-between gap-2 pb-1">
+            <label className="flex items-center gap-1.5 text-[11px] text-[#CBD5E1] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={audioLock}
+                onChange={(e) => onAudioLockChange?.(e.target.checked)}
+                className="accent-[#EA580C] cursor-pointer"
+              />
+              <Lock className="w-3 h-3 text-[#EA580C]" />
+              <span>Kunci Audio &amp; Timing</span>
+            </label>
+            {onApplyStyleInstant && (
+              <button
+                type="button"
+                onClick={onApplyStyleInstant}
+                disabled={isAnalyzing}
+                title="Terapkan preset gaya ke timeline yang ada secara instan tanpa memanggil AI"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#38BDF8] hover:text-[#7DD3FC] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <Wand2 className="w-3 h-3" />
+                Terapkan Instan
+              </button>
+            )}
+          </div>
+        )}
         <button
           type="button"
           onClick={onAnalyze}
@@ -416,7 +480,7 @@ export function StudioSidebar({
           ) : (
             <>
               <Sparkles className="w-4 h-4" />
-              Analisis & Buat JSON
+              {hasPlan && audioLock ? 'Re-Direct AI (Audio Lock)' : 'Analisis & Buat JSON'}
             </>
           )}
         </button>

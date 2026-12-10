@@ -93,6 +93,11 @@ interface TimelineWorkbenchProps {
   onUndo: () => void;
   onRedo: () => void;
   onApplyCaptionPositionToAll: (position: CaptionPosition) => void;
+  onApplyCaptionStyleToAll?: (
+    caption: Pick<EditSegment['caption'], 'position' | 'box_style' | 'animation' | 'font_scale'>
+  ) => void;
+  onApplyTransitionToAll?: (transition: TransitionType) => void;
+  onApplyBrollModeToAll?: (mode: 'fullscreen' | 'overlay') => void;
   brollAssets: Record<number, BRollAsset>;
   onAttachBroll: (segmentId: number, file: File | null) => void;
   bgmName?: string | null;
@@ -173,6 +178,9 @@ export function TimelineWorkbench({
   onUndo,
   onRedo,
   onApplyCaptionPositionToAll,
+  onApplyCaptionStyleToAll,
+  onApplyTransitionToAll,
+  onApplyBrollModeToAll,
   brollAssets,
   onAttachBroll,
   bgmName,
@@ -1063,6 +1071,18 @@ export function TimelineWorkbench({
                   />
                 </div>
               </div>
+
+              <label className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2735] text-[11px] text-[#CBD5E1] cursor-pointer">
+                <span>Auto-Ducking BGM (kecilkan musik otomatis saat pembicara bicara)</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(audioMix.autoDucking)}
+                  onChange={(e) =>
+                    onAudioMixChange({ ...audioMix, autoDucking: e.target.checked })
+                  }
+                  className="accent-[#22C55E] cursor-pointer shrink-0"
+                />
+              </label>
             </div>
 
             {/* Color Filter & Grading Card */}
@@ -1429,13 +1449,31 @@ export function TimelineWorkbench({
                   />
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
-                className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
-              >
-                Terapkan posisi ({selectedSegment.caption.position}) ke semua segmen
-              </button>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
+                  className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
+                >
+                  Terapkan posisi ({selectedSegment.caption.position}) ke semua
+                </button>
+                {onApplyCaptionStyleToAll && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onApplyCaptionStyleToAll({
+                        position: selectedSegment.caption.position,
+                        box_style: selectedSegment.caption.box_style,
+                        animation: selectedSegment.caption.animation,
+                        font_scale: selectedSegment.caption.font_scale,
+                      })
+                    }
+                    className="text-left text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer"
+                  >
+                    Terapkan gaya penuh ke semua
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Camera Motion & Transition Controls */}
@@ -1528,6 +1566,15 @@ export function TimelineWorkbench({
               <p className="text-[11px] text-[#94A3B8] leading-snug">
                 {selectedSegment.camera_motion.trigger_reason}
               </p>
+              {onApplyTransitionToAll && (
+                <button
+                  type="button"
+                  onClick={() => onApplyTransitionToAll(selectedSegment.transition || 'none')}
+                  className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
+                >
+                  Terapkan transisi ({selectedSegment.transition || 'none'}) ke semua segmen
+                </button>
+              )}
             </div>
 
             {/* B-Roll & Motion Graphic Controls (Double-click for Quick Pop-up Editor) */}
@@ -1635,6 +1682,26 @@ export function TimelineWorkbench({
                         </button>
                       </div>
                     </div>
+
+                    {onApplyBrollModeToAll && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[#1F2735]">
+                        <button
+                          type="button"
+                          onClick={() => onApplyBrollModeToAll('overlay')}
+                          className="text-[10px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
+                        >
+                          Semua B-Roll: Overlay
+                        </button>
+                        <span className="text-[#334155]" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => onApplyBrollModeToAll('fullscreen')}
+                          className="text-[10px] font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer"
+                        >
+                          Semua B-Roll: Penuh
+                        </button>
+                      </div>
+                    )}
 
                     {overlay.mode === 'overlay' && (
                       <div className="space-y-2 pt-1.5 border-t border-[#1F2735]">

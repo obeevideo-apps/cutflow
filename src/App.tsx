@@ -17,6 +17,7 @@ import {
   type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
+  type TransitionType,
 } from './types/editor';
 import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
@@ -26,6 +27,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
 import {
+  applyStylePresetToPlan,
   clampTrackTiming,
   normalizeTrackTiming,
   recalculateSegmentTimeline,
@@ -77,6 +79,7 @@ const DEFAULT_AUDIO_MIX: AudioMixConfig = {
   voiceVolume: 1,
   bgmVolume: 0.28,
   sfxVolume: 0.85,
+  autoDucking: true,
 };
 
 const MAX_HISTORY = 40;
@@ -122,6 +125,7 @@ export default function App() {
     initialDraft.selectedStyle || 'viral_retention'
   );
   const [directorNotes, setDirectorNotes] = useState<string>(initialDraft.directorNotes || '');
+  const [audioLock, setAudioLock] = useState<boolean>(true);
 
   // Analysis & Playback state
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
@@ -146,6 +150,7 @@ export default function App() {
     voiceVolume: initialDraft.audioMix?.voiceVolume ?? DEFAULT_AUDIO_MIX.voiceVolume,
     bgmVolume: initialDraft.audioMix?.bgmVolume ?? DEFAULT_AUDIO_MIX.bgmVolume,
     sfxVolume: initialDraft.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
+    autoDucking: initialDraft.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
   }));
 
   // Undo / Redo history stacks
@@ -339,6 +344,7 @@ export default function App() {
           voiceVolume: audioMix.voiceVolume,
           bgmVolume: audioMix.bgmVolume,
           sfxVolume: audioMix.sfxVolume,
+          autoDucking: audioMix.autoDucking,
         },
       };
       window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
@@ -690,10 +696,27 @@ export default function App() {
 
   const handleAnalyze = async (modeOverride?: InputMode) => {
     const activeMode = modeOverride ?? inputMode;
+    const currentPlan = planRef.current;
+    const shouldAudioLock = Boolean(currentPlan && audioLock);
+    const lockedSegmentsPayload =
+      shouldAudioLock && currentPlan
+        ? currentPlan.segments.map((s) => ({
+            segment_id: s.segment_id,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            duration: s.duration,
+            transcript_excerpt: s.transcript_excerpt,
+          }))
+        : undefined;
+
     setErrorMsg(null);
     setIsAnalyzing(true);
     setIsPlaying(false);
-    setAnalysisStatus('Memulai analisis...');
+    setAnalysisStatus(
+      shouldAudioLock
+        ? 'Menyusun ulang visual dengan Kunci Audio & Timing...'
+        : 'Memulai analisis...'
+    );
 
     try {
       let result: { ok: boolean; status: number; data: Record<string, unknown> };
@@ -701,7 +724,11 @@ export default function App() {
       if (activeMode === 'video' && videoFile) {
         const fileToAnalyze = proxyFileForAnalysis || videoFile;
         const uploaded = await uploadVideoToGeminiResumable(fileToAnalyze);
-        setAnalysisStatus('Menyusun rencana editing, caption & B-Roll dengan AI...');
+        setAnalysisStatus(
+          shouldAudioLock
+            ? 'Menyelaraskan gaya visual baru tanpa mengubah timing audio...'
+            : 'Menyusun rencana editing, caption & B-Roll dengan AI...'
+        );
         result = await fetchApiJson(
           '/api/analyze-video',
           {
@@ -711,12 +738,18 @@ export default function App() {
             selected_style: selectedStyle,
             duration_sec: videoDuration ?? undefined,
             director_notes: directorNotes.trim(),
+            audio_lock: shouldAudioLock,
+            locked_segments: lockedSegmentsPayload,
           },
           'analisis video AI',
           1
         );
       } else {
-        setAnalysisStatus('Menganalisis transkrip & konteks visual...');
+        setAnalysisStatus(
+          shouldAudioLock
+            ? 'Menyelaraskan gaya visual baru tanpa mengubah timing segmen...'
+            : 'Menganalisis transkrip & konteks visual...'
+        );
         result = await fetchApiJson(
           '/api/analyze-video',
           {
@@ -725,6 +758,8 @@ export default function App() {
             duration_sec: targetDuration,
             selected_style: selectedStyle,
             director_notes: directorNotes.trim(),
+            audio_lock: shouldAudioLock,
+            locked_segments: lockedSegmentsPayload,
           },
           'analisis transkrip AI',
           1
@@ -736,8 +771,12 @@ export default function App() {
       }
 
       const nextPlan = result.data.plan as EditingPlan;
-      clearHistory();
-      setPlan(nextPlan);
+      if (shouldAudioLock && currentPlan) {
+        commitPlan(nextPlan, true);
+      } else {
+        clearHistory();
+        setPlan(nextPlan);
+      }
       const firstId = nextPlan.segments[0]?.segment_id ?? null;
       setSelectedSegmentId(firstId);
       handleRequestSeek(0, firstId ?? undefined);
@@ -748,6 +787,12 @@ export default function App() {
       setIsAnalyzing(false);
       setAnalysisStatus('');
     }
+  };
+
+  const handleApplyStyleInstant = () => {
+    if (!plan) return;
+    const styled = applyStylePresetToPlan(plan, selectedStyle);
+    commitPlan(styled, true);
   };
 
   const handleCreateManualTimeline = () => {
@@ -1200,6 +1245,74 @@ export default function App() {
     }));
   };
 
+  const handleApplyCaptionStyleToAll = (
+    captionStyle: Pick<EditSegment['caption'], 'position' | 'box_style' | 'animation' | 'font_scale'>
+  ) => {
+    commitPlan((prev) => ({
+      ...prev,
+      segments: prev.segments.map((seg) => ({
+        ...seg,
+        caption: {
+          ...seg.caption,
+          position: captionStyle.position,
+          box_style: captionStyle.box_style,
+          animation: captionStyle.animation,
+          font_scale: captionStyle.font_scale,
+        },
+      })),
+    }));
+  };
+
+  const handleApplyTransitionToAll = (transition: TransitionType) => {
+    commitPlan((prev) => ({
+      ...prev,
+      segments: prev.segments.map((seg) => ({
+        ...seg,
+        transition,
+      })),
+    }));
+  };
+
+  const handleApplyBrollModeToAll = (mode: 'fullscreen' | 'overlay') => {
+    commitPlan((prev) => ({
+      ...prev,
+      segments: prev.segments.map((seg) => {
+        if (!seg.b_roll.needed) return seg;
+        const baseOverlay = seg.b_roll.overlay ?? {
+          mode: 'overlay',
+          position: 'top_right' as const,
+          scale: 0.44,
+          opacity: 0.94,
+        };
+        return {
+          ...seg,
+          b_roll: {
+            ...seg.b_roll,
+            overlay: { ...baseOverlay, mode },
+          },
+        };
+      }),
+    }));
+  };
+
+  const handleImportPlan = (importedPlan: EditingPlan) => {
+    setIsPlaying(false);
+    Object.values(brollAssetsRef.current).forEach((asset) => {
+      URL.revokeObjectURL(asset.url);
+    });
+    setBrollAssets({});
+    clearHistory();
+    setPlan(importedPlan);
+    if (importedPlan.selected_style) {
+      setSelectedStyle(importedPlan.selected_style);
+    }
+    const firstId = importedPlan.segments[0]?.segment_id ?? null;
+    setSelectedSegmentId(firstId);
+    setErrorMsg(null);
+    setActiveTab('timeline');
+    handleRequestSeek(0, firstId ?? undefined);
+  };
+
   const handleResetDraft = () => {
     setIsPlaying(false);
     Object.values(brollAssetsRef.current).forEach((asset) => {
@@ -1339,6 +1452,9 @@ export default function App() {
       onAnalyze={() => handleAnalyze()}
       onLoadSampleBrief={handleLoadSampleBrief}
       hasPlan={Boolean(plan)}
+      audioLock={audioLock}
+      onAudioLockChange={setAudioLock}
+      onApplyStyleInstant={handleApplyStyleInstant}
       hiddenInWorkspace={Boolean(plan && activeTab === 'timeline')}
       embeddedInSplit={embeddedInSplit}
     />
@@ -1400,6 +1516,9 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
+        onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
+        onApplyTransitionToAll={handleApplyTransitionToAll}
+        onApplyBrollModeToAll={handleApplyBrollModeToAll}
         brollAssets={brollAssets}
         onAttachBroll={handleAttachBroll}
         bgmName={bgmFile?.name ?? null}
@@ -1565,7 +1684,16 @@ export default function App() {
           )}
 
           {/* Empty State Before First Analysis */}
-          {!isAnalyzing && !plan && (
+          {!isAnalyzing && !plan && activeTab === 'json' && (
+            <JsonOutputPanel
+              plan={null}
+              onDownloadJson={handleDownloadJson}
+              onDownloadSrt={handleDownloadSrt}
+              onImportPlan={handleImportPlan}
+            />
+          )}
+
+          {!isAnalyzing && !plan && activeTab !== 'json' && (
             <div className="flex-1 flex flex-col">
               <PreviewMonitor
                 videoUrl={videoUrl}
@@ -2000,6 +2128,7 @@ export default function App() {
                   plan={plan}
                   onDownloadJson={handleDownloadJson}
                   onDownloadSrt={handleDownloadSrt}
+                  onImportPlan={handleImportPlan}
                 />
               )}
             </>

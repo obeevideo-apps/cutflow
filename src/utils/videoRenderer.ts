@@ -392,6 +392,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   const voiceVolume = audioMix?.voiceVolume ?? 1;
   const bgmVolume = audioMix?.bgmVolume ?? 0.28;
   const sfxScale = audioMix?.sfxVolume ?? 0.85;
+  const autoDucking = Boolean(audioMix?.autoDucking);
   const cssColorFilter = buildCssFilterString(plan.color_filter);
 
   // Load main video or demo studio images first so we can match native source resolution (up to 1080p)
@@ -480,10 +481,6 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
       const bgmSource = audioCtx.createMediaElementSource(bgmAudio);
       bgmGainNode = audioCtx.createGain();
       bgmGainNode.gain.setValueAtTime(0.001, audioCtx.currentTime);
-      bgmGainNode.gain.linearRampToValueAtTime(
-        Math.max(0.001, bgmVolume),
-        audioCtx.currentTime + Math.min(1.0, totalDuration * 0.2)
-      );
       bgmSource.connect(bgmGainNode);
       bgmGainNode.connect(audioDestination);
     } catch {
@@ -608,10 +605,22 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
             plan.segments[plan.segments.length - 1];
 
-          // Smooth BGM fade-out in final 1.2s
-          if (bgmGainNode && bgmVolume > 0 && totalDuration - clampedTime <= 1.2) {
-            const fadeFrac = Math.max(0.02, (totalDuration - clampedTime) / 1.2);
-            bgmGainNode.gain.setValueAtTime(bgmVolume * fadeFrac, audioCtx.currentTime);
+          // Smooth BGM fade-in, speech-aware auto-ducking, and fade-out in final 1.2s
+          if (bgmGainNode && bgmVolume > 0) {
+            const fadeInDur = Math.min(1.0, totalDuration * 0.2);
+            const fadeInFrac =
+              fadeInDur > 0 ? Math.min(1, Math.max(0.05, clampedTime / fadeInDur)) : 1;
+            const fadeOutFrac =
+              totalDuration - clampedTime <= 1.2
+                ? Math.max(0.02, (totalDuration - clampedTime) / 1.2)
+                : 1;
+            const hasSpeech = Boolean(activeSeg?.transcript_excerpt?.trim());
+            const duckFactor = autoDucking && hasSpeech ? 0.42 : 1;
+            const targetBgmGain = Math.max(
+              0.001,
+              bgmVolume * fadeInFrac * fadeOutFrac * duckFactor
+            );
+            bgmGainNode.gain.setTargetAtTime(targetBgmGain, audioCtx.currentTime, 0.08);
           }
 
           // Trigger segment transition + B-Roll playback sync + playbackRate

@@ -1,5 +1,6 @@
 import {
   COLOR_FILTER_PRESETS,
+  STYLE_PRESETS,
   type BRollOverlayConfig,
   type ColorFilterConfig,
   type EditingPlan,
@@ -210,5 +211,190 @@ export function validateEditingPlan(plan: EditingPlan): PlanValidationSummary {
     allCaptionsWithinFourWords,
     brollCount,
     sfxCount,
+  };
+}
+
+export function applyStylePresetToPlan(plan: EditingPlan, styleId: string): EditingPlan {
+  const preset = STYLE_PRESETS.find((p) => p.id === styleId);
+  const highlightColor = preset?.accentHex || '#FACC15';
+  const fontStyle =
+    styleId === 'cinematic_doc' || styleId === 'storytelling_warm'
+      ? 'Editorial Serif & Sans'
+      : styleId === 'clean_minimal' || styleId === 'tutorial_step'
+      ? 'Modern Geometric Sans'
+      : styleId === 'news_breaking'
+      ? 'Headline Condensed Sans'
+      : 'Editorial Bold Sans';
+
+  const segments: EditSegment[] = plan.segments.map((seg, idx) => {
+    const nextCaption = { ...seg.caption };
+    const nextMotion = { ...seg.camera_motion };
+    const nextBroll = { ...seg.b_roll };
+    let nextTransition = seg.transition ?? 'none';
+
+    if (styleId === 'storytelling_warm') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'fade_clean';
+      nextCaption.box_style = 'none';
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'static';
+      nextMotion.intensity = 0.4;
+      nextTransition = 'crossfade';
+    } else if (styleId === 'news_breaking') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'punch_impact';
+      nextCaption.box_style = idx % 3 === 0 ? 'accent_box' : 'dark_box';
+      nextMotion.type = idx % 4 === 0 ? 'glitch' : idx % 2 === 0 ? 'zoom_in' : 'zoom_out';
+      nextMotion.intensity = 0.7;
+      nextTransition = idx % 3 === 0 ? 'whip_slide' : 'none';
+    } else if (styleId === 'tutorial_step') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'slide_up';
+      nextCaption.box_style = 'dark_box';
+      if (nextBroll.needed) {
+        nextBroll.overlay = {
+          mode: 'overlay',
+          position: nextBroll.overlay?.position || 'top_center',
+          scale: nextBroll.overlay?.scale ?? 0.56,
+          opacity: nextBroll.overlay?.opacity ?? 0.96,
+        };
+      }
+      nextTransition = 'none';
+    } else if (styleId === 'finance_boardroom') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'slide_up';
+      nextCaption.box_style = 'dark_box';
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'zoom_out';
+      nextMotion.intensity = 0.5;
+      nextTransition = idx % 4 === 0 ? 'crossfade' : 'none';
+    } else if (styleId === 'hormozi_kinetic') {
+      nextCaption.position = 'center';
+      nextCaption.animation = 'punch_impact';
+      nextCaption.box_style = 'none';
+      nextMotion.type = idx % 3 === 0 ? 'shake' : 'zoom_in';
+      nextMotion.intensity = 0.8;
+    } else if (styleId === 'cinematic_doc') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'fade_clean';
+      nextCaption.box_style = 'none';
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'static';
+      nextMotion.intensity = 0.4;
+      nextTransition = 'crossfade';
+    } else if (styleId === 'clean_minimal') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'slide_up';
+      nextCaption.box_style = 'dark_box';
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'zoom_out';
+      nextMotion.intensity = 0.4;
+    } else if (styleId === 'viral_retention') {
+      nextCaption.position = 'center';
+      nextCaption.animation = 'pop_scale';
+      nextCaption.box_style = 'none';
+      nextMotion.type = idx % 4 === 0 ? 'glitch' : idx % 2 === 0 ? 'zoom_in' : 'zoom_out';
+      nextMotion.intensity = 0.7;
+    } else if (styleId === 'raymond_explainer') {
+      nextCaption.position = 'lower_third';
+      nextCaption.animation = 'pop_scale';
+      nextCaption.box_style = 'dark_box';
+    }
+
+    return {
+      ...seg,
+      caption: nextCaption,
+      camera_motion: nextMotion,
+      b_roll: nextBroll,
+      transition: nextTransition,
+    };
+  });
+
+  return {
+    ...plan,
+    selected_style: styleId,
+    style_profile: {
+      font_style: fontStyle,
+      primary_color: '#FFFFFF',
+      highlight_color: highlightColor,
+      pacing_rhythm: preset?.pacing || plan.style_profile.pacing_rhythm,
+    },
+    segments,
+  };
+}
+
+export function parseImportedEditingPlan(rawText: string): EditingPlan {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  const parsed = JSON.parse(cleaned) as Partial<EditingPlan>;
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.segments) || parsed.segments.length === 0) {
+    throw new Error('Format JSON tidak valid: array "segments" harus ada dan tidak boleh kosong.');
+  }
+
+  const normalizedSegments: EditSegment[] = parsed.segments.map((rawSeg, idx) => {
+    const dur = Math.min(12, Math.max(0.5, Number(rawSeg?.duration ?? 3)));
+    const cap = rawSeg?.caption;
+    const cam = rawSeg?.camera_motion;
+    const broll = rawSeg?.b_roll;
+    const sfx = rawSeg?.sfx;
+
+    return {
+      segment_id: idx + 1,
+      start_time: Number(rawSeg?.start_time ?? 0),
+      end_time: Number(rawSeg?.end_time ?? dur),
+      duration: dur,
+      transcript_excerpt: String(rawSeg?.transcript_excerpt ?? ''),
+      intonation_mood: String(rawSeg?.intonation_mood ?? 'netral'),
+      caption: {
+        text: String(cap?.text ?? 'FOKUS SEKARANG').trim() || 'FOKUS SEKARANG',
+        highlight_word: String(cap?.highlight_word ?? ''),
+        animation: cap?.animation || 'pop_scale',
+        position: cap?.position || 'lower_third',
+        box_style: cap?.box_style || 'none',
+        font_scale: typeof cap?.font_scale === 'number' ? cap.font_scale : 1,
+        timing: cap?.timing,
+      },
+      camera_motion: {
+        type: cam?.type || 'static',
+        intensity: Math.min(1, Math.max(0.1, Number(cam?.intensity ?? 0.6))),
+        trigger_reason: String(cam?.trigger_reason ?? 'Penekanan visual'),
+        timing: cam?.timing,
+      },
+      b_roll: {
+        needed: Boolean(broll?.needed),
+        stock_search_query_en: String(broll?.stock_search_query_en ?? ''),
+        visual_note: String(broll?.visual_note ?? ''),
+        motion_graphic: broll?.motion_graphic,
+        overlay: broll?.overlay,
+        timing: broll?.timing,
+      },
+      sfx: {
+        type: sfx?.type || 'none',
+        sync_point: sfx?.sync_point || 'start',
+        volume_db: Number(sfx?.volume_db ?? -8),
+        timing: sfx?.timing,
+      },
+      transition: rawSeg?.transition || 'none',
+      playback_rate: typeof rawSeg?.playback_rate === 'number' ? rawSeg.playback_rate : 1,
+    };
+  });
+
+  const { segments, totalDuration } = recalculateSegmentTimeline(normalizedSegments);
+  const styleId = String(parsed.selected_style || 'raymond_explainer');
+  const preset = STYLE_PRESETS.find((p) => p.id === styleId);
+
+  return {
+    selected_style: styleId,
+    video_summary: String(parsed.video_summary || 'Rencana editing hasil impor JSON.'),
+    total_duration_sec: totalDuration,
+    style_profile: parsed.style_profile || {
+      font_style: 'Editorial Bold Sans',
+      primary_color: '#FFFFFF',
+      highlight_color: preset?.accentHex || '#FACC15',
+      pacing_rhythm: preset?.pacing || '2.5–3.5 detik / potong',
+    },
+    segments,
+    color_filter: parsed.color_filter,
+    audio_mix: parsed.audio_mix,
   };
 }

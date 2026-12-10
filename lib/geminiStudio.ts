@@ -124,7 +124,13 @@ Aturan Analisis WAJIB:
      * "dashboard_mockup" (jendela UI analitik SaaS/bar chart modern — isi kicker sebagai domain/modul, title, metric_value, metric_label, chart_direction)
    - Jika segmen mempertahankan visual pembicara (b_roll.needed = false) atau hanya cocok video stok murni, set motion_graphic.template = "none".
 5. Sound Effect (SFX): Tambahkan penanda efek suara — HANYA gunakan salah satu dari: "whoosh", "pop", "bass_drop", "riser", atau "none" — yang sinkron dengan kemunculan teks atau transisi motion.
-6. Gaya Visual (selected_style): Sesuaikan seluruh pilihan gaya visual, ritme pacing, warna highlight, gaya font, intensitas motion, dan kepadatan SFX dengan parameter selected_style yang diberikan pengguna. Untuk "raymond_explainer", gunakan gaya editorial bisnis gelap dengan sorotan kuning (#FACC15) dan padukan B-Roll motion graphic variatif pada minimal 50% segmen.
+6. Gaya Visual (selected_style): Sesuaikan seluruh pilihan gaya visual, ritme pacing, warna highlight, gaya font, intensitas motion, dan kepadatan SFX dengan parameter selected_style yang diberikan pengguna:
+   - "raymond_explainer": editorial bisnis gelap, sorotan kuning (#FACC15), padukan B-Roll motion graphic variatif >= 50% segmen.
+   - "tutorial_step": edukasi/how-to dengan checklist_steps & roadmap_timeline agar langkah jelas.
+   - "news_breaking": sorotan berita cepat dengan headline_highlight & variasi glitch/zoom.
+   - "finance_boardroom": ekonomi/data pro dengan dashboard_mockup, trend_chart, dan big_stat.
+   - "storytelling_warm": naratif hangat dengan kinetic_quote, transisi crossfade halus, dan posisi caption lower_third.
+7. Audio Lock (Jika Diberikan Daftar Segmen Terkunci): Jika pengguna menyertakan daftar segmen terkunci (segment_id, start_time, end_time, duration, transcript_excerpt), PERTAHANKAN jumlah segmen, start_time, end_time, duration, dan transcript_excerpt persis sama, dan hanya arahkan ulang caption, camera_motion, b_roll, sfx, serta transition.
 
 Output HARUS berupa JSON murni yang valid sesuai skema tanpa markdown fence atau komentar tambahan.`;
 
@@ -322,8 +328,22 @@ export const EDITING_PLAN_SCHEMA = {
   required: ['selected_style', 'video_summary', 'total_duration_sec', 'style_profile', 'segments'],
 };
 
-export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle: string) {
+export interface LockedSegmentInput {
+  segment_id: number;
+  start_time: number;
+  end_time: number;
+  duration: number;
+  transcript_excerpt: string;
+}
+
+export function sanitizeEditingPlan(
+  raw: Record<string, unknown>,
+  selectedStyle: string,
+  options?: { lockedSegments?: LockedSegmentInput[]; preferOverlay?: boolean }
+) {
   const segmentsInput = Array.isArray(raw.segments) ? raw.segments : [];
+  const lockedSegments = options?.lockedSegments;
+  const preferOverlay = Boolean(options?.preferOverlay || selectedStyle === 'tutorial_step');
   const validMotions = new Set(['zoom_in', 'zoom_out', 'shake', 'glitch', 'static']);
   const validSfx = new Set(['whoosh', 'pop', 'bass_drop', 'riser', 'none']);
   const validTransitions = new Set(['none', 'crossfade', 'whip_slide', 'flash_white', 'zoom_blur']);
@@ -341,11 +361,30 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
   ]);
   const validChartDirs = new Set(['up', 'down', 'volatile']);
 
-  const normalizedSegments = segmentsInput.map((seg: Record<string, unknown>, idx: number) => {
-    const startTime = Number(Number(seg.start_time ?? idx * 3).toFixed(2));
-    const endTimeRaw = Number(seg.end_time ?? startTime + 3);
-    const endTime = Number(Math.max(startTime + 0.5, endTimeRaw).toFixed(2));
-    const duration = Number((endTime - startTime).toFixed(2));
+  const sourceList =
+    lockedSegments && lockedSegments.length > 0
+      ? lockedSegments.map((locked, idx) => {
+          const aiSeg =
+            (segmentsInput[idx] as Record<string, unknown> | undefined) ||
+            (segmentsInput[segmentsInput.length - 1] as Record<string, unknown> | undefined) ||
+            {};
+          return { aiSeg, locked };
+        })
+      : segmentsInput.map((aiSeg) => ({
+          aiSeg: (aiSeg && typeof aiSeg === 'object' ? aiSeg : {}) as Record<string, unknown>,
+          locked: undefined as LockedSegmentInput | undefined,
+        }));
+
+  const normalizedSegments = sourceList.map(({ aiSeg: seg, locked }, idx: number) => {
+    const startTime = locked
+      ? Number(Number(locked.start_time).toFixed(2))
+      : Number(Number(seg.start_time ?? idx * 3).toFixed(2));
+    const endTime = locked
+      ? Number(Number(locked.end_time).toFixed(2))
+      : Number(Math.max(startTime + 0.5, Number(seg.end_time ?? startTime + 3)).toFixed(2));
+    const duration = locked
+      ? Number(Math.max(0.5, Number(locked.duration || endTime - startTime)).toFixed(2))
+      : Number((endTime - startTime).toFixed(2));
 
     const cap = (seg.caption && typeof seg.caption === 'object' ? seg.caption : {}) as Record<
       string,
@@ -381,7 +420,9 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
       start_time: startTime,
       end_time: endTime,
       duration,
-      transcript_excerpt: String(seg.transcript_excerpt ?? ''),
+      transcript_excerpt: locked
+        ? String(locked.transcript_excerpt || seg.transcript_excerpt || '')
+        : String(seg.transcript_excerpt ?? ''),
       intonation_mood: String(seg.intonation_mood ?? 'netral'),
       caption: {
         text: captionText,
@@ -398,6 +439,16 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
         needed: brollNeeded,
         stock_search_query_en: brollNeeded ? String(broll.stock_search_query_en ?? '') : '',
         visual_note: String(broll.visual_note ?? ''),
+        ...(brollNeeded && preferOverlay
+          ? {
+              overlay: {
+                mode: 'overlay' as const,
+                position: 'top_center' as const,
+                scale: 0.56,
+                opacity: 0.96,
+              },
+            }
+          : {}),
         motion_graphic: {
           template: mgTemplate,
           kicker: String(mgRaw.kicker ?? ''),
@@ -430,7 +481,10 @@ export function sanitizeEditingPlan(raw: Record<string, unknown>, selectedStyle:
   return {
     selected_style: String(raw.selected_style || selectedStyle),
     video_summary: String(raw.video_summary || ''),
-    total_duration_sec: Number(Number(raw.total_duration_sec || lastEnd).toFixed(2)),
+    total_duration_sec:
+      lockedSegments && lockedSegments.length > 0
+        ? lastEnd
+        : Number(Number(raw.total_duration_sec || lastEnd).toFixed(2)),
     style_profile: raw.style_profile || {
       font_style: 'Bold Modern Sans',
       primary_color: '#FFFFFF',
@@ -800,6 +854,31 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
   const fileNameInput = String(body.file_name || '').trim();
   const mimeTypeInput = String(body.mime_type || 'video/mp4').trim();
 
+  const audioLock = Boolean(body.audio_lock);
+  const rawLockedSegments = Array.isArray(body.locked_segments) ? body.locked_segments : [];
+  const lockedSegments: LockedSegmentInput[] | undefined =
+    audioLock && rawLockedSegments.length > 0
+      ? rawLockedSegments.slice(0, 60).map((s: unknown, idx: number) => {
+          const obj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+          const start = Number(obj.start_time ?? idx * 3);
+          const end = Number(obj.end_time ?? start + 3);
+          return {
+            segment_id: idx + 1,
+            start_time: Number.isFinite(start) ? start : idx * 3,
+            end_time: Number.isFinite(end) ? end : start + 3,
+            duration: Math.max(0.5, Number(obj.duration ?? end - start)),
+            transcript_excerpt: String(obj.transcript_excerpt ?? '').slice(0, 300),
+          };
+        })
+      : undefined;
+  const preferOverlay = /overlay\s*pip|picture.in.picture/i.test(directorNotes);
+
+  const lockedPromptBlock = lockedSegments
+    ? `\nAUDIO LOCK AKTIF — PERTAHANKAN TEPAT ${lockedSegments.length} SEGMEN INI TANPA MENGUBAH WAKTU ATAU UCAPANNYA:\n${JSON.stringify(
+        lockedSegments
+      )}`
+    : '';
+
   const parts: Array<Record<string, unknown>> = [];
   let cleanupFileName: string | null = null;
 
@@ -831,6 +910,9 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
       if (directorNotes) {
         promptLines.push(`Catatan tambahan sutradara: ${directorNotes}`);
       }
+      if (lockedPromptBlock) {
+        promptLines.push(lockedPromptBlock);
+      }
       promptLines.push(
         'Hasilkan rencana editing dinamis dalam format JSON murni sesuai skema tanpa teks pengantar atau penutup.'
       );
@@ -838,7 +920,7 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
     } else {
       const transcript = String(body.transcript || '').trim();
       const visualContext = String(body.visual_context || '').trim();
-      if (!transcript) {
+      if (!transcript && !lockedSegments) {
         const err = new Error(
           'Unggah file video mentah atau masukkan transkrip/skenario video terlebih dahulu.'
         );
@@ -849,17 +931,20 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
       const estimatedDuration =
         durationHint && Number.isFinite(durationHint) && durationHint >= 4
           ? durationHint
+          : lockedSegments
+          ? lockedSegments[lockedSegments.length - 1].end_time
           : Math.max(8, Math.min(60, Math.round(transcript.split(/\s+/).length * 0.42)));
 
       const promptText = [
         'Analisis materi video mentah berikut (ucapan, intonasi, jeda, dan konteks visual) dan susun rencana editing dinamis otomatis.',
         `selected_style: "${selectedStyle}"`,
         `Target total durasi video: ${estimatedDuration} detik (pecah menjadi segmen-segmen 2.0–4.0 detik secara berurutan dari 0.0 sampai ${estimatedDuration}.0 detik).`,
-        `Transkrip ucapan mentah:\n"""${transcript}"""`,
+        transcript ? `Transkrip ucapan mentah:\n"""${transcript}"""` : '',
         visualContext
           ? `Konteks visual & intonasi:\n"""${visualContext}"""`
           : 'Konteks visual: Talking-head satu kamera dengan latar statis.',
         directorNotes ? `Catatan tambahan sutradara: ${directorNotes}` : '',
+        lockedPromptBlock,
         'Pastikan setiap caption.text MAKSIMAL 4 KATA dan seluruh pilihan visual, motion, B-Roll bahasa Inggris, serta SFX sinkron dengan selected_style.',
       ]
         .filter(Boolean)
@@ -886,7 +971,10 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
       parsed = JSON.parse(stripped) as Record<string, unknown>;
     }
 
-    const plan = sanitizeEditingPlan(parsed, selectedStyle);
+    const plan = sanitizeEditingPlan(parsed, selectedStyle, {
+      lockedSegments,
+      preferOverlay,
+    });
     return {
       plan,
       rawJson: JSON.stringify(plan, null, 2),

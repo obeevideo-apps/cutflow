@@ -36,6 +36,7 @@ export interface AudioMixConfig {
   bgmVolume: number;   // 0 - 1
   sfxVolume: number;   // 0 - 1
   bgmName?: string;
+  autoDucking?: boolean;
 }
 
 export const COLOR_FILTER_PRESETS: Array<{
@@ -251,6 +252,65 @@ export const STYLE_PRESETS: StylePreset[] = [
     accentHex: '#FB7185',
     captionCase: 'uppercase',
     fontWeight: 'font-bold',
+  },
+  {
+    id: 'tutorial_step',
+    label: 'Tutorial & How-To (PIP)',
+    pacing: '2.5–3.5 detik / potong',
+    description: 'Checklist langkah & timeline tahapan dengan B-Roll Overlay mengambang agar pembicara tetap terlihat.',
+    accentHex: '#38BDF8',
+    captionCase: 'title',
+    fontWeight: 'font-bold',
+  },
+  {
+    id: 'news_breaking',
+    label: 'Editorial & Breaking News',
+    pacing: '2–3 detik / potong',
+    description: 'Sorotan berita cepat, caption kotak aksen tegas, variasi glitch/whip slide, dan SFX whoosh rapat.',
+    accentHex: '#EF4444',
+    captionCase: 'uppercase',
+    fontWeight: 'font-extrabold',
+  },
+  {
+    id: 'finance_boardroom',
+    label: 'Ekonomi & Data Pro',
+    pacing: '2.5–3.5 detik / potong',
+    description: 'Fokus dashboard analitik, grafik tren, angka statistik besar, dan warna korporat berwibawa.',
+    accentHex: '#10B981',
+    captionCase: 'uppercase',
+    fontWeight: 'font-extrabold',
+  },
+  {
+    id: 'storytelling_warm',
+    label: 'Storytelling Hangat',
+    pacing: '3–4 detik / potong',
+    description: 'Tipografi kutipan kinetik, caption lower-third bersih, crossfade halus, dan nuansa emosional.',
+    accentHex: '#FB923C',
+    captionCase: 'title',
+    fontWeight: 'font-semibold',
+  },
+];
+
+export const PROMPT_DIRECTOR_CHIPS: Array<{ id: string; label: string; directive: string }> = [
+  {
+    id: 'pip_overlay',
+    label: 'B-Roll Overlay PIP',
+    directive: 'Gunakan B-Roll mode overlay PIP agar wajah pembicara tetap terlihat.',
+  },
+  {
+    id: 'data_charts',
+    label: 'Fokus Angka & Grafik',
+    directive: 'Tonjolkan angka statistik dengan big_stat, trend_chart, dan dashboard_mockup.',
+  },
+  {
+    id: 'strong_hook',
+    label: 'Hook 3 Detik Kuat',
+    directive: 'Buat 2 segmen pembuka sangat cepat dengan zoom_in/shake dan SFX punchy.',
+  },
+  {
+    id: 'contrast_caption',
+    label: 'Caption Kontras Tinggi',
+    directive: 'Gunakan kata kunci tegas <= 3 kata dengan sorotan kontras tinggi.',
   },
 ];
 

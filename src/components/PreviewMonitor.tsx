@@ -18,6 +18,7 @@ import {
   X,
   Subtitles,
   Zap,
+  Frame,
 } from 'lucide-react';
 import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
 import { STYLE_PRESETS } from '../types/editor';
@@ -232,6 +233,7 @@ export function PreviewMonitor({
   const [showBrollPreview, setShowBrollPreview] = useState(true);
   const showBrollPreviewRef = useRef(true);
   showBrollPreviewRef.current = showBrollPreview;
+  const [showSafeZone, setShowSafeZone] = useState(false);
   const [copiedQuery, setCopiedQuery] = useState(false);
   const [creatorImgError, setCreatorImgError] = useState(false);
   const [brollImgError, setBrollImgError] = useState(false);
@@ -520,15 +522,25 @@ export function PreviewMonitor({
     }
   }, [isPlaying, playbackVideoUrl, onPlayStateChange]);
 
-  // Sync voice & BGM audio volumes + BGM play/pause
+  // Sync voice & BGM audio volumes + Auto-Ducking when speaking/SFX is active
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.volume = Math.max(0, Math.min(1, audioMix?.voiceVolume ?? 1));
     }
     if (bgmAudioRef.current) {
-      bgmAudioRef.current.volume = Math.max(0, Math.min(1, audioMix?.bgmVolume ?? 0.28));
+      const baseBgm = Math.max(0, Math.min(1, audioMix?.bgmVolume ?? 0.28));
+      const hasSpeech = Boolean(activeSegment?.transcript_excerpt?.trim());
+      const duckFactor = audioMix?.autoDucking && hasSpeech ? 0.42 : 1;
+      bgmAudioRef.current.volume = Number((baseBgm * duckFactor).toFixed(3));
     }
-  }, [audioMix?.voiceVolume, audioMix?.bgmVolume, playbackVideoUrl, bgmUrl]);
+  }, [
+    audioMix?.voiceVolume,
+    audioMix?.bgmVolume,
+    audioMix?.autoDucking,
+    activeSegment?.transcript_excerpt,
+    playbackVideoUrl,
+    bgmUrl,
+  ]);
 
   useEffect(() => {
     const bgmEl = bgmAudioRef.current;
@@ -1007,6 +1019,20 @@ export function PreviewMonitor({
             SFX
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowSafeZone((p) => !p)}
+            title={`Tampilkan panduan area aman (${aspectMode === '9:16' ? 'Reels/TikTok/Shorts' : '16:9 Title Safe'})`}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              showSafeZone
+                ? 'border-[#38BDF8]/60 bg-[#0F2038] text-[#7DD3FC]'
+                : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
+            }`}
+          >
+            <Frame className="w-3.5 h-3.5" />
+            Safe Zone
+          </button>
+
           {plan && (
             <>
               <button
@@ -1412,6 +1438,25 @@ export function PreviewMonitor({
               className={`pointer-events-none absolute inset-0 flex justify-center transition-opacity duration-75 ${captionPositionClass}`}
             >
               {renderStyledCaption(activeSegment)}
+            </div>
+          )}
+
+          {/* Safe-Zone Guide Overlay (Preview-only, never burned into render export) */}
+          {showSafeZone && (
+            <div className="pointer-events-none absolute inset-0 z-10">
+              {aspectMode === '9:16' ? (
+                <div className="absolute top-[11%] bottom-[22%] left-[7%] right-[16%] border border-dashed border-[#38BDF8]/75 rounded-md">
+                  <span className="absolute -top-4 left-1 text-[9px] font-mono text-[#7DD3FC] bg-black/75 px-1 rounded">
+                    Area Aman Reels / TikTok / Shorts
+                  </span>
+                </div>
+              ) : (
+                <div className="absolute inset-[8%] border border-dashed border-[#38BDF8]/70 rounded">
+                  <span className="absolute -top-4 left-1 text-[9px] font-mono text-[#7DD3FC] bg-black/75 px-1 rounded">
+                    Title Safe 16:9
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
