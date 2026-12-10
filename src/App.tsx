@@ -53,10 +53,10 @@ const LAYOUT_PRESET_STORAGE_KEY = 'cutflow_workspace_layout_v1';
 const PANE_SIZES_STORAGE_KEY = 'cutflow_workspace_pane_sizes_v1';
 
 const DEFAULT_PANE_SIZES: PaneSizes = {
-  mediaWidth: 300,
-  detailWidth: 340,
-  topHeight: 450,
-  verticalPreviewWidth: 430,
+  mediaWidth: 280,
+  detailWidth: 320,
+  topHeight: 400,
+  verticalPreviewWidth: 390,
 };
 
 interface StoredDraft {
@@ -1531,6 +1531,8 @@ export default function App() {
         onToggleStudioExtras={(next) =>
           setShowStudioExtras((prev) => (typeof next === 'boolean' ? next : !prev))
         }
+        isPlaying={isPlaying}
+        onTogglePlay={() => setIsPlaying((prev) => !prev)}
       />
     ) : null;
 
@@ -1545,19 +1547,56 @@ export default function App() {
         isSplitDesktopWorkspace ? 'lg:h-screen lg:overflow-hidden' : ''
       }`}
     >
-      {/* Strict 3-Zone Top Bar Contract (wraps nav cleanly on narrow mobile screens) */}
-      <header className="w-full px-3.5 sm:px-5 border-b border-[#1F2735] bg-[#0B0E14] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 sm:gap-x-8 shrink-0">
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <a
-          href="#top"
-          onClick={(e) => {
-            e.preventDefault();
-            setActiveTab('studio');
-          }}
-          className="h-12 sm:h-14 flex items-center font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
-        >
-          CutFlow Studio
-        </a>
+      {/* Sleek Single-Row 3-Zone Top Bar */}
+      <header className="w-full px-3.5 sm:px-5 border-b border-[#1F2735] bg-[#0B0E14] flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 sm:gap-x-6 shrink-0">
+        {/* Zone 1: Wordmark + Layout Switcher (when plan active on desktop) */}
+        <div className="h-11 sm:h-12 flex items-center gap-3 shrink-0">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('studio');
+            }}
+            title={plan ? `${plan.video_summary} (${validation?.totalSegments ?? 0} segmen · ${validation?.avgDuration ?? 0}s)` : 'CutFlow Studio'}
+            className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            CutFlow Studio
+          </a>
+
+          {!isAnalyzing && plan && activeTab !== 'json' && (
+            <div
+              className="hidden lg:flex items-center p-0.5 rounded-md bg-[#11161F] border border-[#1F2735]"
+              aria-label="Pilih tata letak studio"
+            >
+              <button
+                type="button"
+                onClick={() => setLayoutPreset('default')}
+                title="Tata letak Default: Media, Pratinjau, Detail di atas · Timeline penuh di bawah"
+                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  layoutPreset === 'default'
+                    ? 'bg-[#1D2534] text-white'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <Columns3 className="w-3 h-3" />
+                Default
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutPreset('vertical')}
+                title="Tata letak Vertikal: Media & Detail di atas Timeline · Pratinjau tinggi penuh di kanan"
+                className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  layoutPreset === 'vertical'
+                    ? 'bg-[#1D2534] text-white'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <PanelRight className="w-3 h-3" />
+                Vertikal
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Zone 2: Clean single-line text navigation links */}
         <nav className="order-3 sm:order-none w-full sm:w-auto border-t border-[#1F2735] sm:border-t-0 grid grid-cols-3 sm:flex items-center sm:gap-6 text-xs sm:text-sm font-medium">
@@ -1574,7 +1613,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`py-2.5 sm:py-4 text-center border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`py-2 sm:py-3 text-center border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'border-[#EA580C] text-white'
                     : 'border-transparent text-[#94A3B8] hover:text-white'
@@ -1586,14 +1625,25 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Install App & Primary Action */}
+        {/* Zone 3: Reset, Install App & Primary Action */}
         <div className="shrink-0 flex items-center gap-2">
+          {plan && (
+            <button
+              type="button"
+              onClick={handleResetDraft}
+              title="Reset draf proyek saat ini"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span className="hidden md:inline">Reset</span>
+            </button>
+          )}
           <PWAInstallButton />
           {plan ? (
             <button
               type="button"
               onClick={handleDownloadJson}
-              className="flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Ekspor JSON
@@ -1610,7 +1660,7 @@ export default function App() {
                 }
               }}
               disabled={isAnalyzing}
-              className="flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-45 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-45 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Analisis Cepat
               <ArrowRight className="w-3.5 h-3.5" />
@@ -1773,80 +1823,6 @@ export default function App() {
           {/* Populated Workspace Views */}
           {!isAnalyzing && plan && (
             <>
-              {/* Clean Summary Strip (Zero-Pill Unboxed Metadata + Layout Switcher) */}
-              <div className="px-3.5 sm:px-5 py-2.5 border-b border-[#1F2735] bg-[#0E131B] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 shrink-0">
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-[#CBD5E1] leading-snug line-clamp-1">
-                    {plan.video_summary}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#94A3B8] mt-0.5 font-mono tabular-nums">
-                    <span className="text-[#EA580C]">{plan.selected_style}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{plan.style_profile.font_style}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{validation?.totalSegments} segmen</span>
-                    <span aria-hidden="true">·</span>
-                    <span>rata-rata {validation?.avgDuration}s</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{validation?.brollCount} B-Roll</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{validation?.sfxCount} SFX</span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 shrink-0">
-                  {activeTab !== 'json' && (
-                    <div
-                      className="hidden lg:flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]"
-                      aria-label="Pilih tata letak studio"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setLayoutPreset('default')}
-                        title="Tata letak Default: Media, Pratinjau, Detail di atas · Timeline penuh di bawah"
-                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                          layoutPreset === 'default'
-                            ? 'bg-[#1D2534] text-white'
-                            : 'text-[#94A3B8] hover:text-white'
-                        }`}
-                      >
-                        <Columns3 className="w-3.5 h-3.5" />
-                        Default
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLayoutPreset('vertical')}
-                        title="Tata letak Vertikal: Media & Detail di atas Timeline · Pratinjau tinggi penuh di kanan"
-                        className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                          layoutPreset === 'vertical'
-                            ? 'bg-[#1D2534] text-white'
-                            : 'text-[#94A3B8] hover:text-white'
-                        }`}
-                      >
-                        <PanelRight className="w-3.5 h-3.5" />
-                        Vertikal
-                      </button>
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleResetDraft}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Reset Draf
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab(activeTab === 'json' ? 'studio' : 'json')}
-                    className="text-xs font-medium text-[#EA580C] hover:text-[#F97316] transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {activeTab === 'json' ? 'Kembali ke Studio' : 'Lihat JSON Murni'}
-                  </button>
-                </div>
-              </div>
-
               {(activeTab === 'studio' || activeTab === 'timeline') && (
                 <>
                   {/* MOBILE WORKSPACE (< 1024px): Preview on Top, Timeline + Inspector below */}

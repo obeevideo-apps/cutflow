@@ -21,6 +21,8 @@ import {
   PictureInPicture2,
   RotateCcw,
   Pencil,
+  Play,
+  Pause,
 } from 'lucide-react';
 import {
   COLOR_FILTER_PRESETS,
@@ -108,6 +110,8 @@ interface TimelineWorkbenchProps {
   section?: 'all' | 'tracks' | 'inspector';
   showStudioExtras?: boolean;
   onToggleStudioExtras?: (next?: boolean) => void;
+  isPlaying?: boolean;
+  onTogglePlay?: () => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -191,6 +195,8 @@ export function TimelineWorkbench({
   section = 'all',
   showStudioExtras: controlledExtras,
   onToggleStudioExtras,
+  isPlaying = false,
+  onTogglePlay,
 }: TimelineWorkbenchProps) {
   const brollInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
@@ -199,6 +205,7 @@ export function TimelineWorkbench({
   const suppressClickUntilRef = useRef<number>(0);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
+  const [detailSubTab, setDetailSubTab] = useState<'caption' | 'motion' | 'broll' | 'sfx'>('caption');
   const showStudioExtras =
     typeof controlledExtras === 'boolean' ? controlledExtras : internalShowExtras;
   const setExtrasOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -212,6 +219,24 @@ export function TimelineWorkbench({
   const showTracks = section === 'all' || section === 'tracks';
   const showInspector = section === 'all' || section === 'inspector';
   const isDetailPane = section === 'inspector';
+
+  useEffect(() => {
+    if (
+      activeTrack === 'caption' ||
+      activeTrack === 'motion' ||
+      activeTrack === 'broll' ||
+      activeTrack === 'sfx'
+    ) {
+      setDetailSubTab(activeTrack);
+      if (isDetailPane && showStudioExtras) {
+        if (onToggleStudioExtras) {
+          onToggleStudioExtras(false);
+        } else {
+          setInternalShowExtras(false);
+        }
+      }
+    }
+  }, [activeTrack, isDetailPane]);
 
   const totalDuration = Math.max(plan.total_duration_sec || 1, 1);
   const selectedSegment =
@@ -381,13 +406,24 @@ export function TimelineWorkbench({
       {/* Multi-Track Timeline Grid */}
       {showTracks && (
       <div
-        className={`bg-[#0E131B] px-3.5 sm:px-5 py-3.5 min-w-0 ${
-          section === 'tracks' ? 'flex-1 overflow-y-auto' : 'border-b border-[#1F2735]'
+        className={`bg-[#0E131B] min-w-0 flex flex-col ${
+          section === 'tracks' ? 'flex-1 min-h-0 overflow-hidden' : 'border-b border-[#1F2735]'
         }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+        {/* Pinned Sticky Timeline Toolbar */}
+        <div className="px-3.5 sm:px-5 py-2 border-b border-[#1F2735] bg-[#0E131B] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
-            <span className="font-semibold text-[#F1F5F9]">Timeline Multi-Track</span>
+            {onTogglePlay && (
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                aria-label={isPlaying ? 'Jeda' : 'Putar'}
+                className="flex items-center justify-center w-6 h-6 rounded bg-[#EA580C] hover:bg-[#F97316] text-white transition-colors cursor-pointer shrink-0"
+              >
+                {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 ml-0.5" />}
+              </button>
+            )}
+            <span className="font-semibold text-[#F1F5F9]">Timeline</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{plan.segments.length} segmen</span>
             <span aria-hidden="true">·</span>
@@ -461,19 +497,19 @@ export function TimelineWorkbench({
           </div>
         </div>
 
-        <div className="overflow-x-auto w-full">
+        <div className="overflow-auto flex-1 min-h-0 w-full px-3.5 sm:px-5 py-2">
           <div style={{ minWidth: `${Math.round(740 * timelineZoom)}px` }}>
           {/* Track Ruler + Playhead Container */}
-          <div className="grid grid-cols-[96px_1fr] sm:grid-cols-[120px_1fr] gap-2 sm:gap-3 items-stretch">
+          <div className="grid grid-cols-[96px_1fr] sm:grid-cols-[116px_1fr] gap-2 sm:gap-2.5 items-stretch">
             {/* Track Labels Column (sticky left so track names stay visible when zoomed/scrolled) */}
-            <div className="sticky left-0 z-10 bg-[#0E131B] pr-1.5 flex flex-col gap-1.5 pt-5 text-[10px] sm:text-[11px] font-medium text-[#94A3B8]">
+            <div className="sticky left-0 z-10 bg-[#0E131B] pr-1.5 flex flex-col gap-1 pt-5 text-[10px] sm:text-[11px] font-medium text-[#94A3B8]">
               {(
                 [
-                  { id: 'segment', label: 'Segmen (2–4s)', h: 'h-11', icon: Layers },
-                  { id: 'caption', label: 'Captions', h: 'h-10', icon: TypeIcon },
-                  { id: 'motion', label: 'Motion Camera', h: 'h-9', icon: Move },
-                  { id: 'broll', label: 'B-Roll (EN)', h: 'h-9', icon: Film },
-                  { id: 'sfx', label: 'SFX Cues', h: 'h-9', icon: Volume2 },
+                  { id: 'segment', label: 'Segmen (2–4s)', h: 'h-9', icon: Layers },
+                  { id: 'caption', label: 'Captions', h: 'h-8', icon: TypeIcon },
+                  { id: 'motion', label: 'Motion Camera', h: 'h-7', icon: Move },
+                  { id: 'broll', label: 'B-Roll (EN)', h: 'h-7', icon: Film },
+                  { id: 'sfx', label: 'SFX Cues', h: 'h-7', icon: Volume2 },
                 ] as const
               ).map((tr) => {
                 const IconComp = tr.icon;
@@ -497,7 +533,7 @@ export function TimelineWorkbench({
                   </button>
                 );
               })}
-              <div className="h-8 flex items-center gap-1.5 pl-2 text-[#94A3B8]">
+              <div className="h-7 flex items-center gap-1.5 pl-2 text-[#94A3B8]">
                 <Music className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <span className="truncate">Musik Latar</span>
               </div>
@@ -506,7 +542,7 @@ export function TimelineWorkbench({
             {/* Proportional Multi-Track Lanes */}
             <div ref={tracksLaneRef} className="relative">
               {/* Time Ruler */}
-              <div className="h-5 flex items-center justify-between text-[10px] font-mono tabular-nums text-[#64748B] border-b border-[#1F2735] mb-1.5">
+              <div className="sticky top-0 z-20 bg-[#0E131B] h-4 flex items-center justify-between text-[10px] font-mono tabular-nums text-[#64748B] border-b border-[#1F2735] mb-1">
                 {[0, 0.25, 0.5, 0.75, 1].map((frac) => (
                   <span key={frac}>{formatTimecode(totalDuration * frac)}</span>
                 ))}
@@ -522,7 +558,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 1: Segments (Draggable Start/End Edges) */}
-              <div className="flex h-11 gap-1 mb-1.5">
+              <div className="flex h-9 gap-1 mb-1">
                 {plan.segments.map((seg, idx) => {
                   const widthPct = (seg.duration / totalDuration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
@@ -536,7 +572,7 @@ export function TimelineWorkbench({
                         onSelectSegment(seg.segment_id, seg.start_time + 0.01);
                       }}
                       style={{ width: `${widthPct}%` }}
-                      className={`group relative h-full px-2.5 py-1 rounded border text-left overflow-hidden transition-colors cursor-pointer select-none ${
+                      className={`group relative h-full px-2 py-0.5 rounded border text-left overflow-hidden transition-colors cursor-pointer select-none ${
                         isFocused
                           ? 'border-[#EA580C] bg-[#EA580C]/20'
                           : isSelected
@@ -551,11 +587,11 @@ export function TimelineWorkbench({
                           className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#EA580C]/70 active:bg-[#EA580C] z-10 transition-colors"
                         />
                       )}
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums text-[#CBD5E1]">
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums text-[#CBD5E1] leading-tight">
                         <span>#{seg.segment_id}</span>
                         <span>{seg.duration.toFixed(1)}s</span>
                       </div>
-                      <p className="text-[11px] text-[#94A3B8] truncate mt-0.5">
+                      <p className="text-[10px] text-[#94A3B8] truncate leading-tight">
                         {seg.intonation_mood}
                       </p>
                       <div
@@ -569,7 +605,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 2: Captions (Draggable Start/End/Slip Trim) */}
-              <div className="flex h-10 gap-1 mb-1.5">
+              <div className="flex h-8 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
                   const win = clampTrackTiming(seg.caption.timing, seg.duration);
@@ -609,7 +645,7 @@ export function TimelineWorkbench({
                           title="Geser awal Caption"
                           className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#EA580C]/75 z-10"
                         />
-                        <span className="text-xs font-semibold text-[#F8FAFC] truncate">
+                        <span className="text-[11px] font-semibold text-[#F8FAFC] truncate">
                           {seg.caption.text}
                         </span>
                         {win.isTrimmed && (
@@ -631,7 +667,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 3: Camera Motion (Draggable Start/End/Slip Trim) */}
-              <div className="flex h-9 gap-1 mb-1.5">
+              <div className="flex h-7 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
                   const win = clampTrackTiming(seg.camera_motion.timing, seg.duration);
@@ -697,7 +733,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 4: B-Roll (Draggable Trim + Double-Click Quick Edit Pop-up) */}
-              <div className="flex h-9 gap-1 mb-1.5">
+              <div className="flex h-7 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
                   const attached = brollAssets[seg.segment_id];
@@ -810,7 +846,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 5: SFX (Draggable Timing/Duration Trim) */}
-              <div className="flex h-9 gap-1 mb-1.5">
+              <div className="flex h-7 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
                   const hasSfx = seg.sfx.type !== 'none';
@@ -892,7 +928,7 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 6: Background Music (BGM) */}
-              <div className="flex h-8">
+              <div className="flex h-7">
                 <button
                   type="button"
                   onClick={() => setExtrasOpen(true)}
@@ -916,28 +952,88 @@ export function TimelineWorkbench({
       </div>
       )}
 
-      {/* Detail Header Tabs when docked in Desktop CapCut Inspector Pane */}
+      {/* Compact Sub-Tabbed Detail Header when docked in Desktop CapCut Inspector Pane */}
       {isDetailPane && (
-        <div className="px-3.5 py-2.5 border-b border-[#1F2735] bg-[#11161F] flex items-center justify-between gap-2 shrink-0">
-          <span className="text-xs font-semibold text-white">Detail</span>
-          <div className="flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]">
-            <button
-              type="button"
-              onClick={() => setExtrasOpen(false)}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                !showStudioExtras ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
-              }`}
-            >
-              Segmen #{selectedSegment?.segment_id ?? 1}
-            </button>
+        <div className="border-b border-[#1F2735] bg-[#11161F] shrink-0">
+          <div className="px-3 py-2 flex items-center justify-between gap-2 border-b border-[#1F2735]/80">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-semibold text-white truncate">
+                Segmen #{selectedSegment?.segment_id ?? 1}
+              </span>
+              {selectedSegment && (
+                <span className="text-[11px] font-mono tabular-nums text-[#94A3B8] shrink-0">
+                  {selectedSegment.duration.toFixed(1)}s
+                </span>
+              )}
+            </div>
+            {selectedSegment && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onInsertSegmentAfter(selectedSegment.segment_id)}
+                  title="Sisipkan segmen baru setelah ini"
+                  className="p-1 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#475569] text-[#CBD5E1] cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateSegment(selectedSegment.segment_id)}
+                  title="Duplikat segmen ini"
+                  className="p-1 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#475569] text-[#CBD5E1] cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={plan.segments.length <= 1}
+                  onClick={() => onDeleteSegment(selectedSegment.segment_id)}
+                  title="Hapus segmen ini"
+                  className="p-1 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[#94A3B8] cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-5 bg-[#0E131B] text-[11px] font-medium">
+            {(
+              [
+                { id: 'caption', label: 'Caption' },
+                { id: 'motion', label: 'Motion' },
+                { id: 'broll', label: 'B-Roll' },
+                { id: 'sfx', label: 'SFX' },
+              ] as const
+            ).map((tab) => {
+              const active = !showStudioExtras && detailSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setExtrasOpen(false);
+                    setDetailSubTab(tab.id);
+                  }}
+                  className={`py-2 text-center border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'border-[#EA580C] text-white bg-[#11161F]'
+                      : 'border-transparent text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
             <button
               type="button"
               onClick={() => setExtrasOpen(true)}
-              className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                showStudioExtras ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
+              className={`py-2 text-center border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                showStudioExtras
+                  ? 'border-[#EA580C] text-white bg-[#11161F]'
+                  : 'border-transparent text-[#94A3B8] hover:text-white'
               }`}
             >
-              Audio &amp; Warna
+              Audio
             </button>
           </div>
         </div>
@@ -1194,84 +1290,52 @@ export function TimelineWorkbench({
       {showInspector && (!isDetailPane || !showStudioExtras) && selectedSegment && (
         <div
           className={`bg-[#0B0E14] min-w-0 ${
-            isDetailPane ? 'flex-1 min-h-0 overflow-y-auto p-3.5' : 'p-3.5 sm:p-5'
+            isDetailPane ? 'flex-1 min-h-0 overflow-y-auto p-3' : 'p-3.5 sm:p-5'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h3 className="text-sm font-semibold text-white">
-                Inspektor Segmen {selectedSegment.segment_id}
-              </h3>
-              <p className="text-xs text-[#94A3B8] font-mono tabular-nums mt-0.5">
-                {formatTimecode(selectedSegment.start_time)} – {formatTimecode(selectedSegment.end_time)} ·{' '}
-                {selectedSegment.duration.toFixed(2)}s · {selectedSegment.intonation_mood}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#242E3F] bg-[#11161F] text-xs text-[#94A3B8]">
-                <span>Durasi</span>
-                <input
-                  type="number"
-                  min={0.5}
-                  max={12}
-                  step={0.25}
-                  value={selectedSegment.duration}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    if (Number.isFinite(val) && val >= 0.5) {
-                      onChangeSegmentDuration(selectedSegment.segment_id, val);
-                    }
-                  }}
-                  className="w-14 bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
-                />
-                <span>s</span>
-              </label>
-              <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#242E3F] bg-[#11161F] text-xs text-[#94A3B8]">
-                <span>Speed</span>
-                <select
-                  aria-label="Kecepatan segmen"
-                  value={selectedSegment.playback_rate ?? 1}
-                  onChange={(e) => {
-                    const rate = Number(e.target.value);
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => ({
-                      ...seg,
-                      playback_rate: rate,
-                    }));
-                  }}
-                  className="bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
-                >
-                  {PLAYBACK_RATES.map((r) => (
-                    <option key={r} value={r}>
-                      {r}x
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                onClick={() => onInsertSegmentAfter(selectedSegment.segment_id)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Sisipkan
-              </button>
-              <button
-                type="button"
-                onClick={() => onDuplicateSegment(selectedSegment.segment_id)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                Duplikat
-              </button>
-              <button
-                type="button"
-                disabled={plan.segments.length <= 1}
-                onClick={() => onDeleteSegment(selectedSegment.segment_id)}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-40 text-xs font-medium text-[#94A3B8] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Hapus
-              </button>
+          {isDetailPane ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2.5 border-b border-[#1F2735]">
+              <div className="flex items-center gap-1.5">
+                <label className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
+                  <span>Dur</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={12}
+                    step={0.25}
+                    value={selectedSegment.duration}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val >= 0.5) {
+                        onChangeSegmentDuration(selectedSegment.segment_id, val);
+                      }
+                    }}
+                    className="w-12 bg-[#0B0E14] border border-[#242E3F] rounded px-1 py-0.5 text-[11px] font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                  />
+                  <span>s</span>
+                </label>
+                <label className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
+                  <span>Speed</span>
+                  <select
+                    aria-label="Kecepatan segmen"
+                    value={selectedSegment.playback_rate ?? 1}
+                    onChange={(e) => {
+                      const rate = Number(e.target.value);
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        playback_rate: rate,
+                      }));
+                    }}
+                    className="bg-[#0B0E14] border border-[#242E3F] rounded px-1 py-0.5 text-[11px] font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                  >
+                    {PLAYBACK_RATES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}x
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
               {selectedSegment.sfx.type !== 'none' && (
                 <button
                   type="button"
@@ -1282,29 +1346,129 @@ export function TimelineWorkbench({
                       audioMix.sfxVolume
                     )
                   }
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-xs font-medium text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap"
+                  className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-[11px] font-medium text-[#F1F5F9] cursor-pointer whitespace-nowrap"
                 >
-                  <Volume2 className="w-3.5 h-3.5 text-[#F59E0B]" />
-                  Putar SFX ({selectedSegment.sfx.type})
+                  <Volume2 className="w-3 h-3 text-[#F59E0B]" />
+                  <span>{selectedSegment.sfx.type}</span>
                 </button>
               )}
             </div>
-          </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">
+                    Inspektor Segmen {selectedSegment.segment_id}
+                  </h3>
+                  <p className="text-xs text-[#94A3B8] font-mono tabular-nums mt-0.5">
+                    {formatTimecode(selectedSegment.start_time)} – {formatTimecode(selectedSegment.end_time)} ·{' '}
+                    {selectedSegment.duration.toFixed(2)}s · {selectedSegment.intonation_mood}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#242E3F] bg-[#11161F] text-xs text-[#94A3B8]">
+                    <span>Durasi</span>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={12}
+                      step={0.25}
+                      value={selectedSegment.duration}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val) && val >= 0.5) {
+                          onChangeSegmentDuration(selectedSegment.segment_id, val);
+                        }
+                      }}
+                      className="w-14 bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                    />
+                    <span>s</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#242E3F] bg-[#11161F] text-xs text-[#94A3B8]">
+                    <span>Speed</span>
+                    <select
+                      aria-label="Kecepatan segmen"
+                      value={selectedSegment.playback_rate ?? 1}
+                      onChange={(e) => {
+                        const rate = Number(e.target.value);
+                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          ...seg,
+                          playback_rate: rate,
+                        }));
+                      }}
+                      className="bg-[#0B0E14] border border-[#242E3F] rounded px-1.5 py-0.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
+                    >
+                      {PLAYBACK_RATES.map((r) => (
+                        <option key={r} value={r}>
+                          {r}x
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onInsertSegmentAfter(selectedSegment.segment_id)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Sisipkan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateSegment(selectedSegment.segment_id)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Duplikat
+                  </button>
+                  <button
+                    type="button"
+                    disabled={plan.segments.length <= 1}
+                    onClick={() => onDeleteSegment(selectedSegment.segment_id)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-40 text-xs font-medium text-[#94A3B8] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus
+                  </button>
+                  {selectedSegment.sfx.type !== 'none' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playSfxCue(
+                          selectedSegment.sfx.type,
+                          selectedSegment.sfx.volume_db,
+                          audioMix.sfxVolume
+                        )
+                      }
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-xs font-medium text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-[#F59E0B]" />
+                      Putar SFX ({selectedSegment.sfx.type})
+                    </button>
+                  )}
+                </div>
+              </div>
 
-          {selectedSegment.transcript_excerpt && (
-            <p className="text-xs text-[#CBD5E1] bg-[#11161F] border border-[#1F2735] rounded-md px-3.5 py-2.5 mb-5 leading-relaxed">
-              <span className="text-[#64748B] mr-2">Ucapan:</span>
-              &ldquo;{selectedSegment.transcript_excerpt}&rdquo;
-            </p>
+              {selectedSegment.transcript_excerpt && (
+                <p className="text-xs text-[#CBD5E1] bg-[#11161F] border border-[#1F2735] rounded-md px-3.5 py-2.5 mb-5 leading-relaxed">
+                  <span className="text-[#64748B] mr-2">Ucapan:</span>
+                  &ldquo;{selectedSegment.transcript_excerpt}&rdquo;
+                </p>
+              )}
+            </>
           )}
 
           <div
-            className={`grid gap-4 ${
+            className={`grid gap-3.5 ${
               isDetailPane ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4'
             }`}
           >
             {/* Caption Controls */}
-            <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
+            <div
+              className={`space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-3.5 ${
+                isDetailPane && detailSubTab !== 'caption' ? 'hidden' : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Efek Teks (Caption)</span>
                 <div className="flex items-center gap-2">
@@ -1477,7 +1641,11 @@ export function TimelineWorkbench({
             </div>
 
             {/* Camera Motion & Transition Controls */}
-            <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
+            <div
+              className={`space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-3.5 ${
+                isDetailPane && detailSubTab !== 'motion' ? 'hidden' : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Motion &amp; Transisi</span>
                 {selectedSegment.camera_motion.timing && (
@@ -1581,7 +1749,9 @@ export function TimelineWorkbench({
             <div
               onDoubleClick={() => onOpenBrollModal(selectedSegment.segment_id)}
               title="Klik ganda untuk buka Pop-up Editor Teks & Overlay B-Roll"
-              className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4"
+              className={`space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-3.5 ${
+                isDetailPane && detailSubTab !== 'broll' ? 'hidden' : ''
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -2089,7 +2259,11 @@ export function TimelineWorkbench({
             </div>
 
             {/* SFX Controls */}
-            <div className="space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-4">
+            <div
+              className={`space-y-3 border border-[#1F2735] rounded-lg bg-[#11161F] p-3.5 ${
+                isDetailPane && detailSubTab !== 'sfx' ? 'hidden' : ''
+              }`}
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Sound Effect (SFX)</span>
                 {selectedSegment.sfx.timing && (

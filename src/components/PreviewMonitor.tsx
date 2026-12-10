@@ -17,7 +17,6 @@ import {
   Loader2,
   X,
   Subtitles,
-  Zap,
   Frame,
 } from 'lucide-react';
 import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
@@ -876,189 +875,168 @@ export function PreviewMonitor({
         fillHeight ? 'h-full overflow-hidden' : ''
       }`}
     >
-      {/* Monitor Header Toolbar */}
+      {/* Monitor Header Toolbar (Single-row clean layout to maximize video canvas) */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2.5 border-b border-[#1F2735] bg-[#11161F] ${
-          compact ? 'px-3.5 py-2.5' : 'sm:gap-3 px-3.5 sm:px-5 py-3'
+        className={`flex items-center justify-between gap-2 border-b border-[#1F2735] bg-[#11161F] shrink-0 ${
+          compact ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-2.5'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8]">
-          <span className="font-semibold text-[#F1F5F9]">Monitor Pratinjau</span>
-          {videoRes && (
+        <div className="flex items-center gap-1.5 text-xs text-[#94A3B8] min-w-0 truncate">
+          <span className="font-semibold text-[#F1F5F9] shrink-0">Pratinjau</span>
+          {activeSegment && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-[#94A3B8]">
+              <span className="font-mono tabular-nums text-[#E2E8F0] shrink-0">
+                Seg {activeSegment.segment_id}
+              </span>
+            </>
+          )}
+          {videoRes && !compact && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-[#94A3B8] truncate">
                 {useProxy ? `Proxy ${previewQuality}` : `${videoRes.w}×${videoRes.h}`}
               </span>
             </>
           )}
-          {activeSegment && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-[#E2E8F0]">
-                Segmen {activeSegment.segment_id}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono text-[#E2E8F0]">
-                {activeSegment.camera_motion.type}
-              </span>
-              {activeSegment.sfx.type !== 'none' && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono text-[#F59E0B]">
-                    sfx:{activeSegment.sfx.type}
-                  </span>
-                </>
-              )}
-              {hasMotionGraphicVisible && activeSegment.b_roll.motion_graphic && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono text-[#FACC15]">
-                    mg:{activeSegment.b_roll.motion_graphic.template}
-                  </span>
-                </>
-              )}
-            </>
-          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Aspect Ratio Switch */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Compact Aspect Ratio Switch */}
           <div className="flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]">
             <button
               type="button"
               onClick={() => setAspectMode('16:9')}
               disabled={isRendering}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+              title="Rasio 16:9 Lanskap"
+              className={`flex items-center gap-1 px-1.5 sm:px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
                 aspectMode === '16:9' ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
               }`}
             >
-              <Monitor className="w-3.5 h-3.5" />
-              16:9
+              <Monitor className="w-3 h-3" />
+              <span>16:9</span>
             </button>
             <button
               type="button"
               onClick={() => setAspectMode('9:16')}
               disabled={isRendering}
-              className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+              title="Rasio 9:16 Vertikal (Reels / TikTok)"
+              className={`flex items-center gap-1 px-1.5 sm:px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
                 aspectMode === '9:16' ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
-              9:16
+              <Smartphone className="w-3 h-3" />
+              <span>9:16</span>
             </button>
           </div>
 
-          {/* 3-Mode Preview Quality & Local Proxy Compression (Asli | 360p Ringan | 540p) */}
+          {/* Compact Preview Quality Dropdown (Asli | 360p Ringan | 540p) */}
           {videoUrl && (
-            <div
-              className={`flex flex-wrap items-center p-0.5 rounded-md bg-[#0B0E14] border max-w-full ${
-                isHeavyFootage && previewQuality === 'original'
-                  ? 'border-[#B45309]'
-                  : 'border-[#1F2735]'
-              }`}
-            >
-              {(
-                [
-                  { id: 'original', label: 'Asli' },
-                  { id: '360p', label: '360p Ringan' },
-                  { id: '540p', label: '540p' },
-                ] as const
-              ).map((opt) => {
-                const active = previewQuality === opt.id;
-                const buildingThis = buildingPreset === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleSelectPreviewQuality(opt.id)}
-                    disabled={isBuildingProxy || isRendering}
-                    className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                      active
-                        ? opt.id === 'original'
-                          ? 'bg-[#1D2534] text-white'
-                          : 'bg-[#0B2416] text-[#86EFAC]'
-                        : 'text-[#94A3B8] hover:text-white'
-                    }`}
-                  >
-                    {buildingThis ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : opt.id === '360p' ? (
-                      <Zap className="w-3 h-3" />
-                    ) : null}
-                    {buildingThis ? `${Math.round(proxyProgress * 100)}%` : opt.label}
-                  </button>
-                );
-              })}
+            <div className="flex items-center">
+              {isBuildingProxy ? (
+                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#1F2735] bg-[#0B0E14] text-[11px] font-mono text-[#86EFAC] whitespace-nowrap">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  {Math.round(proxyProgress * 100)}%
+                </span>
+              ) : (
+                <select
+                  aria-label="Kualitas pratinjau"
+                  value={previewQuality}
+                  disabled={isRendering}
+                  onChange={(e) =>
+                    handleSelectPreviewQuality(e.target.value as 'original' | '360p' | '540p')
+                  }
+                  className={`rounded-md border bg-[#0B0E14] px-2 py-1 text-[11px] font-medium text-white focus:outline-none focus:border-[#EA580C] cursor-pointer ${
+                    isHeavyFootage && previewQuality === 'original'
+                      ? 'border-[#B45309]'
+                      : 'border-[#1F2735]'
+                  }`}
+                >
+                  <option value="original" className="bg-[#11161F]">
+                    Asli
+                  </option>
+                  <option value="360p" className="bg-[#11161F]">
+                    360p Ringan
+                  </option>
+                  <option value="540p" className="bg-[#11161F]">
+                    540p
+                  </option>
+                </select>
+              )}
             </div>
           )}
 
+          {/* Compact Icon Toggles (B-Roll, SFX, Safe Zone) */}
           <button
             type="button"
             onClick={() => setShowBrollPreview((p) => !p)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            title={showBrollPreview ? 'Sembunyikan B-Roll di pratinjau' : 'Tampilkan B-Roll di pratinjau'}
+            aria-label="Toggle B-Roll pratinjau"
+            className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
               showBrollPreview
                 ? 'border-[#334155] bg-[#161C27] text-[#F1F5F9]'
                 : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
             }`}
           >
             <Film className="w-3.5 h-3.5" />
-            B-Roll
           </button>
 
           <button
             type="button"
             onClick={() => setSfxEnabled((p) => !p)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            title={sfxEnabled ? 'Matikan SFX di pratinjau' : 'Aktifkan SFX di pratinjau'}
+            aria-label="Toggle SFX pratinjau"
+            className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
               sfxEnabled
                 ? 'border-[#334155] bg-[#161C27] text-[#F1F5F9]'
                 : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
             }`}
           >
             {sfxEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            SFX
           </button>
 
           <button
             type="button"
             onClick={() => setShowSafeZone((p) => !p)}
-            title={`Tampilkan panduan area aman (${aspectMode === '9:16' ? 'Reels/TikTok/Shorts' : '16:9 Title Safe'})`}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            title={`Panduan Safe Zone (${aspectMode === '9:16' ? 'Reels/TikTok/Shorts' : '16:9 Title Safe'})`}
+            aria-label="Toggle panduan Safe Zone"
+            className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
               showSafeZone
                 ? 'border-[#38BDF8]/60 bg-[#0F2038] text-[#7DD3FC]'
                 : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
             }`}
           >
             <Frame className="w-3.5 h-3.5" />
-            Safe Zone
           </button>
 
           {plan && (
             <>
-              <button
-                type="button"
-                onClick={onDownloadSrt}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Subtitles className="w-3.5 h-3.5" />
-                Unduh .srt
-              </button>
+              {!compact && (
+                <button
+                  type="button"
+                  onClick={onDownloadSrt}
+                  className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Subtitles className="w-3.5 h-3.5" />
+                  Unduh .srt
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={handleStartRender}
                 disabled={isRendering || isBuildingProxy}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-50 text-[11px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
               >
                 {isRendering ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Merender...
+                    <span>Render...</span>
                   </>
                 ) : (
                   <>
                     <Clapperboard className="w-3.5 h-3.5" />
-                    Render Video
+                    <span>{compact ? 'Render' : 'Render Video'}</span>
                   </>
                 )}
               </button>
@@ -1199,10 +1177,10 @@ export function PreviewMonitor({
       <div
         className={`flex items-center justify-center bg-[#080B10] ${
           fillHeight
-            ? 'flex-1 min-h-[180px] w-full [container-type:size] p-2.5 sm:p-3 overflow-hidden'
+            ? 'flex-1 min-h-[180px] w-full [container-type:size] p-1.5 sm:p-2 overflow-hidden'
             : compact
-            ? 'px-3 py-3'
-            : 'px-3.5 sm:px-5 py-4 sm:py-6'
+            ? 'px-3 py-2.5'
+            : 'px-3.5 sm:px-5 py-4 sm:py-5'
         }`}
       >
         <div
@@ -1211,8 +1189,8 @@ export function PreviewMonitor({
               ? {
                   width:
                     aspectMode === '9:16'
-                      ? 'min(calc(100cqw - 8px), calc((100cqh - 8px) * 9 / 16))'
-                      : 'min(calc(100cqw - 8px), calc((100cqh - 8px) * 16 / 9))',
+                      ? 'min(calc(100cqw - 6px), calc((100cqh - 6px) * 9 / 16))'
+                      : 'min(calc(100cqw - 6px), calc((100cqh - 6px) * 16 / 9))',
                 }
               : undefined
           }
@@ -1463,28 +1441,28 @@ export function PreviewMonitor({
           {/* Direct DOM-updated Timecode Readout */}
           <div
             ref={overlayTimecodeRef}
-            className="pointer-events-none absolute bottom-3 left-3 text-[11px] font-mono tabular-nums text-white/85 bg-black/70 px-2 py-0.5 rounded"
+            className="pointer-events-none absolute bottom-2 left-2 text-[10px] font-mono tabular-nums text-white/85 bg-black/70 px-1.5 py-0.5 rounded"
           >
             00:00.0 / {formatTimecode(totalDuration)}
           </div>
         </div>
       </div>
 
-      {/* Transport Controls Bar */}
+      {/* Slim Transport Controls Bar */}
       <div
-        className={`border-t border-b border-[#1F2735] bg-[#11161F] flex flex-col sm:flex-row items-center gap-3 ${
-          compact ? 'px-3 py-2.5' : 'px-3.5 sm:px-5 py-3 sm:gap-4'
+        className={`border-t border-[#1F2735] bg-[#11161F] flex items-center gap-2 shrink-0 ${
+          compact ? 'px-2.5 py-1.5' : 'px-3.5 sm:px-5 py-2.5 sm:gap-3'
         }`}
       >
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => handleStepSegment(-1)}
             disabled={!plan || isRendering}
             aria-label="Segmen sebelumnya"
-            className="p-2 rounded-md text-[#CBD5E1] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-[#CBD5E1] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
           >
-            <SkipBack className="w-4 h-4" />
+            <SkipBack className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -1497,9 +1475,9 @@ export function PreviewMonitor({
             }}
             disabled={(!plan && !playbackVideoUrl) || isRendering || isBuildingProxy}
             aria-label={isPlaying ? 'Jeda pratinjau' : 'Putar pratinjau'}
-            className="flex items-center justify-center w-9 h-9 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-40 text-white transition-colors cursor-pointer"
+            className="flex items-center justify-center w-7 h-7 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-40 text-white transition-colors cursor-pointer"
           >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
           </button>
 
           <button
@@ -1507,9 +1485,9 @@ export function PreviewMonitor({
             onClick={() => handleStepSegment(1)}
             disabled={!plan || isRendering}
             aria-label="Segmen berikutnya"
-            className="p-2 rounded-md text-[#CBD5E1] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-[#CBD5E1] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
           >
-            <SkipForward className="w-4 h-4" />
+            <SkipForward className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -1520,14 +1498,14 @@ export function PreviewMonitor({
             }}
             disabled={(!plan && !playbackVideoUrl) || isRendering}
             aria-label="Ulang dari awal"
-            className="p-2 rounded-md text-[#94A3B8] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
+            className="p-1.5 rounded-md text-[#94A3B8] hover:text-white hover:bg-[#1D2534] disabled:opacity-35 transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Uncontrolled Direct-DOM Scrubber (zero React re-renders during playback!) */}
-        <div className="flex-1 w-full flex items-center gap-3">
+        <div className="flex-1 min-w-0 flex items-center gap-2">
           <input
             ref={scrubberRef}
             type="range"
@@ -1547,11 +1525,11 @@ export function PreviewMonitor({
             }}
             disabled={(!plan && !playbackVideoUrl) || isRendering}
             aria-label="Scrubber waktu video"
-            className="w-full accent-[#EA580C] cursor-pointer disabled:opacity-40"
+            className="w-full min-w-0 accent-[#EA580C] cursor-pointer disabled:opacity-40"
           />
           <span
             ref={barTimecodeRef}
-            className="text-xs font-mono tabular-nums text-[#94A3B8] shrink-0"
+            className="text-[11px] font-mono tabular-nums text-[#94A3B8] shrink-0"
           >
             00:00.0
           </span>

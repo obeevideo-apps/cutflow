@@ -64,6 +64,7 @@ export function StudioSidebar({
   const [isDragging, setIsDragging] = useState(false);
   const [useCustomStyle, setUseCustomStyle] = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState<boolean>(!hasPlan);
+  const [sidebarTab, setSidebarTab] = useState<'source' | 'style'>('source');
 
   useEffect(() => {
     setMobileExpanded(!hasPlan);
@@ -113,11 +114,45 @@ export function StudioSidebar({
         </button>
       )}
 
+      {/* Compact 2-Tab Header inside Sidebar (Media/Brief vs Gaya & Arahan AI) */}
+      <div
+        className={`${
+          showMobileContent ? 'grid' : 'hidden lg:grid'
+        } grid-cols-2 border-b border-[#1F2735] bg-[#0E131B] shrink-0`}
+      >
+        <button
+          type="button"
+          onClick={() => setSidebarTab('source')}
+          className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+            sidebarTab === 'source'
+              ? 'border-[#EA580C] text-white bg-[#11161F]'
+              : 'border-transparent text-[#94A3B8] hover:text-white'
+          }`}
+        >
+          <FileVideo className="w-3.5 h-3.5 shrink-0" />
+          <span>Media &amp; Brief</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSidebarTab('style')}
+          className={`flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+            sidebarTab === 'style'
+              ? 'border-[#EA580C] text-white bg-[#11161F]'
+              : 'border-transparent text-[#94A3B8] hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+          <span>Gaya &amp; Arahan</span>
+        </button>
+      </div>
+
       <div
         className={`${
           showMobileContent ? 'block' : 'hidden lg:block'
-        } p-3.5 sm:p-4 flex-1 overflow-y-auto space-y-5 sm:space-y-6`}
+        } p-3 sm:p-3.5 flex-1 overflow-y-auto space-y-4`}
       >
+        {sidebarTab === 'source' && (
+          <>
         {/* Source Mode Switcher */}
         <div>
           <label className="block text-xs font-medium text-[#94A3B8] mb-2">
@@ -324,9 +359,11 @@ export function StudioSidebar({
             </div>
           </div>
         )}
+          </>
+        )}
 
-        <hr className="border-[#1F2735]" />
-
+        {sidebarTab === 'style' && (
+          <>
         {/* Parameter selected_style */}
         <div>
           <div className="flex items-center justify-between mb-2">
@@ -432,16 +469,18 @@ export function StudioSidebar({
             })}
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Pinned Primary Analyze & Audio-Locked Re-Style Actions */}
       <div
         className={`${
           showMobileContent ? 'block' : 'hidden lg:block'
-        } p-3.5 sm:p-4 border-t border-[#1F2735] bg-[#11161F] space-y-2`}
+        } px-3 py-2.5 border-t border-[#1F2735] bg-[#11161F] space-y-2 shrink-0`}
       >
         {hasPlan && (
-          <div className="flex items-center justify-between gap-2 pb-1">
+          <div className="flex items-center justify-between gap-2">
             <label className="flex items-center gap-1.5 text-[11px] text-[#CBD5E1] cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -450,7 +489,7 @@ export function StudioSidebar({
                 className="accent-[#EA580C] cursor-pointer"
               />
               <Lock className="w-3 h-3 text-[#EA580C]" />
-              <span>Kunci Audio &amp; Timing</span>
+              <span>Kunci Audio</span>
             </label>
             {onApplyStyleInstant && (
               <button
@@ -470,7 +509,7 @@ export function StudioSidebar({
           type="button"
           onClick={onAnalyze}
           disabled={!canAnalyze}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-45 disabled:hover:bg-[#EA580C] text-white text-sm font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed"
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-45 disabled:hover:bg-[#EA580C] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed"
         >
           {isAnalyzing ? (
             <>
