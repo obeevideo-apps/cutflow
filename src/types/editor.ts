@@ -13,7 +13,14 @@ export type CaptionAnimation =
 
 export type CaptionPosition = 'center' | 'lower_third' | 'upper_center';
 
-export type CaptionBoxStyle = 'none' | 'dark_box' | 'accent_box';
+export type CaptionBoxStyle =
+  | 'none'
+  | 'dark_box'
+  | 'accent_box'
+  | 'white_box'
+  | 'neon_glow'
+  | 'highlight_pill'
+  | 'outline_thick';
 
 export type TransitionType = 'none' | 'crossfade' | 'whip_slide' | 'flash_white' | 'zoom_blur';
 
@@ -123,6 +130,26 @@ export interface BRollOverlayConfig {
   opacity: number;
 }
 
+export const DEFAULT_CAPTION_FONT_SCALE = 0.65;
+
+export interface CaptionColorPalette {
+  id: string;
+  label: string;
+  textColor: string;
+  highlightColor: string;
+}
+
+export const CAPTION_COLOR_PALETTES: CaptionColorPalette[] = [
+  { id: 'classic_gold', label: 'Putih · Emas', textColor: '#FFFFFF', highlightColor: '#FACC15' },
+  { id: 'hormozi_green', label: 'Putih · Hijau', textColor: '#FFFFFF', highlightColor: '#22C55E' },
+  { id: 'cutflow_orange', label: 'Putih · Oranye', textColor: '#FFFFFF', highlightColor: '#F97316' },
+  { id: 'electric_cyan', label: 'Putih · Cyan', textColor: '#FFFFFF', highlightColor: '#38BDF8' },
+  { id: 'viral_rose', label: 'Putih · Pink', textColor: '#FFFFFF', highlightColor: '#FB7185' },
+  { id: 'cream_amber', label: 'Krem · Kuning', textColor: '#FEF3C7', highlightColor: '#F59E0B' },
+  { id: 'mint_white', label: 'Mint · Putih', textColor: '#6EE7B7', highlightColor: '#FFFFFF' },
+  { id: 'slate_gold', label: 'Abu · Emas', textColor: '#E2E8F0', highlightColor: '#FDE047' },
+];
+
 export interface CaptionConfig {
   text: string;
   highlight_word: string;
@@ -130,6 +157,8 @@ export interface CaptionConfig {
   position: CaptionPosition;
   box_style?: CaptionBoxStyle;
   font_scale?: number;
+  text_color?: string;
+  highlight_color?: string;
   timing?: TrackTimingWindow;
 }
 

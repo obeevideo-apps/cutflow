@@ -429,6 +429,7 @@ export function sanitizeEditingPlan(
         highlight_word: String(cap.highlight_word ?? words[0] ?? ''),
         animation: String(cap.animation ?? 'pop_scale'),
         position: String(cap.position ?? 'center'),
+        font_scale: typeof cap.font_scale === 'number' ? cap.font_scale : 0.65,
       },
       camera_motion: {
         type: camType,
@@ -445,7 +446,7 @@ export function sanitizeEditingPlan(
                 mode: 'overlay' as const,
                 position: 'top_center' as const,
                 scale: 0.56,
-                opacity: 0.96,
+                opacity: 1,
               },
             }
           : {}),

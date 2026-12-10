@@ -20,7 +20,7 @@ import {
   Frame,
 } from 'lucide-react';
 import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
-import { STYLE_PRESETS } from '../types/editor';
+import { DEFAULT_CAPTION_FONT_SCALE, STYLE_PRESETS } from '../types/editor';
 import {
   buildCssFilterString,
   clampTrackTiming,
@@ -827,42 +827,73 @@ export function PreviewMonitor({
     const hl = seg.caption.highlight_word.toLowerCase().replace(/[^a-z0-9]/gi, '');
     const animClass = `caption-${seg.caption.animation || 'pop_scale'}`;
     const boxStyle = seg.caption.box_style || 'none';
-    const fontScale = Math.min(1.4, Math.max(0.75, seg.caption.font_scale ?? 1));
+    const fontScale = Math.min(
+      1.45,
+      Math.max(DEFAULT_CAPTION_FONT_SCALE, seg.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE)
+    );
+    const segTextColor = seg.caption.text_color || primaryColor;
+    const segHighlightColor = seg.caption.highlight_color || highlightColor;
+    const basePx = aspectMode === '9:16' ? 28 : 34;
+    const computedFontPx = Math.round(basePx * fontScale);
 
     const boxClass =
       boxStyle === 'accent_box'
         ? 'bg-[#EA580C] rounded-lg px-3.5 py-1.5 shadow-lg'
         : boxStyle === 'dark_box'
         ? 'bg-[#080B10]/85 border border-white/10 rounded-lg px-3.5 py-1.5 shadow-lg'
+        : boxStyle === 'white_box'
+        ? 'bg-white rounded-lg px-3.5 py-1.5 shadow-xl'
+        : boxStyle === 'highlight_pill'
+        ? 'bg-[#0B0E14]/90 rounded-lg px-3.5 py-1.5 shadow-lg border-l-4'
         : 'px-4 py-2';
+
+    const resolvedBaseColor =
+      boxStyle === 'accent_box'
+        ? '#FFFFFF'
+        : boxStyle === 'white_box'
+        ? '#0B0E14'
+        : segTextColor;
+
+    const textShadowStyle =
+      boxStyle === 'outline_thick'
+        ? '0 3px 0 #0B0E14, -2px -2px 0 #0B0E14, 2px -2px 0 #0B0E14, -2px 2px 0 #0B0E14, 2px 2px 0 #0B0E14, 0 6px 14px rgba(0,0,0,0.95)'
+        : boxStyle === 'neon_glow'
+        ? `0 0 12px ${segHighlightColor}, 0 0 24px ${segHighlightColor}99, 0 2px 6px rgba(0,0,0,0.9)`
+        : boxStyle === 'none'
+        ? '0 2px 10px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)'
+        : undefined;
 
     return (
       <div
         key={`cap-${seg.segment_id}`}
+        style={boxStyle === 'highlight_pill' ? { borderLeftColor: segHighlightColor } : undefined}
         className={`${animClass} text-center max-w-[88%] ${boxClass}`}
       >
         <p
           className={`font-display leading-tight tracking-tight ${
-            boxStyle === 'none' ? '[text-shadow:0_2px_10px_rgba(0,0,0,0.95)]' : ''
-          } ${aspectMode === '9:16' ? 'text-2xl sm:text-3xl' : 'text-3xl sm:text-4xl'} ${
             activePreset?.fontWeight || 'font-extrabold'
           } ${activePreset?.captionCase === 'title' ? '' : 'uppercase'}`}
           style={{
-            color: boxStyle === 'accent_box' ? '#FFFFFF' : primaryColor,
-            fontSize: fontScale !== 1 ? `${(fontScale * 100).toFixed(0)}%` : undefined,
+            color: resolvedBaseColor,
+            fontSize: `${computedFontPx}px`,
+            textShadow: textShadowStyle,
           }}
         >
           {words.map((word, idx) => {
             const cleanWord = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
             const isMatch = hl && cleanWord === hl;
+            const matchColor =
+              boxStyle === 'accent_box'
+                ? '#FEF08A'
+                : boxStyle === 'white_box'
+                ? segHighlightColor === '#FFFFFF' || segHighlightColor === '#FEF08A'
+                  ? '#EA580C'
+                  : segHighlightColor
+                : segHighlightColor;
             return (
               <span
                 key={`${word}-${idx}`}
-                style={
-                  isMatch
-                    ? { color: boxStyle === 'accent_box' ? '#FEF08A' : highlightColor }
-                    : undefined
-                }
+                style={isMatch ? { color: matchColor } : undefined}
                 className={isMatch ? 'inline-block scale-[1.06] mx-1' : 'inline-block mx-1'}
               >
                 {word}

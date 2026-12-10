@@ -1,5 +1,5 @@
 import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
-import { STYLE_PRESETS } from '../types/editor';
+import { DEFAULT_CAPTION_FONT_SCALE, STYLE_PRESETS } from '../types/editor';
 import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
 import {
   buildCssFilterString,
@@ -201,8 +201,9 @@ function drawDynamicCaption(
   aspectMode: '16:9' | '9:16'
 ) {
   const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
-  const primaryColor = plan.style_profile?.primary_color || '#FFFFFF';
-  const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
+  const primaryColor = seg.caption.text_color || plan.style_profile?.primary_color || '#FFFFFF';
+  const highlightColor =
+    seg.caption.highlight_color || plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
   const isUppercase = preset?.captionCase !== 'title';
 
   const rawWords = seg.caption.text.trim().split(/\s+/).filter(Boolean).slice(0, 4);
@@ -241,7 +242,10 @@ function drawDynamicCaption(
       break;
   }
 
-  const fontScale = Math.min(1.5, Math.max(0.75, seg.caption.font_scale ?? 1));
+  const fontScale = Math.min(
+    1.45,
+    Math.max(DEFAULT_CAPTION_FONT_SCALE, seg.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE)
+  );
   const baseFontSize = Math.round(
     (aspectMode === '9:16' ? width * 0.082 : height * 0.085) * fontScale
   );
@@ -289,7 +293,12 @@ function drawDynamicCaption(
 
   // CapCut-style rounded caption box background if enabled
   const boxStyle = seg.caption.box_style || 'none';
-  if (boxStyle !== 'none' && lineWidths.length > 0) {
+  const hasBackdropBox =
+    boxStyle === 'dark_box' ||
+    boxStyle === 'accent_box' ||
+    boxStyle === 'white_box' ||
+    boxStyle === 'highlight_pill';
+  if (hasBackdropBox && lineWidths.length > 0) {
     const maxW = Math.max(...lineWidths);
     const padX = baseFontSize * 0.48;
     const padY = baseFontSize * 0.26;
@@ -308,8 +317,20 @@ function drawDynamicCaption(
     ctx.lineTo(-boxW / 2, -boxH / 2 + r);
     ctx.quadraticCurveTo(-boxW / 2, -boxH / 2, -boxW / 2 + r, -boxH / 2);
     ctx.closePath();
-    ctx.fillStyle = boxStyle === 'accent_box' ? '#EA580C' : 'rgba(8, 11, 16, 0.82)';
+    ctx.fillStyle =
+      boxStyle === 'accent_box'
+        ? '#EA580C'
+        : boxStyle === 'white_box'
+        ? '#FFFFFF'
+        : boxStyle === 'highlight_pill'
+        ? 'rgba(11, 14, 20, 0.9)'
+        : 'rgba(8, 11, 16, 0.84)';
     ctx.fill();
+    if (boxStyle === 'highlight_pill') {
+      ctx.clip();
+      ctx.fillStyle = highlightColor;
+      ctx.fillRect(-boxW / 2, -boxH / 2, Math.max(6, baseFontSize * 0.14), boxH);
+    }
     ctx.restore();
   }
 
@@ -331,16 +352,23 @@ function drawDynamicCaption(
         ctx.scale(1.07, 1.07);
       }
 
-      if (boxStyle === 'none') {
-        // Crisp dark stroke + shadow for WCAG contrast over any video luminance
+      if (boxStyle === 'none' || boxStyle === 'outline_thick') {
         ctx.lineJoin = 'round';
-        ctx.lineWidth = Math.max(6, baseFontSize * 0.14);
-        ctx.strokeStyle = 'rgba(8, 11, 16, 0.92)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-        ctx.shadowBlur = 16;
-        ctx.shadowOffsetY = 4;
+        ctx.lineWidth =
+          boxStyle === 'outline_thick'
+            ? Math.max(10, baseFontSize * 0.24)
+            : Math.max(6, baseFontSize * 0.14);
+        ctx.strokeStyle = boxStyle === 'outline_thick' ? '#0B0E14' : 'rgba(8, 11, 16, 0.92)';
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+        ctx.shadowBlur = boxStyle === 'outline_thick' ? 4 : 16;
+        ctx.shadowOffsetY = boxStyle === 'outline_thick' ? 6 : 4;
         ctx.textAlign = 'center';
         ctx.strokeText(word, 0, 0);
+      } else if (boxStyle === 'neon_glow') {
+        ctx.shadowColor = highlightColor;
+        ctx.shadowBlur = Math.max(18, baseFontSize * 0.45);
+        ctx.shadowOffsetY = 0;
+        ctx.textAlign = 'center';
       } else {
         ctx.textAlign = 'center';
       }
@@ -350,6 +378,12 @@ function drawDynamicCaption(
           ? isHighlight
             ? '#FEF08A'
             : '#FFFFFF'
+          : boxStyle === 'white_box'
+          ? isHighlight
+            ? highlightColor === '#FFFFFF' || highlightColor === '#FEF08A'
+              ? '#EA580C'
+              : highlightColor
+            : '#0B0E14'
           : isHighlight
           ? highlightColor
           : primaryColor;

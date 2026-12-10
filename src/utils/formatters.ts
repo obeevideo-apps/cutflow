@@ -1,5 +1,6 @@
 import {
   COLOR_FILTER_PRESETS,
+  DEFAULT_CAPTION_FONT_SCALE,
   STYLE_PRESETS,
   type BRollOverlayConfig,
   type ColorFilterConfig,
@@ -351,7 +352,9 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
         animation: cap?.animation || 'pop_scale',
         position: cap?.position || 'lower_third',
         box_style: cap?.box_style || 'none',
-        font_scale: typeof cap?.font_scale === 'number' ? cap.font_scale : 1,
+        font_scale: typeof cap?.font_scale === 'number' ? cap.font_scale : DEFAULT_CAPTION_FONT_SCALE,
+        text_color: typeof cap?.text_color === 'string' ? cap.text_color : undefined,
+        highlight_color: typeof cap?.highlight_color === 'string' ? cap.highlight_color : undefined,
         timing: cap?.timing,
       },
       camera_motion: {

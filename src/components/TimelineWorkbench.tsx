@@ -25,7 +25,9 @@ import {
   Pause,
 } from 'lucide-react';
 import {
+  CAPTION_COLOR_PALETTES,
   COLOR_FILTER_PRESETS,
+  DEFAULT_CAPTION_FONT_SCALE,
   type AudioMixConfig,
   type BRollMotionGraphic,
   type BRollOverlayConfig,
@@ -39,7 +41,6 @@ import {
   type ColorFilterPreset,
   type EditingPlan,
   type EditSegment,
-  type MotionGraphicTemplate,
   type SfxSyncPoint,
   type SfxType,
   type TrackTimingWindow,
@@ -60,9 +61,15 @@ import {
   CHART_DIRECTIONS,
   ensureMotionGraphic,
   ensureOverlayConfig,
-  MOTION_GRAPHIC_OPTIONS,
   OVERLAY_POSITIONS,
 } from './BRollEditModal';
+import {
+  BROLL_DRAG_MIME,
+  BROLL_PRESET_CARDS,
+  BRollPresetGallery,
+  mergePresetWithSegment,
+  type BRollPresetMeta,
+} from './BRollPresetGallery';
 
 export type TimelineTrackType = 'segment' | 'caption' | 'motion' | 'broll' | 'sfx';
 
@@ -96,7 +103,10 @@ interface TimelineWorkbenchProps {
   onRedo: () => void;
   onApplyCaptionPositionToAll: (position: CaptionPosition) => void;
   onApplyCaptionStyleToAll?: (
-    caption: Pick<EditSegment['caption'], 'position' | 'box_style' | 'animation' | 'font_scale'>
+    caption: Pick<
+      EditSegment['caption'],
+      'position' | 'box_style' | 'animation' | 'font_scale' | 'text_color' | 'highlight_color'
+    >
   ) => void;
   onApplyTransitionToAll?: (transition: TransitionType) => void;
   onApplyBrollModeToAll?: (mode: 'fullscreen' | 'overlay') => void;
@@ -134,9 +144,13 @@ const CAPTION_ANIMATIONS: CaptionAnimation[] = [
 ];
 const CAPTION_POSITIONS: CaptionPosition[] = ['center', 'lower_third', 'upper_center'];
 const CAPTION_BOX_STYLES: Array<{ value: CaptionBoxStyle; label: string }> = [
-  { value: 'none', label: 'Tanpa Kotak' },
+  { value: 'none', label: 'Teks + Outline' },
+  { value: 'outline_thick', label: 'Stroke Tebal 3D' },
   { value: 'dark_box', label: 'Kotak Gelap' },
   { value: 'accent_box', label: 'Kotak Aksen' },
+  { value: 'white_box', label: 'Kotak Putih' },
+  { value: 'neon_glow', label: 'Glow Neon' },
+  { value: 'highlight_pill', label: 'Strip Sorot' },
 ];
 
 const TRACK_SPLIT_LABELS: Record<TimelineTrackType, string> = {
@@ -206,6 +220,7 @@ export function TimelineWorkbench({
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
   const [detailSubTab, setDetailSubTab] = useState<'caption' | 'motion' | 'broll' | 'sfx'>('caption');
+  const [dragOverSegId, setDragOverSegId] = useState<number | null>(null);
   const showStudioExtras =
     typeof controlledExtras === 'boolean' ? controlledExtras : internalShowExtras;
   const setExtrasOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -257,6 +272,37 @@ export function TimelineWorkbench({
       playheadRef.current.style.left = `${pct}%`;
     });
   }, [totalDuration]);
+
+  const handleDragOverBrollTarget = (segId: number, e: React.DragEvent) => {
+    if (
+      e.dataTransfer.types.includes(BROLL_DRAG_MIME) ||
+      e.dataTransfer.types.includes('text/plain')
+    ) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (dragOverSegId !== segId) {
+        setDragOverSegId(segId);
+      }
+    }
+  };
+
+  const handleDropBrollPreset = (seg: EditSegment, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverSegId(null);
+    const raw =
+      e.dataTransfer.getData(BROLL_DRAG_MIME) || e.dataTransfer.getData('text/plain');
+    const templateId = raw.trim();
+    if (!templateId) return;
+    const preset: BRollPresetMeta | undefined = BROLL_PRESET_CARDS.find(
+      (p) => p.template === templateId
+    );
+    if (!preset) return;
+    onUpdateSegment(seg.segment_id, (s) => mergePresetWithSegment(s, preset), true);
+    const win = clampTrackTiming(seg.b_roll.timing, seg.duration);
+    onActiveTrackChange('broll');
+    onSelectSegment(seg.segment_id, seg.start_time + win.offset + 0.01);
+  };
 
   const startSegmentEdgeDrag = (
     seg: EditSegment,
@@ -563,9 +609,15 @@ export function TimelineWorkbench({
                   const widthPct = (seg.duration / totalDuration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'segment';
+                  const isDropTarget = dragOverSegId === seg.segment_id;
                   return (
                     <div
                       key={`t1-${seg.segment_id}`}
+                      onDragOver={(e) => handleDragOverBrollTarget(seg.segment_id, e)}
+                      onDragLeave={() => {
+                        if (dragOverSegId === seg.segment_id) setDragOverSegId(null);
+                      }}
+                      onDrop={(e) => handleDropBrollPreset(seg, e)}
                       onClick={() => {
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('segment');
@@ -573,7 +625,9 @@ export function TimelineWorkbench({
                       }}
                       style={{ width: `${widthPct}%` }}
                       className={`group relative h-full px-2 py-0.5 rounded border text-left overflow-hidden transition-colors cursor-pointer select-none ${
-                        isFocused
+                        isDropTarget
+                          ? 'ring-2 ring-[#EA580C] border-[#EA580C] bg-[#EA580C]/25'
+                          : isFocused
                           ? 'border-[#EA580C] bg-[#EA580C]/20'
                           : isSelected
                           ? 'border-[#EA580C]/70 bg-[#EA580C]/10'
@@ -747,12 +801,18 @@ export function TimelineWorkbench({
                   const isOverlay = seg.b_roll.overlay?.mode === 'overlay';
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'broll';
+                  const isDropTarget = dragOverSegId === seg.segment_id;
 
                   if (!seg.b_roll.needed) {
                     return (
                       <button
                         key={`t4-${seg.segment_id}`}
                         type="button"
+                        onDragOver={(e) => handleDragOverBrollTarget(seg.segment_id, e)}
+                        onDragLeave={() => {
+                          if (dragOverSegId === seg.segment_id) setDragOverSegId(null);
+                        }}
+                        onDrop={(e) => handleDropBrollPreset(seg, e)}
                         onClick={() => {
                           onActiveTrackChange('broll');
                           onSelectSegment(seg.segment_id, seg.start_time + 0.01);
@@ -762,15 +822,19 @@ export function TimelineWorkbench({
                           onSelectSegment(seg.segment_id);
                           onOpenBrollModal(seg.segment_id);
                         }}
-                        title="Klik ganda untuk aktifkan & edit B-Roll"
+                        title="Seret preset B-Roll ke sini atau klik ganda untuk edit"
                         style={{ width: `${segWidthPct}%` }}
                         className={`h-full px-2 rounded border text-left overflow-hidden flex items-center transition-colors cursor-pointer ${
-                          isFocused
+                          isDropTarget
+                            ? 'ring-2 ring-[#EA580C] border-[#EA580C] bg-[#EA580C]/20 text-white'
+                            : isFocused
                             ? 'border-[#EA580C]/70 bg-[#141A24] text-[#94A3B8]'
                             : 'border-[#171D28] bg-[#0B0E14] text-[#475569] hover:border-[#242E3F]'
                         }`}
                       >
-                        <span className="text-[11px] font-mono truncate">—</span>
+                        <span className="text-[11px] font-mono truncate">
+                          {isDropTarget ? '+ Lepas B-Roll' : '—'}
+                        </span>
                       </button>
                     );
                   }
@@ -778,8 +842,15 @@ export function TimelineWorkbench({
                   return (
                     <div
                       key={`t4-${seg.segment_id}`}
+                      onDragOver={(e) => handleDragOverBrollTarget(seg.segment_id, e)}
+                      onDragLeave={() => {
+                        if (dragOverSegId === seg.segment_id) setDragOverSegId(null);
+                      }}
+                      onDrop={(e) => handleDropBrollPreset(seg, e)}
                       style={{ width: `${segWidthPct}%` }}
-                      className="relative h-full min-w-0 rounded bg-[#080B10]/70"
+                      className={`relative h-full min-w-0 rounded bg-[#080B10]/70 ${
+                        isDropTarget ? 'ring-2 ring-[#EA580C]' : ''
+                      }`}
                     >
                       <div
                         onPointerDown={(e) =>
@@ -796,7 +867,7 @@ export function TimelineWorkbench({
                           onSelectSegment(seg.segment_id);
                           onOpenBrollModal(seg.segment_id);
                         }}
-                        title={`Klik ganda untuk edit B-Roll · Geser ujung untuk atur durasi (${win.offset.toFixed(1)}s–${win.end.toFixed(1)}s)`}
+                        title={`Klik ganda untuk edit B-Roll (Preview & Loop) · Seret preset untuk ganti · Geser ujung untuk trim (${win.offset.toFixed(1)}s–${win.end.toFixed(1)}s)`}
                         style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
                         className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
                           isFocused ? 'ring-1 ring-[#EA580C] ' : ''
@@ -1628,15 +1699,15 @@ export function TimelineWorkbench({
                     <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
                       <span>Ukuran</span>
                       <span className="font-mono tabular-nums text-white">
-                        {(selectedSegment.caption.font_scale ?? 1).toFixed(1)}x
+                        {(selectedSegment.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE).toFixed(2)}x
                       </span>
                     </div>
                     <input
                       type="range"
-                      min={0.8}
-                      max={1.4}
-                      step={0.1}
-                      value={selectedSegment.caption.font_scale ?? 1}
+                      min={DEFAULT_CAPTION_FONT_SCALE}
+                      max={1.45}
+                      step={0.05}
+                      value={selectedSegment.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE}
                       onChange={(e) =>
                         onUpdateSegment(selectedSegment.segment_id, (seg) => ({
                           ...seg,
@@ -1646,6 +1717,100 @@ export function TimelineWorkbench({
                       className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
                     />
                   </div>
+                </div>
+              </div>
+
+              {/* Caption Color Palettes + Custom Text/Highlight Colors */}
+              <div className="space-y-2 pt-2 border-t border-[#1F2735]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#94A3B8]">Variasi Warna Caption</span>
+                  <div className="flex items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-[10px] text-[#94A3B8] cursor-pointer">
+                      <span>Teks</span>
+                      <input
+                        type="color"
+                        value={
+                          selectedSegment.caption.text_color ||
+                          plan.style_profile?.primary_color ||
+                          '#FFFFFF'
+                        }
+                        onChange={(e) =>
+                          onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                            ...seg,
+                            caption: { ...seg.caption, text_color: e.target.value },
+                          }))
+                        }
+                        className="w-5 h-5 rounded border border-[#242E3F] bg-transparent cursor-pointer"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[10px] text-[#94A3B8] cursor-pointer">
+                      <span>Sorot</span>
+                      <input
+                        type="color"
+                        value={
+                          selectedSegment.caption.highlight_color ||
+                          plan.style_profile?.highlight_color ||
+                          '#FACC15'
+                        }
+                        onChange={(e) =>
+                          onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                            ...seg,
+                            caption: { ...seg.caption, highlight_color: e.target.value },
+                          }))
+                        }
+                        className="w-5 h-5 rounded border border-[#242E3F] bg-transparent cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CAPTION_COLOR_PALETTES.map((pal) => {
+                    const currentText = (
+                      selectedSegment.caption.text_color ||
+                      plan.style_profile?.primary_color ||
+                      '#FFFFFF'
+                    ).toLowerCase();
+                    const currentHl = (
+                      selectedSegment.caption.highlight_color ||
+                      plan.style_profile?.highlight_color ||
+                      '#FACC15'
+                    ).toLowerCase();
+                    const active =
+                      currentText === pal.textColor.toLowerCase() &&
+                      currentHl === pal.highlightColor.toLowerCase();
+                    return (
+                      <button
+                        key={pal.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                            ...seg,
+                            caption: {
+                              ...seg.caption,
+                              text_color: pal.textColor,
+                              highlight_color: pal.highlightColor,
+                            },
+                          }))
+                        }
+                        title={`${pal.label} (${pal.textColor} / ${pal.highlightColor})`}
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[10px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#EA580C] bg-[#EA580C]/15 text-white'
+                            : 'border-[#242E3F] bg-[#0B0E14] text-[#CBD5E1] hover:border-[#475569]'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-white/20"
+                          style={{ backgroundColor: pal.textColor }}
+                        />
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-white/20 -ml-1"
+                          style={{ backgroundColor: pal.highlightColor }}
+                        />
+                        <span>{pal.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1666,6 +1831,8 @@ export function TimelineWorkbench({
                         box_style: selectedSegment.caption.box_style,
                         animation: selectedSegment.caption.animation,
                         font_scale: selectedSegment.caption.font_scale,
+                        text_color: selectedSegment.caption.text_color,
+                        highlight_color: selectedSegment.caption.highlight_color,
                       })
                     }
                     className="text-left text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer"
@@ -1851,11 +2018,25 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
+              {/* Visual Preview Preset Gallery (Drag to Timeline or Click +) */}
+              <BRollPresetGallery
+                activeTemplate={selectedSegment.b_roll.motion_graphic?.template || 'none'}
+                isBrollNeeded={selectedSegment.b_roll.needed}
+                accentColor={plan.style_profile?.highlight_color}
+                onSelectPreset={(preset) =>
+                  onUpdateSegment(
+                    selectedSegment.segment_id,
+                    (seg) => mergePresetWithSegment(seg, preset),
+                    true
+                  )
+                }
+              />
+
               <div
                 className={
                   isDetailPane
-                    ? 'grid grid-cols-1 @lg:grid-cols-2 gap-3.5 items-start'
-                    : 'space-y-3'
+                    ? 'grid grid-cols-1 @lg:grid-cols-2 gap-3.5 items-start pt-1 border-t border-[#1F2735]'
+                    : 'space-y-3 pt-1 border-t border-[#1F2735]'
                 }
               >
                 <div className="space-y-3">
@@ -2064,39 +2245,19 @@ export function TimelineWorkbench({
                 </div>
 
                 <div className="space-y-3">
-                  {/* Raymond Chin Motion Graphic Template Selector */}
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">
-                  Template Motion Graphic (Explainer)
-                </label>
-                <select
-                  value={selectedSegment.b_roll.motion_graphic?.template || 'none'}
-                  onChange={(e) => {
-                    const nextTemplate = e.target.value as MotionGraphicTemplate;
-                    onUpdateSegment(selectedSegment.segment_id, (seg) => {
-                      const base = ensureMotionGraphic(seg);
-                      return {
-                        ...seg,
-                        b_roll: {
-                          ...seg.b_roll,
-                          needed: nextTemplate !== 'none' ? true : seg.b_roll.needed,
-                          motion_graphic: {
-                            ...base,
-                            template: nextTemplate,
-                          },
-                        },
-                      };
-                    });
-                  }}
-                  className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                >
-                  {MOTION_GRAPHIC_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[#1F2735] bg-[#0B0E14] px-2.5 py-2">
+                    <span className="text-[11px] text-[#94A3B8]">
+                      Klik ganda blok B-Roll di Timeline untuk editor + Preview Loop
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenBrollModal(selectedSegment.segment_id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#EA580C] hover:bg-[#F97316] text-[10px] font-semibold text-white shrink-0 cursor-pointer"
+                    >
+                      <Play className="w-2.5 h-2.5" />
+                      Preview &amp; Edit
+                    </button>
+                  </div>
 
               {/* Contextual Motion Graphic Fields */}
               {selectedSegment.b_roll.needed &&

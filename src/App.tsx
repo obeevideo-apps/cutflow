@@ -1246,7 +1246,10 @@ export default function App() {
   };
 
   const handleApplyCaptionStyleToAll = (
-    captionStyle: Pick<EditSegment['caption'], 'position' | 'box_style' | 'animation' | 'font_scale'>
+    captionStyle: Pick<
+      EditSegment['caption'],
+      'position' | 'box_style' | 'animation' | 'font_scale' | 'text_color' | 'highlight_color'
+    >
   ) => {
     commitPlan((prev) => ({
       ...prev,
@@ -1258,6 +1261,8 @@ export default function App() {
           box_style: captionStyle.box_style,
           animation: captionStyle.animation,
           font_scale: captionStyle.font_scale,
+          text_color: captionStyle.text_color,
+          highlight_color: captionStyle.highlight_color,
         },
       })),
     }));
@@ -2116,6 +2121,8 @@ export default function App() {
       <BRollEditModal
         segment={brollModalSegment}
         attachedAsset={brollModalSegment ? brollAssets[brollModalSegment.segment_id] : undefined}
+        highlightColor={plan?.style_profile?.highlight_color || '#FACC15'}
+        videoUrl={videoUrl}
         onClose={() => setBrollModalSegmentId(null)}
         onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}
         onAttachBroll={handleAttachBroll}

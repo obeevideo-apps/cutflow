@@ -1,5 +1,18 @@
-import React, { useEffect, useRef } from 'react';
-import { Film, Layers, Maximize2, PictureInPicture2, RotateCcw, Upload, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Film,
+  Layers,
+  Maximize2,
+  Monitor,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Repeat,
+  RotateCcw,
+  Smartphone,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   BRollMotionGraphic,
   BRollOverlayConfig,
@@ -8,17 +21,18 @@ import type {
   EditSegment,
   MotionGraphicTemplate,
 } from '../types/editor';
-import { clampTrackTiming, formatTimecode } from '../utils/formatters';
+import { clampTrackTiming, computeOverlayRectPct, formatTimecode } from '../utils/formatters';
+import { drawMotionGraphicBRoll } from '../utils/brollMotionGraphics';
 import type { BRollAsset } from '../utils/videoRenderer';
 
 export const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
   { value: 'none', label: 'Tidak ada (Kamera / Stok)' },
   { value: 'headline_highlight', label: 'Sorotan Berita (Stabilo)' },
-  { value: 'social_proof_card', label: 'Kartu Viral / Notifikasi Sosial (Trending)' },
-  { value: 'checklist_steps', label: 'Checklist 3 Poin Progresif (Trending)' },
-  { value: 'kinetic_quote', label: 'Tipografi Kinetik / Kutipan (Trending)' },
-  { value: 'roadmap_timeline', label: 'Timeline Alur 3 Tahap (Trending)' },
-  { value: 'dashboard_mockup', label: 'Mockup Dashboard Analitik UI (Trending)' },
+  { value: 'social_proof_card', label: 'Kartu Viral / Notifikasi Sosial' },
+  { value: 'checklist_steps', label: 'Checklist 3 Poin Progresif' },
+  { value: 'kinetic_quote', label: 'Tipografi Kinetik / Kutipan' },
+  { value: 'roadmap_timeline', label: 'Timeline Alur 3 Tahap' },
+  { value: 'dashboard_mockup', label: 'Mockup Dashboard Analitik UI' },
   { value: 'trend_chart', label: 'Grafik Tren Data' },
   { value: 'big_stat', label: 'Statistik Angka Besar' },
   { value: 'comparison_card', label: 'Kartu Perbandingan A vs B' },
@@ -69,6 +83,9 @@ export function ensureOverlayConfig(seg: EditSegment): BRollOverlayConfig {
 interface BRollEditModalProps {
   segment: EditSegment | null;
   attachedAsset?: BRollAsset;
+  highlightColor?: string;
+  defaultAspectMode?: '16:9' | '9:16';
+  videoUrl?: string | null;
   onClose: () => void;
   onUpdateSegment: (segmentId: number, updater: (seg: EditSegment) => EditSegment) => void;
   onAttachBroll: (segmentId: number, file: File | null) => void;
@@ -77,11 +94,34 @@ interface BRollEditModalProps {
 export function BRollEditModal({
   segment,
   attachedAsset,
+  highlightColor = '#FACC15',
+  defaultAspectMode = '9:16',
+  videoUrl = null,
   onClose,
   onUpdateSegment,
   onAttachBroll,
 }: BRollEditModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
+  const brollVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const [previewAspect, setPreviewAspect] = useState<'16:9' | '9:16'>(defaultAspectMode);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [loopEnabled, setLoopEnabled] = useState(true);
+  const [previewElapsed, setPreviewElapsed] = useState(0);
+  const elapsedRef = useRef(0);
+
+  useEffect(() => {
+    setPreviewAspect(defaultAspectMode);
+  }, [defaultAspectMode, segment?.segment_id]);
+
+  useEffect(() => {
+    if (!segment) return;
+    elapsedRef.current = 0;
+    setPreviewElapsed(0);
+    setIsPlaying(true);
+  }, [segment?.segment_id]);
 
   useEffect(() => {
     if (!segment) return;
@@ -95,12 +135,141 @@ export function BRollEditModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [segment, onClose]);
 
+  const brollWin = segment
+    ? clampTrackTiming(segment.b_roll.timing, segment.duration)
+    : { offset: 0, duration: 3, end: 3, isTrimmed: false };
+  const previewDuration = Math.max(0.5, brollWin.duration);
+
+  // Sync background video frame cleanly to segment offset when opened/seeked
+  useEffect(() => {
+    const bgVid = bgVideoRef.current;
+    if (!bgVid || !segment || !videoUrl) return;
+    try {
+      bgVid.currentTime = Math.max(0, segment.start_time + brollWin.offset + elapsedRef.current);
+    } catch {
+      // Ignore if metadata not loaded
+    }
+  }, [segment?.segment_id, videoUrl, brollWin.offset]);
+
+  // 60fps Interactive Preview + Loop Engine inside the Pop-up
+  useEffect(() => {
+    if (!segment) return;
+
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const drawFrameAt = (sec: number) => {
+      const baseW = previewAspect === '9:16' ? 360 : 640;
+      const baseH = previewAspect === '9:16' ? 640 : 360;
+      if (canvas.width !== baseW || canvas.height !== baseH) {
+        canvas.width = baseW;
+        canvas.height = baseH;
+      }
+      ctx.clearRect(0, 0, baseW, baseH);
+
+      const hasMg = !attachedAsset && segment.b_roll.motion_graphic && segment.b_roll.motion_graphic.template !== 'none';
+      if (!segment.b_roll.needed || !hasMg) {
+        return;
+      }
+
+      const ov = ensureOverlayConfig(segment);
+      const isOv = ov.mode === 'overlay';
+
+      if (isOv) {
+        const rect = computeOverlayRectPct(previewAspect, ov);
+        const ox = (rect.leftPct / 100) * baseW;
+        const oy = (rect.topPct / 100) * baseH;
+        const ow = (rect.widthPct / 100) * baseW;
+        const oh = (rect.heightPct / 100) * baseH;
+
+        ctx.save();
+        ctx.globalAlpha = rect.opacity;
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+        ctx.shadowBlur = 20;
+        ctx.shadowOffsetY = 8;
+
+        const r = 12;
+        ctx.beginPath();
+        ctx.moveTo(ox + r, oy);
+        ctx.lineTo(ox + ow - r, oy);
+        ctx.quadraticCurveTo(ox + ow, oy, ox + ow, oy + r);
+        ctx.lineTo(ox + ow, oy + oh - r);
+        ctx.quadraticCurveTo(ox + ow, oy + oh, ox + ow - r, oy + oh);
+        ctx.lineTo(ox + r, oy + oh);
+        ctx.quadraticCurveTo(ox, oy + oh, ox, oy + oh - r);
+        ctx.lineTo(ox, oy + r);
+        ctx.quadraticCurveTo(ox, oy, ox + r, oy);
+        ctx.closePath();
+
+        ctx.save();
+        ctx.clip();
+        ctx.translate(ox, oy);
+        drawMotionGraphicBRoll(ctx, segment, sec, ow, oh, highlightColor, true);
+        ctx.restore();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        drawMotionGraphicBRoll(ctx, segment, sec, baseW, baseH, highlightColor, false);
+      }
+    };
+
+    if (!isPlaying) {
+      drawFrameAt(elapsedRef.current);
+      return;
+    }
+
+    let rafId = 0;
+    let lastNow = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastNow) / 1000);
+      lastNow = now;
+      let next = elapsedRef.current + dt;
+      if (next >= previewDuration) {
+        if (loopEnabled) {
+          next = next % previewDuration;
+        } else {
+          next = previewDuration;
+          elapsedRef.current = next;
+          setPreviewElapsed(next);
+          drawFrameAt(next);
+          setIsPlaying(false);
+          return;
+        }
+      }
+      elapsedRef.current = next;
+      setPreviewElapsed(next);
+      drawFrameAt(next);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [segment, attachedAsset, highlightColor, previewAspect, isPlaying, loopEnabled, previewDuration]);
+
+  // Sync optional attached B-Roll video play/pause with modal preview play state
+  useEffect(() => {
+    const vid = brollVideoRef.current;
+    if (!vid || !attachedAsset || attachedAsset.kind !== 'video') return;
+    if (isPlaying) {
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  }, [isPlaying, attachedAsset]);
+
   if (!segment) return null;
 
   const overlay = ensureOverlayConfig(segment);
   const mg = ensureMotionGraphic(segment);
   const tpl = mg.template;
-  const brollWin = clampTrackTiming(segment.b_roll.timing, segment.duration);
+  const isOverlayMode = segment.b_roll.needed && overlay.mode === 'overlay';
+  const overlayRect = computeOverlayRectPct(previewAspect, overlay);
 
   const isThreeStep = tpl === 'checklist_steps' || tpl === 'roadmap_timeline';
   const hasHighlightInput =
@@ -163,6 +332,15 @@ export function BRollEditModal({
     }));
   };
 
+  const handleRestartPreview = () => {
+    elapsedRef.current = 0;
+    setPreviewElapsed(0);
+    setIsPlaying(true);
+    if (brollVideoRef.current) {
+      brollVideoRef.current.currentTime = 0;
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -173,17 +351,17 @@ export function BRollEditModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl rounded-xl border border-[#242E3F] bg-[#11161F] shadow-2xl overflow-hidden my-auto"
+        className="w-full max-w-5xl rounded-xl border border-[#242E3F] bg-[#11161F] shadow-2xl overflow-hidden my-auto flex flex-col max-h-[92vh]"
       >
         {/* Modal Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[#1F2735] bg-[#0E131B] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3 border-b border-[#1F2735] bg-[#0E131B] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#EA580C]/15 border border-[#EA580C]/40 flex items-center justify-center shrink-0">
               <Film className="w-4 h-4 text-[#EA580C]" />
             </div>
             <div className="min-w-0">
               <h2 id="broll-modal-title" className="text-sm font-semibold text-white truncate">
-                Edit Teks &amp; Overlay B-Roll · Segmen #{segment.segment_id}
+                Editor &amp; Preview B-Roll · Segmen #{segment.segment_id}
               </h2>
               <p className="text-[11px] font-mono tabular-nums text-[#94A3B8] mt-0.5">
                 {formatTimecode(segment.start_time)} – {formatTimecode(segment.end_time)} · Tampil{' '}
@@ -212,365 +390,548 @@ export function BRollEditModal({
           </div>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-4 sm:p-5 space-y-4 max-h-[78vh] overflow-y-auto">
-          {/* 1. Overlay Mode & Framing Controls */}
-          <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                <Layers className="w-3.5 h-3.5 text-[#38BDF8]" />
-                Mode Tampilan B-Roll (Agar Video Utama Tetap Terlihat)
-              </div>
-              <div className="flex items-center p-0.5 rounded-md bg-[#11161F] border border-[#242E3F]">
+        {/* Modal Body: Left = Live Interactive Preview & Loop, Right = Detailed Controls */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-4 items-start">
+          {/* LEFT: Live Preview + Loop Controller */}
+          <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 space-y-2.5 lg:sticky lg:top-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-white">Pratinjau B-Roll</span>
+              <div className="flex items-center p-0.5 rounded bg-[#11161F] border border-[#242E3F]">
                 <button
                   type="button"
-                  onClick={() => updateOverlay({ mode: 'fullscreen' })}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                    overlay.mode === 'fullscreen'
-                      ? 'bg-[#1D2534] text-white'
-                      : 'text-[#94A3B8] hover:text-white'
+                  onClick={() => setPreviewAspect('16:9')}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                    previewAspect === '16:9' ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
                   }`}
                 >
-                  <Maximize2 className="w-3 h-3" />
-                  Layar Penuh
+                  <Monitor className="w-2.5 h-2.5" />
+                  16:9
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateOverlay({ mode: 'overlay' })}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                    overlay.mode === 'overlay'
-                      ? 'bg-[#EA580C] text-white'
-                      : 'text-[#94A3B8] hover:text-white'
+                  onClick={() => setPreviewAspect('9:16')}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                    previewAspect === '9:16' ? 'bg-[#1D2534] text-white' : 'text-[#94A3B8] hover:text-white'
                   }`}
                 >
-                  <PictureInPicture2 className="w-3 h-3" />
-                  Overlay Mengambang
+                  <Smartphone className="w-2.5 h-2.5" />
+                  9:16
                 </button>
               </div>
             </div>
 
-            {overlay.mode === 'overlay' && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#1F2735]">
-                <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Posisi Overlay</label>
-                  <select
-                    value={overlay.position}
-                    onChange={(e) =>
-                      updateOverlay({ position: e.target.value as BRollOverlayPosition })
+            {/* Interactive Preview Stage */}
+            <div className="flex items-center justify-center rounded-md bg-[#06080C] border border-[#1F2735] p-2">
+              <div
+                className={`relative overflow-hidden rounded-md bg-[#0E131B] border border-[#242E3F] ${
+                  previewAspect === '9:16' ? 'w-[185px] aspect-[9/16]' : 'w-full aspect-video'
+                }`}
+              >
+                {/* Background video / studio silhouette */}
+                {videoUrl ? (
+                  <video
+                    ref={bgVideoRef}
+                    src={videoUrl}
+                    muted
+                    playsInline
+                    preload="auto"
+                    className="w-full h-full object-cover opacity-85"
+                  />
+                ) : (
+                  <div className="w-full h-full bg-gradient-to-br from-[#1A2434] via-[#101622] to-[#080B10] flex flex-col items-center justify-end pb-5">
+                    <div className="w-16 h-16 rounded-full bg-[#243044]/60 mb-2 border border-white/10" />
+                    <div className="w-28 h-14 rounded-t-3xl bg-[#1C2536]/60 border-t border-x border-white/10" />
+                  </div>
+                )}
+
+                {/* Custom attached B-Roll asset preview if present */}
+                {segment.b_roll.needed && attachedAsset && (
+                  <div
+                    style={
+                      isOverlayMode
+                        ? {
+                            left: `${overlayRect.leftPct}%`,
+                            top: `${overlayRect.topPct}%`,
+                            width: `${overlayRect.widthPct}%`,
+                            height: `${overlayRect.heightPct}%`,
+                            opacity: overlayRect.opacity,
+                          }
+                        : { opacity: 1 }
                     }
-                    className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                    className={
+                      isOverlayMode
+                        ? 'absolute z-10 overflow-hidden rounded-lg border border-white/25 bg-[#0B0E14] shadow-xl'
+                        : 'absolute inset-0 z-10'
+                    }
                   >
-                    {OVERLAY_POSITIONS.map((p) => (
-                      <option key={p.value} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
-                    <span>Ukuran Kartu / PIP</span>
-                    <span className="font-mono tabular-nums text-white">
-                      {Math.round(overlay.scale * 100)}%
+                    {attachedAsset.kind === 'video' ? (
+                      <video
+                        ref={brollVideoRef}
+                        src={attachedAsset.url}
+                        muted
+                        loop={loopEnabled}
+                        playsInline
+                        preload="auto"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={attachedAsset.url}
+                        alt="Preview B-Roll kustom"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* Live 60fps Motion Graphic Preview Canvas */}
+                <canvas
+                  ref={previewCanvasRef}
+                  className="pointer-events-none absolute inset-0 w-full h-full z-10"
+                />
+
+                {!segment.b_roll.needed && (
+                  <div className="absolute inset-0 z-20 bg-black/60 flex items-center justify-center p-3 text-center">
+                    <span className="text-[11px] font-medium text-[#94A3B8]">
+                      B-Roll nonaktif pada segmen ini
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    min={0.35}
-                    max={0.88}
-                    step={0.02}
-                    value={overlay.scale}
-                    onChange={(e) => updateOverlay({ scale: Number(e.target.value) })}
-                    className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
-                    <span>Opasitas</span>
-                    <span className="font-mono tabular-nums text-white">
-                      {Math.round(overlay.opacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.25}
-                    max={1}
-                    step={0.05}
-                    value={overlay.opacity}
-                    onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })}
-                    className="w-full accent-[#38BDF8] cursor-pointer mt-1.5"
-                  />
-                </div>
+                )}
               </div>
-            )}
+            </div>
+
+            {/* Playback + Loop Controls */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isPlaying && elapsedRef.current >= previewDuration - 0.02) {
+                        elapsedRef.current = 0;
+                        setPreviewElapsed(0);
+                      }
+                      setIsPlaying((p) => !p);
+                    }}
+                    className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#EA580C] hover:bg-[#F97316] text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                    {isPlaying ? 'Jeda' : 'Putar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLoopEnabled((v) => !v)}
+                    title="Ulangi animasi B-Roll secara otomatis saat mengedit"
+                    className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                      loopEnabled
+                        ? 'border-[#EA580C]/70 bg-[#EA580C]/15 text-[#FDBA74]'
+                        : 'border-[#242E3F] bg-[#11161F] text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <Repeat className="w-3 h-3" />
+                    Loop
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRestartPreview}
+                    title="Ulang dari awal"
+                    className="p-1.5 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-[#CBD5E1] hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-[#94A3B8]">
+                  {previewElapsed.toFixed(1)}s / {previewDuration.toFixed(1)}s
+                </span>
+              </div>
+
+              <input
+                type="range"
+                aria-label="Scrubber pratinjau B-Roll"
+                min={0}
+                max={previewDuration}
+                step={0.05}
+                value={Math.min(previewDuration, previewElapsed)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  elapsedRef.current = val;
+                  setPreviewElapsed(val);
+                  if (brollVideoRef.current && attachedAsset?.kind === 'video') {
+                    try {
+                      brollVideoRef.current.currentTime = val;
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }}
+                className="w-full accent-[#EA580C] cursor-pointer"
+              />
+            </div>
           </div>
 
-          {/* 2. Motion Graphic Template & Text Fields */}
-          <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
-            <div>
-              <label className="block text-[11px] text-[#94A3B8] mb-1">
-                Template Teks / Motion Graphic B-Roll
-              </label>
-              <select
-                value={tpl}
-                onChange={(e) => updateMg({ template: e.target.value as MotionGraphicTemplate })}
-                className="w-full rounded-md border border-[#242E3F] bg-[#11161F] px-2.5 py-2 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-              >
-                {MOTION_GRAPHIC_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {tpl !== 'none' && (
-              <div className="space-y-3 pt-2 border-t border-[#1F2735]">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] text-[#94A3B8] mb-1">{kickerLabel}</label>
-                    <input
-                      type="text"
-                      value={mg.kicker}
-                      onChange={(e) => updateMg({ kicker: e.target.value })}
-                      placeholder={
-                        tpl === 'social_proof_card'
-                          ? '@creator.id'
-                          : tpl === 'dashboard_mockup'
-                          ? 'analytics.app'
-                          : 'DATA PASAR'
-                      }
-                      className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-[#94A3B8] mb-1">{titleLabel}</label>
-                    <input
-                      type="text"
-                      value={mg.title}
-                      onChange={(e) => updateMg({ title: e.target.value })}
-                      placeholder="Tulis judul B-Roll..."
-                      className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                    />
-                  </div>
+          {/* RIGHT: B-Roll Overlay, Template, Text & Custom Media Controls */}
+          <div className="space-y-3.5 min-w-0">
+            {/* 1. Overlay Mode & Framing Controls */}
+            <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Layers className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  Mode Tampilan B-Roll
                 </div>
+                <div className="flex items-center p-0.5 rounded-md bg-[#11161F] border border-[#242E3F]">
+                  <button
+                    type="button"
+                    onClick={() => updateOverlay({ mode: 'fullscreen' })}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                      overlay.mode === 'fullscreen'
+                        ? 'bg-[#1D2534] text-white'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    Layar Penuh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateOverlay({ mode: 'overlay' })}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                      overlay.mode === 'overlay'
+                        ? 'bg-[#EA580C] text-white'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <PictureInPicture2 className="w-3 h-3" />
+                    Overlay Mengambang
+                  </button>
+                </div>
+              </div>
 
-                {hasHighlightInput && (
+              {overlay.mode === 'overlay' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#1F2735]">
                   <div>
-                    <label className="block text-[11px] text-[#94A3B8] mb-1">
-                      {tpl === 'kinetic_quote'
-                        ? 'Frasa Blok Highlight'
-                        : 'Teks Sorotan / Stabilo Kuning'}
-                    </label>
-                    <input
-                      type="text"
-                      value={mg.highlight_text}
-                      onChange={(e) => updateMg({ highlight_text: e.target.value })}
-                      placeholder="Frasa yang disorot..."
-                      className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
-                    />
-                  </div>
-                )}
-
-                {hasMetricInput && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-[#94A3B8] mb-1">
-                        {tpl === 'social_proof_card' ? 'Angka Viral' : 'Angka / Metrik'}
-                      </label>
-                      <input
-                        type="text"
-                        value={mg.metric_value}
-                        onChange={(e) => updateMg({ metric_value: e.target.value })}
-                        placeholder="+240% / 24.8K"
-                        className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#94A3B8] mb-1">
-                        Keterangan Metrik
-                      </label>
-                      <input
-                        type="text"
-                        value={mg.metric_label}
-                        onChange={(e) => updateMg({ metric_label: e.target.value })}
-                        placeholder="Dalam 6 bulan"
-                        className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {hasChartDirInput && (
-                  <div>
-                    <label className="block text-[11px] text-[#94A3B8] mb-1">Arah Grafik</label>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Posisi Overlay</label>
                     <select
-                      value={mg.chart_direction}
+                      value={overlay.position}
                       onChange={(e) =>
-                        updateMg({ chart_direction: e.target.value as ChartDirection })
+                        updateOverlay({ position: e.target.value as BRollOverlayPosition })
                       }
                       className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                     >
-                      {CHART_DIRECTIONS.map((d) => (
-                        <option key={d.value} value={d.value}>
-                          {d.label}
+                      {OVERLAY_POSITIONS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
                         </option>
                       ))}
                     </select>
                   </div>
-                )}
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                      <span>Ukuran Kartu / PIP</span>
+                      <span className="font-mono tabular-nums text-white">
+                        {Math.round(overlay.scale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.35}
+                      max={0.88}
+                      step={0.02}
+                      value={overlay.scale}
+                      onChange={(e) => updateOverlay({ scale: Number(e.target.value) })}
+                      className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                      <span>Opasitas</span>
+                      <span className="font-mono tabular-nums text-white">
+                        {Math.round(overlay.opacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={1}
+                      step={0.05}
+                      value={overlay.opacity}
+                      onChange={(e) => updateOverlay({ opacity: Number(e.target.value) })}
+                      className="w-full accent-[#38BDF8] cursor-pointer mt-1.5"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
-                {tpl === 'comparison_card' && (
+            {/* 2. Motion Graphic Template & Text Fields */}
+            <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
+              <div>
+                <label className="block text-[11px] text-[#94A3B8] mb-1">
+                  Template Teks / Motion Graphic B-Roll
+                </label>
+                <select
+                  value={tpl}
+                  onChange={(e) => {
+                    updateMg({ template: e.target.value as MotionGraphicTemplate });
+                    handleRestartPreview();
+                  }}
+                  className="w-full rounded-md border border-[#242E3F] bg-[#11161F] px-2.5 py-2 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                >
+                  {MOTION_GRAPHIC_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {tpl !== 'none' && (
+                <div className="space-y-3 pt-2 border-t border-[#1F2735]">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-[11px] text-[#94A3B8] mb-1">Sisi Kiri</label>
+                      <label className="block text-[11px] text-[#94A3B8] mb-1">{kickerLabel}</label>
                       <input
                         type="text"
-                        value={mg.compare_left}
-                        onChange={(e) => updateMg({ compare_left: e.target.value })}
-                        placeholder="Umum / Lama"
+                        value={mg.kicker}
+                        onChange={(e) => updateMg({ kicker: e.target.value })}
+                        placeholder={
+                          tpl === 'social_proof_card'
+                            ? '@creator.id'
+                            : tpl === 'dashboard_mockup'
+                            ? 'analytics.app'
+                            : 'DATA PASAR'
+                        }
                         className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-[#94A3B8] mb-1">Sisi Kanan</label>
+                      <label className="block text-[11px] text-[#94A3B8] mb-1">{titleLabel}</label>
                       <input
                         type="text"
-                        value={mg.compare_right}
-                        onChange={(e) => updateMg({ compare_right: e.target.value })}
-                        placeholder="Strategi / Baru"
+                        value={mg.title}
+                        onChange={(e) => updateMg({ title: e.target.value })}
+                        placeholder="Tulis judul B-Roll..."
                         className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                       />
                     </div>
                   </div>
-                )}
 
-                {isThreeStep && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {hasHighlightInput && (
                     <div>
                       <label className="block text-[11px] text-[#94A3B8] mb-1">
-                        {tpl === 'roadmap_timeline' ? 'Tahap 01' : 'Poin 1'}
-                      </label>
-                      <input
-                        type="text"
-                        value={mg.compare_left}
-                        onChange={(e) => updateMg({ compare_left: e.target.value })}
-                        placeholder="Langkah pertama..."
-                        className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-[#94A3B8] mb-1">
-                        {tpl === 'roadmap_timeline' ? 'Tahap 02 (Sorotan)' : 'Poin 2 (Sorotan)'}
+                        {tpl === 'kinetic_quote'
+                          ? 'Frasa Blok Highlight'
+                          : 'Teks Sorotan / Stabilo Kuning'}
                       </label>
                       <input
                         type="text"
                         value={mg.highlight_text}
                         onChange={(e) => updateMg({ highlight_text: e.target.value })}
-                        placeholder="Langkah kedua..."
+                        placeholder="Frasa yang disorot..."
                         className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-[#94A3B8] mb-1">
-                        {tpl === 'roadmap_timeline' ? 'Tahap 03' : 'Poin 3'}
-                      </label>
-                      <input
-                        type="text"
-                        value={mg.compare_right}
-                        onChange={(e) => updateMg({ compare_right: e.target.value })}
-                        placeholder="Langkah ketiga..."
-                        className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
 
-          {/* 3. Stock Query, Custom Media & Timing Reset */}
-          <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">
-                  Kata Kunci Video Stok (Inggris)
-                </label>
-                <input
-                  type="text"
-                  value={segment.b_roll.stock_search_query_en}
-                  onChange={(e) => updateBroll({ stock_search_query_en: e.target.value })}
-                  placeholder="close up smartphone screen night"
-                  className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#94A3B8] mb-1">
-                  Media B-Roll Kustom (Foto / Video)
-                </label>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="video/*,image/*"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0] || null;
-                    if (file) {
-                      onAttachBroll(segment.segment_id, file);
-                      if (!segment.b_roll.needed) {
-                        updateBroll({ needed: true });
-                      }
-                    }
-                    e.target.value = '';
-                  }}
-                  className="hidden"
-                />
-                {attachedAsset ? (
-                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#166534] bg-[#0B2416] text-xs text-[#86EFAC]">
-                    <span className="truncate font-mono text-[11px]">
-                      {attachedAsset.file.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onAttachBroll(segment.segment_id, null)}
-                      className="text-[#86EFAC] hover:text-white cursor-pointer shrink-0"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-dashed border-[#2A3548] hover:border-[#475569] bg-[#11161F] text-xs text-[#CBD5E1] transition-colors cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Unggah Foto / Video B-Roll
-                  </button>
-                )}
-              </div>
+                  {hasMetricInput && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          {tpl === 'social_proof_card' ? 'Angka Viral' : 'Angka / Metrik'}
+                        </label>
+                        <input
+                          type="text"
+                          value={mg.metric_value}
+                          onChange={(e) => updateMg({ metric_value: e.target.value })}
+                          placeholder="+240% / 24.8K"
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          Keterangan Metrik
+                        </label>
+                        <input
+                          type="text"
+                          value={mg.metric_label}
+                          onChange={(e) => updateMg({ metric_label: e.target.value })}
+                          placeholder="Dalam 6 bulan"
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {hasChartDirInput && (
+                    <div>
+                      <label className="block text-[11px] text-[#94A3B8] mb-1">Arah Grafik</label>
+                      <select
+                        value={mg.chart_direction}
+                        onChange={(e) =>
+                          updateMg({ chart_direction: e.target.value as ChartDirection })
+                        }
+                        className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                      >
+                        {CHART_DIRECTIONS.map((d) => (
+                          <option key={d.value} value={d.value}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {tpl === 'comparison_card' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">Sisi Kiri</label>
+                        <input
+                          type="text"
+                          value={mg.compare_left}
+                          onChange={(e) => updateMg({ compare_left: e.target.value })}
+                          placeholder="Umum / Lama"
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">Sisi Kanan</label>
+                        <input
+                          type="text"
+                          value={mg.compare_right}
+                          onChange={(e) => updateMg({ compare_right: e.target.value })}
+                          placeholder="Strategi / Baru"
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {isThreeStep && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          {tpl === 'roadmap_timeline' ? 'Tahap 01' : 'Poin 1'}
+                        </label>
+                        <input
+                          type="text"
+                          value={mg.compare_left}
+                          onChange={(e) => updateMg({ compare_left: e.target.value })}
+                          placeholder="Langkah pertama..."
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          {tpl === 'roadmap_timeline' ? 'Tahap 02 (Sorotan)' : 'Poin 2 (Sorotan)'}
+                        </label>
+                        <input
+                          type="text"
+                          value={mg.highlight_text}
+                          onChange={(e) => updateMg({ highlight_text: e.target.value })}
+                          placeholder="Langkah kedua..."
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-[#FDE047] focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          {tpl === 'roadmap_timeline' ? 'Tahap 03' : 'Poin 3'}
+                        </label>
+                        <input
+                          type="text"
+                          value={mg.compare_right}
+                          onChange={(e) => updateMg({ compare_right: e.target.value })}
+                          placeholder="Langkah ketiga..."
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            {brollWin.isTrimmed && (
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2735] text-[11px] text-[#94A3B8]">
-                <span>
-                  Durasi B-Roll dipangkas: {brollWin.offset.toFixed(2)}s – {brollWin.end.toFixed(2)}s
-                  (dari {segment.duration.toFixed(2)}s)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => updateBroll({ timing: undefined })}
-                  className="inline-flex items-center gap-1 text-[#FDBA74] hover:text-white cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Kembalikan Penuh
-                </button>
+            {/* 3. Stock Query, Custom Media & Timing Reset */}
+            <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">
+                    Kata Kunci Video Stok (Inggris)
+                  </label>
+                  <input
+                    type="text"
+                    value={segment.b_roll.stock_search_query_en}
+                    onChange={(e) => updateBroll({ stock_search_query_en: e.target.value })}
+                    placeholder="close up smartphone screen night"
+                    className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#94A3B8] mb-1">
+                    Media B-Roll Kustom (Foto / Video)
+                  </label>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="video/*,image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      if (file) {
+                        onAttachBroll(segment.segment_id, file);
+                        if (!segment.b_roll.needed) {
+                          updateBroll({ needed: true });
+                        }
+                      }
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                  {attachedAsset ? (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#166534] bg-[#0B2416] text-xs text-[#86EFAC]">
+                      <span className="truncate font-mono text-[11px]">
+                        {attachedAsset.file.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onAttachBroll(segment.segment_id, null)}
+                        className="text-[#86EFAC] hover:text-white cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-dashed border-[#2A3548] hover:border-[#475569] bg-[#11161F] text-xs text-[#CBD5E1] transition-colors cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Unggah Foto / Video B-Roll
+                    </button>
+                  )}
+                </div>
               </div>
-            )}
+
+              {brollWin.isTrimmed && (
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2735] text-[11px] text-[#94A3B8]">
+                  <span>
+                    Durasi B-Roll dipangkas: {brollWin.offset.toFixed(2)}s – {brollWin.end.toFixed(2)}s
+                    (dari {segment.duration.toFixed(2)}s)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updateBroll({ timing: undefined })}
+                    className="inline-flex items-center gap-1 text-[#FDBA74] hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Kembalikan Penuh
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Modal Footer */}
-        <div className="px-4 sm:px-5 py-3 border-t border-[#1F2735] bg-[#0E131B] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3 border-t border-[#1F2735] bg-[#0E131B] flex items-center justify-between gap-3 shrink-0">
           <span className="text-[11px] text-[#64748B]">
             Perubahan langsung tampil di Monitor Pratinjau &amp; hasil Render Video.
           </span>

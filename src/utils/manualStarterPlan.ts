@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CAPTION_FONT_SCALE,
   STYLE_PRESETS,
   type BRollMotionGraphic,
   type CameraMotionType,
@@ -166,6 +167,7 @@ export function createManualEditingPlan(
         highlight_word: i === 0 ? 'PENTING' : `#${i + 1}`,
         animation: i === 0 ? 'punch_impact' : 'pop_scale',
         position: useMg ? 'lower_third' : 'center',
+        font_scale: DEFAULT_CAPTION_FONT_SCALE,
       },
       camera_motion: {
         type: motions[i % motions.length],
