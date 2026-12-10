@@ -1513,6 +1513,77 @@ export default function App() {
     }));
   };
 
+  const handleClearTrackItem = useCallback(
+    (segmentId: number, track: TimelineTrackType) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+
+      if (track === 'segment') {
+        if (currentPlan.segments.length <= 1) return;
+        const idx = currentPlan.segments.findIndex((s) => s.segment_id === segmentId);
+        if (idx < 0) return;
+        const remaining = currentPlan.segments.filter((s) => s.segment_id !== segmentId);
+        const { segments, totalDuration } = recalculateSegmentTimeline(remaining);
+        remapBrollAssetsByOldIds(remaining.map((s) => s.segment_id));
+        commitPlan({
+          ...currentPlan,
+          total_duration_sec: totalDuration,
+          segments,
+        });
+        const fallback = segments[Math.min(idx, segments.length - 1)] || segments[0];
+        setSelectedSegmentId(fallback?.segment_id ?? null);
+        return;
+      }
+
+      commitPlan((prev) => ({
+        ...prev,
+        segments: prev.segments.map((seg) => {
+          if (seg.segment_id !== segmentId) return seg;
+          if (track === 'caption') {
+            return {
+              ...seg,
+              caption: {
+                ...seg.caption,
+                text: '',
+                highlight_word: '',
+                timing: undefined,
+              },
+            };
+          }
+          if (track === 'motion') {
+            return {
+              ...seg,
+              camera_motion: {
+                ...seg.camera_motion,
+                type: 'static',
+                timing: undefined,
+              },
+            };
+          }
+          if (track === 'broll') {
+            return {
+              ...seg,
+              b_roll: {
+                ...seg.b_roll,
+                needed: false,
+                timing: undefined,
+              },
+            };
+          }
+          return {
+            ...seg,
+            sfx: {
+              ...seg.sfx,
+              type: 'none',
+              timing: undefined,
+            },
+          };
+        }),
+      }));
+    },
+    [commitPlan]
+  );
+
   const handleImportPlan = (importedPlan: EditingPlan) => {
     setIsPlaying(false);
     Object.values(brollAssetsRef.current).forEach((asset) => {
@@ -1580,6 +1651,18 @@ export default function App() {
         return;
       }
 
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        brollModalSegmentId === null &&
+        activeTab !== 'json' &&
+        plan &&
+        selectedSegmentId !== null
+      ) {
+        e.preventDefault();
+        handleClearTrackItem(selectedSegmentId, activeTrack);
+        return;
+      }
+
       if (e.code === 'Space' && tag !== 'BUTTON' && activeTab !== 'json' && (plan || videoUrl)) {
         e.preventDefault();
         setIsPlaying((prev) => !prev);
@@ -1598,7 +1681,19 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, plan, videoUrl, selectedSegmentId, handleRequestSeek, handleUndo, handleRedo, saveDraftNow]);
+  }, [
+    activeTab,
+    plan,
+    videoUrl,
+    selectedSegmentId,
+    activeTrack,
+    brollModalSegmentId,
+    handleRequestSeek,
+    handleUndo,
+    handleRedo,
+    saveDraftNow,
+    handleClearTrackItem,
+  ]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
     setBrollAssets((prev) => {
@@ -1770,6 +1865,7 @@ export default function App() {
         hasVideoFootage={Boolean(videoFile)}
         isExtractingCaptions={isExtractingCaptions}
         onExtractCaptionsToTimeline={() => handleExtractCaptionsFromFootage('timeline')}
+        onClearTrackItem={handleClearTrackItem}
       />
     ) : null;
 

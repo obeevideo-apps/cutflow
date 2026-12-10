@@ -127,6 +127,7 @@ interface TimelineWorkbenchProps {
   hasVideoFootage?: boolean;
   isExtractingCaptions?: boolean;
   onExtractCaptionsToTimeline?: () => void;
+  onClearTrackItem?: (segmentId: number, track: TimelineTrackType) => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -219,6 +220,7 @@ export function TimelineWorkbench({
   hasVideoFootage = false,
   isExtractingCaptions = false,
   onExtractCaptionsToTimeline,
+  onClearTrackItem,
 }: TimelineWorkbenchProps) {
   const brollInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
@@ -514,6 +516,36 @@ export function TimelineWorkbench({
               <Scissors className="w-3 h-3" />
               {TRACK_SPLIT_LABELS[activeTrack]}
             </button>
+            {selectedSegment && onClearTrackItem && (() => {
+              const canClear =
+                (activeTrack === 'segment' && plan.segments.length > 1) ||
+                (activeTrack === 'caption' && selectedSegment.caption.text.trim().length > 0) ||
+                (activeTrack === 'motion' && selectedSegment.camera_motion.type !== 'static') ||
+                (activeTrack === 'broll' && selectedSegment.b_roll.needed) ||
+                (activeTrack === 'sfx' && selectedSegment.sfx.type !== 'none');
+              const clearLabel =
+                activeTrack === 'segment'
+                  ? 'Hapus Segmen'
+                  : activeTrack === 'caption'
+                  ? 'Hapus Caption'
+                  : activeTrack === 'motion'
+                  ? 'Reset Motion'
+                  : activeTrack === 'broll'
+                  ? 'Hapus B-Roll'
+                  : 'Hapus SFX';
+              return (
+                <button
+                  type="button"
+                  disabled={!canClear}
+                  onClick={() => onClearTrackItem(selectedSegment.segment_id, activeTrack)}
+                  title={`${clearLabel} pada blok terpilih (Delete / Backspace)`}
+                  className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  {clearLabel}
+                </button>
+              );
+            })()}
             <div className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
               <ZoomIn className="w-3 h-3 text-[#64748B]" />
               <select
@@ -651,7 +683,24 @@ export function TimelineWorkbench({
                       )}
                       <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums text-[#CBD5E1] leading-tight">
                         <span>#{seg.segment_id}</span>
-                        <span>{seg.duration.toFixed(1)}s</span>
+                        <div className="flex items-center gap-1">
+                          <span>{seg.duration.toFixed(1)}s</span>
+                          {plan.segments.length > 1 && onClearTrackItem && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearTrackItem(seg.segment_id, 'segment');
+                              }}
+                              title="Hapus segmen ini"
+                              aria-label={`Hapus segmen ${seg.segment_id}`}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/85 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer relative z-20"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <p className="text-[10px] text-[#94A3B8] truncate leading-tight">
                         {seg.intonation_mood}
@@ -675,6 +724,30 @@ export function TimelineWorkbench({
                   const itemWidthPct = (win.duration / seg.duration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'caption';
+                  const hasCaptionText = seg.caption.text.trim().length > 0;
+
+                  if (!hasCaptionText) {
+                    return (
+                      <button
+                        key={`t2-${seg.segment_id}`}
+                        type="button"
+                        onClick={() => {
+                          onActiveTrackChange('caption');
+                          onSelectSegment(seg.segment_id, seg.start_time + 0.01);
+                        }}
+                        title="Caption kosong — klik untuk menulis teks caption di Detail"
+                        style={{ width: `${segWidthPct}%` }}
+                        className={`h-full px-2 rounded border text-left overflow-hidden flex items-center transition-colors cursor-pointer ${
+                          isFocused
+                            ? 'border-[#EA580C]/70 bg-[#141A24] text-[#94A3B8]'
+                            : 'border-[#171D28] bg-[#0B0E14] text-[#475569] hover:border-[#242E3F]'
+                        }`}
+                      >
+                        <span className="text-[11px] font-mono truncate">—</span>
+                      </button>
+                    );
+                  }
+
                   return (
                     <div
                       key={`t2-${seg.segment_id}`}
@@ -710,11 +783,28 @@ export function TimelineWorkbench({
                         <span className="text-[11px] font-semibold text-[#F8FAFC] truncate">
                           {seg.caption.text}
                         </span>
-                        {win.isTrimmed && (
-                          <span className="text-[9px] font-mono tabular-nums text-[#94A3B8] shrink-0">
-                            {win.duration.toFixed(1)}s
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0 relative z-20">
+                          {win.isTrimmed && (
+                            <span className="text-[9px] font-mono tabular-nums text-[#94A3B8]">
+                              {win.duration.toFixed(1)}s
+                            </span>
+                          )}
+                          {onClearTrackItem && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearTrackItem(seg.segment_id, 'caption');
+                              }}
+                              title="Hapus caption segmen ini"
+                              aria-label={`Hapus caption segmen ${seg.segment_id}`}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/90 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
                         <div
                           onPointerDown={(e) =>
                             startSubTrackDrag('caption', seg, 'right', seg.caption.timing, e)
@@ -776,11 +866,28 @@ export function TimelineWorkbench({
                         >
                           {seg.camera_motion.type}
                         </span>
-                        <span className="text-[10px] font-mono tabular-nums text-[#64748B] shrink-0">
-                          {win.isTrimmed
-                            ? `${win.duration.toFixed(1)}s`
-                            : `${Math.round(seg.camera_motion.intensity * 100)}%`}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0 relative z-20">
+                          <span className="text-[10px] font-mono tabular-nums text-[#64748B]">
+                            {win.isTrimmed
+                              ? `${win.duration.toFixed(1)}s`
+                              : `${Math.round(seg.camera_motion.intensity * 100)}%`}
+                          </span>
+                          {seg.camera_motion.type !== 'static' && onClearTrackItem && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearTrackItem(seg.segment_id, 'motion');
+                              }}
+                              title="Nonaktifkan Motion Camera (ubah ke static)"
+                              aria-label={`Reset motion segmen ${seg.segment_id}`}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/90 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
                         <div
                           onPointerDown={(e) =>
                             startSubTrackDrag('motion', seg, 'right', seg.camera_motion.timing, e)
@@ -906,11 +1013,28 @@ export function TimelineWorkbench({
                             ? seg.b_roll.stock_search_query_en
                             : 'B-Roll'}
                         </span>
-                        {win.isTrimmed && (
-                          <span className="text-[9px] font-mono tabular-nums opacity-80 shrink-0">
-                            {win.duration.toFixed(1)}s
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0 relative z-20">
+                          {win.isTrimmed && (
+                            <span className="text-[9px] font-mono tabular-nums opacity-80">
+                              {win.duration.toFixed(1)}s
+                            </span>
+                          )}
+                          {onClearTrackItem && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearTrackItem(seg.segment_id, 'broll');
+                              }}
+                              title="Hapus / matikan B-Roll segmen ini"
+                              aria-label={`Hapus B-Roll segmen ${seg.segment_id}`}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/90 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
                         <div
                           onPointerDown={(e) =>
                             startSubTrackDrag('broll', seg, 'right', seg.b_roll.timing, e)
@@ -988,11 +1112,28 @@ export function TimelineWorkbench({
                           className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#F59E0B]/80 z-10"
                         />
                         <span className="text-[11px] font-mono truncate">{seg.sfx.type}</span>
-                        {win.isTrimmed && (
-                          <span className="text-[9px] font-mono tabular-nums opacity-80 shrink-0">
-                            {win.offset.toFixed(1)}s
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 shrink-0 relative z-20">
+                          {win.isTrimmed && (
+                            <span className="text-[9px] font-mono tabular-nums opacity-80">
+                              {win.offset.toFixed(1)}s
+                            </span>
+                          )}
+                          {onClearTrackItem && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onClearTrackItem(seg.segment_id, 'sfx');
+                              }}
+                              title="Hapus / matikan SFX segmen ini"
+                              aria-label={`Hapus SFX segmen ${seg.segment_id}`}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/90 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
                         <div
                           onPointerDown={(e) =>
                             startSubTrackDrag('sfx', seg, 'right', seg.sfx.timing, e)
