@@ -216,10 +216,15 @@ export function PreviewMonitor({
   const sfxEnabledRef = useRef(true);
   const audioMixRef = useRef<AudioMixConfig | undefined>(audioMix);
   audioMixRef.current = audioMix;
+  const onPlayStateChangeRef = useRef(onPlayStateChange);
+  onPlayStateChangeRef.current = onPlayStateChange;
+  const onActiveSegmentChangeRef = useRef(onActiveSegmentChange);
+  onActiveSegmentChangeRef.current = onActiveSegmentChange;
   const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
   const triggeredSfxSegIdsRef = useRef<Set<number>>(new Set());
   const isScrubbingRef = useRef(false);
   const virtualTimeRef = useRef(0);
+  const lastPlayAttemptRef = useRef(0);
 
   const abortRenderRef = useRef<AbortController | null>(null);
   const abortProxyRef = useRef<AbortController | null>(null);
@@ -471,6 +476,13 @@ export function PreviewMonitor({
     }
   };
 
+  // Keep activeSegIdRef aligned when user selects a segment while paused
+  useEffect(() => {
+    if (!isPlaying) {
+      activeSegIdRef.current = activeSegment?.segment_id ?? null;
+    }
+  }, [activeSegment?.segment_id, isPlaying]);
+
   // Explicit imperative seek (ONLY runs when user clicks timeline, step buttons, or reset)
   useEffect(() => {
     if (!seekRequest) return;
@@ -484,11 +496,25 @@ export function PreviewMonitor({
       } catch {
         // Ignore if metadata not yet loaded
       }
+      if (isPlayingRef.current && video.paused && !video.ended) {
+        video.play().catch(() => {});
+      }
     }
     updateTimeDom(clamped);
     const seg = findSegmentAtTime(planRef.current, clamped);
-    if (video) {
-      video.playbackRate = seg?.playback_rate ?? 1;
+    if (video && video.readyState >= 1) {
+      const rawRate =
+        seg && typeof seg.playback_rate === 'number' && Number.isFinite(seg.playback_rate) && seg.playback_rate > 0
+          ? seg.playback_rate
+          : 1;
+      const rate = Math.min(4, Math.max(0.25, rawRate));
+      if (Math.abs(video.playbackRate - rate) > 0.01) {
+        try {
+          video.playbackRate = rate;
+        } catch {
+          // Ignore unsupported playbackRate values
+        }
+      }
     }
     const bgmEl = bgmAudioRef.current;
     if (bgmEl && bgmUrl) {
@@ -508,23 +534,27 @@ export function PreviewMonitor({
     applyVisualTimingsToDom(seg, clamped);
     if (seg && seg.segment_id !== activeSegIdRef.current) {
       activeSegIdRef.current = seg.segment_id;
-      onActiveSegmentChange(seg.segment_id);
+      onActiveSegmentChangeRef.current(seg.segment_id);
     }
-  }, [seekRequest, playbackVideoUrl, bgmUrl, onActiveSegmentChange]);
+  }, [seekRequest, playbackVideoUrl, bgmUrl]);
 
   // Sync HTML5 video play/pause cleanly
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !playbackVideoUrl) return;
     if (isPlaying) {
-      video.play().catch(() => {
-        onPlayStateChange(false);
+      lastPlayAttemptRef.current = performance.now();
+      video.play().catch((err: unknown) => {
+        const errName = err instanceof DOMException ? err.name : '';
+        // Ignore transient AbortError when play() overlaps with seek/metadata updates
+        if (errName === 'AbortError' || !isPlayingRef.current) return;
+        onPlayStateChangeRef.current(false);
       });
     } else {
       video.pause();
       triggeredSfxSegIdsRef.current.clear();
     }
-  }, [isPlaying, playbackVideoUrl, onPlayStateChange]);
+  }, [isPlaying, playbackVideoUrl]);
 
   // Sync voice & BGM audio volumes + Auto-Ducking when speaking/SFX is active
   useEffect(() => {
@@ -561,8 +591,13 @@ export function PreviewMonitor({
   useEffect(() => {
     const bVid = brollVideoRef.current;
     if (!bVid || !attachedBroll || attachedBroll.kind !== 'video') return;
+    bVid.muted = true;
     if (isPlaying) {
-      bVid.currentTime = 0;
+      try {
+        if (bVid.readyState >= 1) bVid.currentTime = 0;
+      } catch {
+        // Ignore if B-Roll metadata not yet loaded
+      }
       bVid.play().catch(() => {});
     } else {
       bVid.pause();
@@ -582,21 +617,26 @@ export function PreviewMonitor({
       let t: number;
 
       if (video && playbackVideoUrl) {
-        t = video.currentTime;
-        virtualTimeRef.current = t;
         if (video.ended) {
           updateTimeDom(totalDurationRef.current);
-          onPlayStateChange(false);
+          onPlayStateChangeRef.current(false);
           return;
         }
+        // Recover cleanly if browser temporarily paused <video> during segment/rate/overlay transition
+        if (video.paused && video.readyState >= 2 && now - lastPlayAttemptRef.current > 180) {
+          lastPlayAttemptRef.current = now;
+          video.play().catch(() => {});
+        }
+        t = video.currentTime;
+        virtualTimeRef.current = t;
       } else {
-        const dt = (now - lastNow) / 1000;
+        const dt = Math.max(0, Math.min(0.1, (now - lastNow) / 1000));
         lastNow = now;
         t = virtualTimeRef.current + dt;
         if (t >= totalDurationRef.current) {
           virtualTimeRef.current = totalDurationRef.current;
           updateTimeDom(totalDurationRef.current);
-          onPlayStateChange(false);
+          onPlayStateChangeRef.current(false);
           return;
         }
         virtualTimeRef.current = t;
@@ -606,20 +646,32 @@ export function PreviewMonitor({
       updateTimeDom(t);
       const currentPlan = planRef.current;
       const seg = findSegmentAtTime(currentPlan, t);
-      if (video && seg) {
-        const rate = seg.playback_rate ?? 1;
-        if (video.playbackRate !== rate) {
-          video.playbackRate = rate;
+      if (video && seg && video.readyState >= 1) {
+        const rawRate =
+          typeof seg.playback_rate === 'number' && Number.isFinite(seg.playback_rate) && seg.playback_rate > 0
+            ? seg.playback_rate
+            : 1;
+        const rate = Math.min(4, Math.max(0.25, rawRate));
+        if (Math.abs(video.playbackRate - rate) > 0.01) {
+          try {
+            video.playbackRate = rate;
+          } catch {
+            // Ignore unsupported playbackRate values
+          }
         }
       }
-      applyMotionTransform(
-        motionLayerRef.current,
-        glitchOverlayRef.current,
-        flashOverlayRef.current,
-        seg,
-        t
-      );
-      applyVisualTimingsToDom(seg, t);
+      try {
+        applyMotionTransform(
+          motionLayerRef.current,
+          glitchOverlayRef.current,
+          flashOverlayRef.current,
+          seg,
+          t
+        );
+        applyVisualTimingsToDom(seg, t);
+      } catch {
+        // Keep RAF loop alive across transient canvas/layout states
+      }
 
       if (seg) {
         if (seg.segment_id !== activeSegIdRef.current) {
@@ -627,11 +679,12 @@ export function PreviewMonitor({
             triggeredSfxSegIdsRef.current.delete(activeSegIdRef.current);
           }
           activeSegIdRef.current = seg.segment_id;
-          onActiveSegmentChange(seg.segment_id);
+          onActiveSegmentChangeRef.current(seg.segment_id);
         }
 
         if (
           sfxEnabledRef.current &&
+          seg.sfx?.type &&
           seg.sfx.type !== 'none' &&
           !triggeredSfxSegIdsRef.current.has(seg.segment_id)
         ) {
@@ -639,7 +692,11 @@ export function PreviewMonitor({
           const sfxWin = clampTrackTiming(seg.sfx.timing, seg.duration);
           if (segElapsedNow >= sfxWin.offset && segElapsedNow <= sfxWin.end + 0.15) {
             triggeredSfxSegIdsRef.current.add(seg.segment_id);
-            playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
+            try {
+              playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
+            } catch {
+              // Ignore Web Audio failures so preview never stalls
+            }
           }
         }
       }
@@ -649,7 +706,7 @@ export function PreviewMonitor({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, playbackVideoUrl, onPlayStateChange, onActiveSegmentChange]);
+  }, [isPlaying, playbackVideoUrl]);
 
   // Keep timecode, transform & motion graphic preview aligned when paused and plan/controls update
   useEffect(() => {
@@ -823,10 +880,10 @@ export function PreviewMonitor({
   const cssColorFilter = buildCssFilterString(plan?.color_filter);
 
   const renderStyledCaption = (seg: EditSegment) => {
-    const words = seg.caption.text.split(/\s+/).filter(Boolean);
-    const hl = seg.caption.highlight_word.toLowerCase().replace(/[^a-z0-9]/gi, '');
-    const animClass = `caption-${seg.caption.animation || 'pop_scale'}`;
-    const boxStyle = seg.caption.box_style || 'none';
+    const words = (seg.caption?.text || '').split(/\s+/).filter(Boolean);
+    const hl = (seg.caption?.highlight_word || '').toLowerCase().replace(/[^a-z0-9]/gi, '');
+    const animClass = `caption-${seg.caption?.animation || 'pop_scale'}`;
+    const boxStyle = seg.caption?.box_style || 'none';
     const fontScale = Math.min(
       1.45,
       Math.max(DEFAULT_CAPTION_FONT_SCALE, seg.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE)
@@ -1265,7 +1322,7 @@ export function PreviewMonitor({
                     setAspectMode(vid.videoHeight > vid.videoWidth ? '9:16' : '16:9');
                   }
                 }}
-                onEnded={() => onPlayStateChange(false)}
+                onEnded={() => onPlayStateChangeRef.current(false)}
                 style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
                 className="w-full h-full object-cover"
               />
@@ -1553,6 +1610,12 @@ export function PreviewMonitor({
               isScrubbingRef.current = true;
             }}
             onPointerUp={() => {
+              isScrubbingRef.current = false;
+            }}
+            onPointerCancel={() => {
+              isScrubbingRef.current = false;
+            }}
+            onBlur={() => {
               isScrubbingRef.current = false;
             }}
             onChange={(e) => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Volume2,
   Film,
@@ -266,6 +266,16 @@ export function TimelineWorkbench({
   const totalDuration = Math.max(plan.total_duration_sec || 1, 1);
   const selectedSegment =
     plan.segments.find((s) => s.segment_id === selectedSegmentId) || plan.segments[0] || null;
+  const selectedSegIdRef = useRef<number | null>(selectedSegment?.segment_id ?? null);
+  selectedSegIdRef.current = selectedSegment?.segment_id ?? null;
+  const handleSelectBrollPreset = useCallback(
+    (preset: BRollPresetMeta) => {
+      const targetId = selectedSegIdRef.current;
+      if (targetId === null) return;
+      onUpdateSegment(targetId, (seg) => mergePresetWithSegment(seg, preset), true);
+    },
+    [onUpdateSegment]
+  );
   const selectedBrollAsset = selectedSegment ? brollAssets[selectedSegment.segment_id] : undefined;
   const currentFilter: ColorFilterConfig = plan.color_filter || {
     preset: 'none',
@@ -2192,13 +2202,7 @@ export function TimelineWorkbench({
                 activeTemplate={selectedSegment.b_roll.motion_graphic?.template || 'none'}
                 isBrollNeeded={selectedSegment.b_roll.needed}
                 accentColor={plan.style_profile?.highlight_color}
-                onSelectPreset={(preset) =>
-                  onUpdateSegment(
-                    selectedSegment.segment_id,
-                    (seg) => mergePresetWithSegment(seg, preset),
-                    true
-                  )
-                }
+                onSelectPreset={handleSelectBrollPreset}
               />
 
               <div

@@ -94,6 +94,7 @@ const DEFAULT_AUDIO_MIX: AudioMixConfig = {
 };
 
 const MAX_HISTORY = 40;
+const NOOP_ACTIVE_SEGMENT_CHANGE = (_segmentId: number) => {};
 
 function loadSavedDraft(): StoredDraft {
   try {
@@ -228,6 +229,15 @@ export default function App() {
   const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
   const [activeTrack, setActiveTrack] = useState<TimelineTrackType>('segment');
   const [brollModalSegmentId, setBrollModalSegmentId] = useState<number | null>(null);
+
+  const activeTabRef = useRef<WorkspaceTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const activeTrackRef = useRef<TimelineTrackType>(activeTrack);
+  activeTrackRef.current = activeTrack;
+  const brollModalSegmentIdRef = useRef<number | null>(brollModalSegmentId);
+  brollModalSegmentIdRef.current = brollModalSegmentId;
+  const videoUrlRef = useRef<string | null>(videoUrl);
+  videoUrlRef.current = videoUrl;
 
   // Resizable multi-pane dimensions (persisted cleanly)
   const splitWorkspaceRef = useRef<HTMLDivElement | null>(null);
@@ -371,7 +381,7 @@ export default function App() {
           visualContext,
           targetDuration,
           directorNotes,
-          selectedSegmentId,
+          selectedSegmentId: selectedSegmentIdRef.current,
           audioMix: {
             voiceVolume: audioMix.voiceVolume,
             bgmVolume: audioMix.bgmVolume,
@@ -381,7 +391,8 @@ export default function App() {
           savedAt: now.toISOString(),
         };
         window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-        setLastSavedAt(formatClockTime(now));
+        const nextClock = formatClockTime(now);
+        setLastSavedAt((prev) => (prev === nextClock ? prev : nextClock));
         if (showFeedback) {
           setJustSaved(true);
           if (saveFeedbackTimerRef.current !== null) {
@@ -395,12 +406,15 @@ export default function App() {
         // Ignore storage quota errors
       }
     },
-    [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, selectedSegmentId, audioMix]
+    [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, audioMix]
   );
 
-  // Persist editing plan and brief draft locally so page reloads never lose progress
+  // Persist editing plan and brief draft locally (debounced so playback transitions stay 60fps)
   useEffect(() => {
-    saveDraftNow(false);
+    const timer = window.setTimeout(() => {
+      saveDraftNow(false);
+    }, 500);
+    return () => window.clearTimeout(timer);
   }, [saveDraftNow]);
 
   useEffect(() => {
@@ -458,6 +472,15 @@ export default function App() {
 
   const handleProxyFileReady = useCallback((file: File | null) => {
     setProxyFileForAnalysis(file);
+  }, []);
+
+  const handleVideoDurationDetected = useCallback((dur: number) => {
+    setVideoDuration(dur);
+  }, []);
+
+  const handleDoubleClickBroll = useCallback((segmentId: number) => {
+    setSelectedSegmentId(segmentId);
+    setBrollModalSegmentId(segmentId);
   }, []);
 
   const handleRequestSeek = useCallback((time: number, segmentId?: number) => {
@@ -1034,21 +1057,24 @@ export default function App() {
     syncHistoryCounts();
   }, [syncHistoryCounts]);
 
-  const handleUpdateSegment = (
-    segmentId: number,
-    updater: (seg: EditSegment) => EditSegment,
-    recordHistory = true
-  ) => {
-    commitPlan(
-      (prev) => ({
-        ...prev,
-        segments: prev.segments.map((seg) =>
-          seg.segment_id === segmentId ? updater(seg) : seg
-        ),
-      }),
-      recordHistory
-    );
-  };
+  const handleUpdateSegment = useCallback(
+    (
+      segmentId: number,
+      updater: (seg: EditSegment) => EditSegment,
+      recordHistory = true
+    ) => {
+      commitPlan(
+        (prev) => ({
+          ...prev,
+          segments: prev.segments.map((seg) =>
+            seg.segment_id === segmentId ? updater(seg) : seg
+          ),
+        }),
+        recordHistory
+      );
+    },
+    [commitPlan]
+  );
 
   const remapBrollAssetsByOldIds = (oldIdsInNewOrder: Array<number | null>) => {
     setBrollAssets((prev) => {
@@ -1651,29 +1677,42 @@ export default function App() {
         return;
       }
 
+      const currentTab = activeTabRef.current;
+      const currentPlan = planRef.current;
+      const currentSelectedId = selectedSegmentIdRef.current;
+
       if (
         (e.key === 'Delete' || e.key === 'Backspace') &&
-        brollModalSegmentId === null &&
-        activeTab !== 'json' &&
-        plan &&
-        selectedSegmentId !== null
+        brollModalSegmentIdRef.current === null &&
+        currentTab !== 'json' &&
+        currentPlan &&
+        currentSelectedId !== null
       ) {
         e.preventDefault();
-        handleClearTrackItem(selectedSegmentId, activeTrack);
+        handleClearTrackItem(currentSelectedId, activeTrackRef.current);
         return;
       }
 
-      if (e.code === 'Space' && tag !== 'BUTTON' && activeTab !== 'json' && (plan || videoUrl)) {
+      if (
+        e.code === 'Space' &&
+        tag !== 'BUTTON' &&
+        currentTab !== 'json' &&
+        (currentPlan || videoUrlRef.current)
+      ) {
         e.preventDefault();
         setIsPlaying((prev) => !prev);
-      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && plan && plan.segments.length > 0) {
+      } else if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        currentPlan &&
+        currentPlan.segments.length > 0
+      ) {
         e.preventDefault();
         const dir = e.key === 'ArrowLeft' ? -1 : 1;
-        const currIdx = selectedSegmentId
-          ? plan.segments.findIndex((s) => s.segment_id === selectedSegmentId)
+        const currIdx = currentSelectedId
+          ? currentPlan.segments.findIndex((s) => s.segment_id === currentSelectedId)
           : 0;
-        const nextIdx = Math.max(0, Math.min(plan.segments.length - 1, currIdx + dir));
-        const nextSeg = plan.segments[nextIdx];
+        const nextIdx = Math.max(0, Math.min(currentPlan.segments.length - 1, currIdx + dir));
+        const nextSeg = currentPlan.segments[nextIdx];
         if (nextSeg) {
           handleRequestSeek(nextSeg.start_time + 0.01, nextSeg.segment_id);
         }
@@ -1681,19 +1720,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    activeTab,
-    plan,
-    videoUrl,
-    selectedSegmentId,
-    activeTrack,
-    brollModalSegmentId,
-    handleRequestSeek,
-    handleUndo,
-    handleRedo,
-    saveDraftNow,
-    handleClearTrackItem,
-  ]);
+  }, [handleRequestSeek, handleUndo, handleRedo, saveDraftNow, handleClearTrackItem]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
     setBrollAssets((prev) => {
@@ -1799,17 +1826,14 @@ export default function App() {
       isPlaying={isPlaying}
       seekRequest={seekRequest}
       onPlayStateChange={setIsPlaying}
-      onVideoDurationDetected={(dur) => setVideoDuration(dur)}
+      onVideoDurationDetected={handleVideoDurationDetected}
       activeSegment={activeSegment}
       onActiveSegmentChange={setSelectedSegmentId}
       onRequestSeek={handleRequestSeek}
       brollAssets={brollAssets}
       onDownloadSrt={handleDownloadSrt}
       onProxyFileReady={handleProxyFileReady}
-      onDoubleClickBroll={(segmentId) => {
-        setSelectedSegmentId(segmentId);
-        setBrollModalSegmentId(segmentId);
-      }}
+      onDoubleClickBroll={handleDoubleClickBroll}
       compact={compactMode}
       fillHeight={fillHeightMode}
     />
@@ -2109,9 +2133,9 @@ export default function App() {
                 isPlaying={isPlaying}
                 seekRequest={seekRequest}
                 onPlayStateChange={setIsPlaying}
-                onVideoDurationDetected={(dur) => setVideoDuration(dur)}
+                onVideoDurationDetected={handleVideoDurationDetected}
                 activeSegment={null}
-                onActiveSegmentChange={() => {}}
+                onActiveSegmentChange={NOOP_ACTIVE_SEGMENT_CHANGE}
                 onRequestSeek={handleRequestSeek}
                 brollAssets={brollAssets}
                 onDownloadSrt={handleDownloadSrt}

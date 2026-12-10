@@ -351,7 +351,7 @@ interface BRollPresetGalleryProps {
   onSelectPreset: (preset: BRollPresetMeta) => void;
 }
 
-export function BRollPresetGallery({
+export const BRollPresetGallery = React.memo(function BRollPresetGallery({
   activeTemplate,
   isBrollNeeded,
   accentColor = '#FACC15',
@@ -435,4 +435,4 @@ export function BRollPresetGallery({
       </div>
     </div>
   );
-}
+});
