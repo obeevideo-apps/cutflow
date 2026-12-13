@@ -596,20 +596,30 @@ export function mapAnalysisError(err: unknown): { status: number; error: string 
   return { status, error: message };
 }
 
+export function normalizeMediaMimeType(rawMime: string): string {
+  const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (base.startsWith('video/') || base.startsWith('audio/')) {
+    return base;
+  }
+  return 'video/mp4';
+}
+
 export async function startGeminiResumableUpload(params: {
   fileName: string;
   mimeType: string;
   totalSize: number;
 }): Promise<{ uploadToken: string; uploadUrl: string; chunkGranularity: number }> {
-  const mimeType = String(params.mimeType || 'video/mp4').trim();
+  const rawMime = String(params.mimeType || 'video/mp4').trim().toLowerCase();
+  const baseMime = rawMime.split(';')[0].trim();
   const fileName = String(params.fileName || 'video.mp4').slice(0, 120);
   const totalSize = Number(params.totalSize || 0);
 
-  if (!mimeType.startsWith('video/') && !mimeType.startsWith('audio/')) {
+  if (!baseMime.startsWith('video/') && !baseMime.startsWith('audio/')) {
     const err = new Error('Format file tidak didukung. Unggah file video (.mp4, .mov, .webm) atau audio.');
     (err as unknown as { status: number }).status = 400;
     throw err;
   }
+  const mimeType = baseMime;
   if (!Number.isFinite(totalSize) || totalSize <= 0) {
     const err = new Error('Ukuran file video tidak valid.');
     (err as unknown as { status: number }).status = 400;
@@ -662,12 +672,12 @@ export async function startGeminiResumableUpload(params: {
   };
 }
 
-export async function forwardGeminiResumableChunk(params: {
+export async function forwardGeminiResumableBuffer(params: {
   uploadToken: string;
   offset: number;
   isFinal: boolean;
   resolveOnly?: boolean;
-  chunkBase64?: string;
+  chunkBuffer?: Buffer;
 }): Promise<{
   ok: true;
   uploadStatus: string;
@@ -718,13 +728,13 @@ export async function forwardGeminiResumableChunk(params: {
       uploadStatus,
       fileName: file.name,
       fileUri: file.uri,
-      mimeType: file.mimeType || 'video/mp4',
+      mimeType: normalizeMediaMimeType(file.mimeType || 'video/mp4'),
       state: file.state || 'PROCESSING',
     };
   }
 
-  const chunk = Buffer.from(String(params.chunkBase64 || ''), 'base64');
-  if (chunk.length === 0) {
+  const chunk = params.chunkBuffer;
+  if (!chunk || chunk.length === 0) {
     const err = new Error('Data potongan unggahan kosong.');
     (err as unknown as { status: number }).status = 400;
     throw err;
@@ -739,7 +749,7 @@ export async function forwardGeminiResumableChunk(params: {
       'X-Goog-Upload-Offset': String(offset),
       'X-Goog-Upload-Command': command,
     },
-    body: chunk,
+    body: new Uint8Array(chunk),
   });
 
   if (!res.ok) {
@@ -763,12 +773,31 @@ export async function forwardGeminiResumableChunk(params: {
       uploadStatus,
       fileName: file.name,
       fileUri: file.uri,
-      mimeType: file.mimeType || 'video/mp4',
+      mimeType: normalizeMediaMimeType(file.mimeType || 'video/mp4'),
       state: file.state || 'PROCESSING',
     };
   }
 
   return { ok: true, uploadStatus };
+}
+
+export async function forwardGeminiResumableChunk(params: {
+  uploadToken: string;
+  offset: number;
+  isFinal: boolean;
+  resolveOnly?: boolean;
+  chunkBase64?: string;
+}) {
+  const chunkBuffer = params.resolveOnly
+    ? undefined
+    : Buffer.from(String(params.chunkBase64 || ''), 'base64');
+  return forwardGeminiResumableBuffer({
+    uploadToken: params.uploadToken,
+    offset: params.offset,
+    isFinal: params.isFinal,
+    resolveOnly: params.resolveOnly,
+    chunkBuffer,
+  });
 }
 
 export async function getGeminiFileStatus(fileNameInput: string): Promise<{
@@ -902,9 +931,7 @@ export async function runStatelessAnalysis(body: Record<string, unknown>): Promi
       parts.push({
         fileData: {
           fileUri: safeUri,
-          mimeType: mimeTypeInput.startsWith('video/') || mimeTypeInput.startsWith('audio/')
-            ? mimeTypeInput
-            : 'video/mp4',
+          mimeType: normalizeMediaMimeType(mimeTypeInput),
         },
       });
 
@@ -1211,10 +1238,7 @@ export async function extractCaptionsFromMedia(body: Record<string, unknown>): P
     {
       fileData: {
         fileUri: safeUri,
-        mimeType:
-          mimeTypeInput.startsWith('video/') || mimeTypeInput.startsWith('audio/')
-            ? mimeTypeInput
-            : 'video/mp4',
+        mimeType: normalizeMediaMimeType(mimeTypeInput),
       },
     },
     { text: promptParts },

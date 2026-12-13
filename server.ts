@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import {
   extractCaptionsFromMedia,
+  forwardGeminiResumableBuffer,
   forwardGeminiResumableChunk,
   generateBRollPromptPack,
   getGeminiFileStatus,
@@ -20,6 +21,31 @@ const PORT = Number(process.env.PORT) || 3000;
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+
+  app.post(
+    '/api/gemini-upload-binary',
+    express.raw({ type: ['application/octet-stream', 'video/*', 'audio/*'], limit: '12mb' }),
+    async (req, res) => {
+      try {
+        const uploadToken = String(req.header('x-upload-token') || '');
+        const offset = Number(req.header('x-upload-offset') ?? 0);
+        const isFinal = String(req.header('x-upload-final') || '') === 'true';
+        const chunkBuffer = Buffer.isBuffer(req.body) ? req.body : undefined;
+        const result = await forwardGeminiResumableBuffer({
+          uploadToken,
+          offset,
+          isFinal,
+          chunkBuffer,
+        });
+        res.json(result);
+      } catch (err: unknown) {
+        const mapped = mapAnalysisError(err);
+        console.error('Error in /api/gemini-upload-binary:', err);
+        res.status(mapped.status).json({ error: mapped.error });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
