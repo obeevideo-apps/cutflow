@@ -1,5 +1,5 @@
-import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
-import { DEFAULT_CAPTION_FONT_SCALE, STYLE_PRESETS } from '../types/editor';
+import type { AudioMixConfig, EditingPlan, EditSegment, TrackVisibilityMap } from '../types/editor';
+import { DEFAULT_CAPTION_FONT_SCALE, DEFAULT_TRACK_VISIBILITY, STYLE_PRESETS } from '../types/editor';
 import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
 import {
   buildCssFilterString,
@@ -21,6 +21,7 @@ export interface RenderOptions {
   audioMix?: AudioMixConfig;
   aspectMode: '16:9' | '9:16';
   sfxEnabled: boolean;
+  trackVisibility?: TrackVisibilityMap;
   brollAssets: Record<number, BRollAsset>;
   fallbackCreatorImageUrl: string;
   fallbackBrollImageUrl: string;
@@ -409,12 +410,15 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     audioMix,
     aspectMode,
     sfxEnabled,
+    trackVisibility,
     brollAssets,
     fallbackCreatorImageUrl,
     fallbackBrollImageUrl,
     signal,
     onProgress,
   } = options;
+
+  const tv = trackVisibility ?? DEFAULT_TRACK_VISIBILITY;
 
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Browser Anda tidak mendukung MediaRecorder untuk ekspor video.');
@@ -424,7 +428,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
   const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
   const voiceVolume = audioMix?.voiceVolume ?? 1;
-  const bgmVolume = audioMix?.bgmVolume ?? 0.28;
+  const bgmVolume = tv.bgm ? audioMix?.bgmVolume ?? 0.28 : 0;
   const sfxScale = audioMix?.sfxVolume ?? 0.85;
   const autoDucking = Boolean(audioMix?.autoDucking);
   const cssColorFilter = buildCssFilterString(plan.color_filter);
@@ -673,7 +677,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               activeBrollVideo = null;
             }
             const nextBroll = loadedBrollMap.get(activeSeg.segment_id);
-            if (activeSeg.b_roll.needed && nextBroll instanceof HTMLVideoElement) {
+            if (tv.broll && activeSeg.b_roll.needed && nextBroll instanceof HTMLVideoElement) {
               nextBroll.currentTime = 0;
               nextBroll.play().catch(() => {});
               activeBrollVideo = nextBroll;
@@ -681,7 +685,13 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           }
 
           // Trigger SFX synchronized to its dragged timeline offset inside the segment
-          if (activeSeg && sfxEnabled && activeSeg.sfx.type !== 'none' && !triggeredSfxSegIds.has(activeSeg.segment_id)) {
+          if (
+            activeSeg &&
+            sfxEnabled &&
+            tv.sfx &&
+            activeSeg.sfx.type !== 'none' &&
+            !triggeredSfxSegIds.has(activeSeg.segment_id)
+          ) {
             const segElapsedNow = Math.max(0, clampedTime - activeSeg.start_time);
             const sfxWin = clampTrackTiming(activeSeg.sfx.timing, activeSeg.duration);
             if (segElapsedNow >= sfxWin.offset) {
@@ -706,19 +716,22 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           const captionWin = activeSeg ? clampTrackTiming(activeSeg.caption.timing, activeSeg.duration) : null;
 
           const brollActiveNow = Boolean(
-            activeSeg?.b_roll.needed &&
+            tv.broll &&
+              activeSeg?.b_roll.needed &&
               brollWin &&
               segElapsed >= brollWin.offset - 0.001 &&
               segElapsed <= brollWin.end + 0.001
           );
           const motionActiveNow = Boolean(
-            activeSeg &&
+            tv.motion &&
+              activeSeg &&
               motionWin &&
               segElapsed >= motionWin.offset - 0.001 &&
               segElapsed <= motionWin.end + 0.001
           );
           const captionActiveNow = Boolean(
-            activeSeg &&
+            tv.caption &&
+              activeSeg &&
               captionWin &&
               segElapsed >= captionWin.offset - 0.001 &&
               segElapsed <= captionWin.end + 0.001

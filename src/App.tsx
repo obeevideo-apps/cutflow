@@ -13,12 +13,15 @@ import {
   Check,
 } from 'lucide-react';
 import {
+  DEFAULT_TRACK_VISIBILITY,
   SAMPLE_BRIEFS,
   type AudioMixConfig,
   type CaptionPosition,
   type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
+  type ToggleableTrackKey,
+  type TrackVisibilityMap,
   type TransitionType,
 } from './types/editor';
 import { StudioSidebar, type InputMode } from './components/StudioSidebar';
@@ -70,6 +73,7 @@ interface StoredDraft {
   directorNotes?: string;
   selectedSegmentId?: number | null;
   audioMix?: AudioMixConfig;
+  trackVisibility?: Partial<TrackVisibilityMap>;
   savedAt?: string;
 }
 
@@ -228,6 +232,10 @@ export default function App() {
 
   const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
   const [activeTrack, setActiveTrack] = useState<TimelineTrackType>('segment');
+  const [trackVisibility, setTrackVisibility] = useState<TrackVisibilityMap>(() => ({
+    ...DEFAULT_TRACK_VISIBILITY,
+    ...(initialDraft.trackVisibility ?? {}),
+  }));
   const [brollModalSegmentId, setBrollModalSegmentId] = useState<number | null>(null);
 
   const activeTabRef = useRef<WorkspaceTab>(activeTab);
@@ -388,6 +396,7 @@ export default function App() {
             sfxVolume: audioMix.sfxVolume,
             autoDucking: audioMix.autoDucking,
           },
+          trackVisibility,
           savedAt: now.toISOString(),
         };
         window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
@@ -406,7 +415,7 @@ export default function App() {
         // Ignore storage quota errors
       }
     },
-    [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, audioMix]
+    [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, audioMix, trackVisibility]
   );
 
   // Persist editing plan and brief draft locally (debounced so playback transitions stay 60fps)
@@ -1683,6 +1692,17 @@ export default function App() {
     handleRequestSeek(0, firstId ?? undefined);
   };
 
+  const handleToggleTrackVisibility = useCallback((track: ToggleableTrackKey) => {
+    setTrackVisibility((prev) => ({
+      ...prev,
+      [track]: !prev[track],
+    }));
+  }, []);
+
+  const handleShowAllTracks = useCallback(() => {
+    setTrackVisibility(DEFAULT_TRACK_VISIBILITY);
+  }, []);
+
   const handleResetDraft = () => {
     setIsPlaying(false);
     Object.values(brollAssetsRef.current).forEach((asset) => {
@@ -1693,6 +1713,7 @@ export default function App() {
     clearHistory();
     setPlan(null);
     setSelectedSegmentId(null);
+    setTrackVisibility(DEFAULT_TRACK_VISIBILITY);
     setErrorMsg(null);
     setActiveTab('studio');
     try {
@@ -1889,6 +1910,7 @@ export default function App() {
       onDownloadSrt={handleDownloadSrt}
       onProxyFileReady={handleProxyFileReady}
       onDoubleClickBroll={handleDoubleClickBroll}
+      trackVisibility={trackVisibility}
       compact={compactMode}
       fillHeight={fillHeightMode}
     />
@@ -1945,6 +1967,9 @@ export default function App() {
         isExtractingCaptions={isExtractingCaptions}
         onExtractCaptionsToTimeline={() => handleExtractCaptionsFromFootage('timeline')}
         onClearTrackItem={handleClearTrackItem}
+        trackVisibility={trackVisibility}
+        onToggleTrackVisibility={handleToggleTrackVisibility}
+        onShowAllTracks={handleShowAllTracks}
       />
     ) : null;
 

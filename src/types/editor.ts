@@ -46,6 +46,18 @@ export interface AudioMixConfig {
   autoDucking?: boolean;
 }
 
+export type ToggleableTrackKey = 'caption' | 'motion' | 'broll' | 'sfx' | 'bgm';
+
+export type TrackVisibilityMap = Record<ToggleableTrackKey, boolean>;
+
+export const DEFAULT_TRACK_VISIBILITY: TrackVisibilityMap = {
+  caption: true,
+  motion: true,
+  broll: true,
+  sfx: true,
+  bgm: true,
+};
+
 export const COLOR_FILTER_PRESETS: Array<{
   id: ColorFilterPreset;
   label: string;

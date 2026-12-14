@@ -19,8 +19,8 @@ import {
   Subtitles,
   Frame,
 } from 'lucide-react';
-import type { AudioMixConfig, EditingPlan, EditSegment } from '../types/editor';
-import { DEFAULT_CAPTION_FONT_SCALE, STYLE_PRESETS } from '../types/editor';
+import type { AudioMixConfig, EditingPlan, EditSegment, TrackVisibilityMap } from '../types/editor';
+import { DEFAULT_CAPTION_FONT_SCALE, DEFAULT_TRACK_VISIBILITY, STYLE_PRESETS } from '../types/editor';
 import {
   buildCssFilterString,
   clampTrackTiming,
@@ -63,6 +63,7 @@ interface PreviewMonitorProps {
   onActiveSegmentChange: (segmentId: number) => void;
   onRequestSeek: (time: number, segmentId?: number) => void;
   brollAssets: Record<number, BRollAsset>;
+  trackVisibility?: TrackVisibilityMap;
   onDownloadSrt: () => void;
   onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
   onDoubleClickBroll?: (segmentId: number) => void;
@@ -86,10 +87,11 @@ function applyMotionTransform(
   glitchOverlay: HTMLDivElement | null,
   flashOverlay: HTMLDivElement | null,
   seg: EditSegment | null,
-  t: number
+  t: number,
+  motionEnabled = true
 ) {
   if (!el) return;
-  if (!seg) {
+  if (!seg || !motionEnabled) {
     el.style.transform = 'translate3d(0, 0, 0) scale(1)';
     el.style.opacity = '1';
     if (glitchOverlay) glitchOverlay.style.opacity = '0';
@@ -188,6 +190,7 @@ export function PreviewMonitor({
   onActiveSegmentChange,
   onRequestSeek,
   brollAssets,
+  trackVisibility,
   onDownloadSrt,
   onProxyFileReady,
   onDoubleClickBroll,
@@ -213,6 +216,9 @@ export function PreviewMonitor({
   planRef.current = plan;
   const brollAssetsRef = useRef<Record<number, BRollAsset>>(brollAssets);
   brollAssetsRef.current = brollAssets;
+  const tv = trackVisibility ?? DEFAULT_TRACK_VISIBILITY;
+  const trackVisibilityRef = useRef<TrackVisibilityMap>(tv);
+  trackVisibilityRef.current = tv;
   const sfxEnabledRef = useRef(true);
   const audioMixRef = useRef<AudioMixConfig | undefined>(audioMix);
   audioMixRef.current = audioMix;
@@ -359,14 +365,18 @@ export function PreviewMonitor({
     const brollWin = clampTrackTiming(seg.b_roll.timing, seg.duration);
     const captionWin = clampTrackTiming(seg.caption.timing, seg.duration);
 
+    const vis = trackVisibilityRef.current;
     const brollActiveNow = Boolean(
-      showBrollPreviewRef.current &&
+      vis.broll &&
+        showBrollPreviewRef.current &&
         seg.b_roll.needed &&
         segElapsed >= brollWin.offset - 0.001 &&
         segElapsed <= brollWin.end + 0.001
     );
     const captionActiveNow = Boolean(
-      segElapsed >= captionWin.offset - 0.001 && segElapsed <= captionWin.end + 0.001
+      vis.caption &&
+        segElapsed >= captionWin.offset - 0.001 &&
+        segElapsed <= captionWin.end + 0.001
     );
     const isOverlayMode = Boolean(brollActiveNow && seg.b_roll.overlay?.mode === 'overlay');
     const attached = brollAssetsRef.current[seg.segment_id];
@@ -529,7 +539,8 @@ export function PreviewMonitor({
       glitchOverlayRef.current,
       flashOverlayRef.current,
       seg,
-      clamped
+      clamped,
+      trackVisibilityRef.current.motion
     );
     applyVisualTimingsToDom(seg, clamped);
     if (seg && seg.segment_id !== activeSegIdRef.current) {
@@ -579,12 +590,12 @@ export function PreviewMonitor({
   useEffect(() => {
     const bgmEl = bgmAudioRef.current;
     if (!bgmEl || !bgmUrl) return;
-    if (isPlaying) {
+    if (isPlaying && tv.bgm) {
       bgmEl.play().catch(() => {});
     } else {
       bgmEl.pause();
     }
-  }, [isPlaying, bgmUrl]);
+  }, [isPlaying, bgmUrl, tv.bgm]);
 
   // Sync attached B-Roll video preview play/pause
   const attachedBroll = activeSegment ? brollAssets[activeSegment.segment_id] : undefined;
@@ -592,7 +603,7 @@ export function PreviewMonitor({
     const bVid = brollVideoRef.current;
     if (!bVid || !attachedBroll || attachedBroll.kind !== 'video') return;
     bVid.muted = true;
-    if (isPlaying) {
+    if (isPlaying && tv.broll && showBrollPreview) {
       try {
         if (bVid.readyState >= 1) bVid.currentTime = 0;
       } catch {
@@ -602,7 +613,7 @@ export function PreviewMonitor({
     } else {
       bVid.pause();
     }
-  }, [isPlaying, attachedBroll, activeSegment?.segment_id]);
+  }, [isPlaying, attachedBroll, activeSegment?.segment_id, tv.broll, showBrollPreview]);
 
   // Single stable 60fps GPU loop: ZERO React re-renders per frame!
   // Only triggers React state update once every 2–4 seconds when entering a new segment.
@@ -666,7 +677,8 @@ export function PreviewMonitor({
           glitchOverlayRef.current,
           flashOverlayRef.current,
           seg,
-          t
+          t,
+          trackVisibilityRef.current.motion
         );
         applyVisualTimingsToDom(seg, t);
       } catch {
@@ -684,6 +696,7 @@ export function PreviewMonitor({
 
         if (
           sfxEnabledRef.current &&
+          trackVisibilityRef.current.sfx &&
           seg.sfx?.type &&
           seg.sfx.type !== 'none' &&
           !triggeredSfxSegIdsRef.current.has(seg.segment_id)
@@ -719,10 +732,11 @@ export function PreviewMonitor({
       glitchOverlayRef.current,
       flashOverlayRef.current,
       seg,
-      t
+      t,
+      tv.motion
     );
     applyVisualTimingsToDom(seg, t);
-  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets]);
+  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets, tv]);
 
   const handleStepSegment = (direction: -1 | 1) => {
     if (!plan || plan.segments.length === 0) return;
@@ -821,6 +835,7 @@ export function PreviewMonitor({
         audioMix,
         aspectMode,
         sfxEnabled,
+        trackVisibility: tv,
         brollAssets,
         fallbackCreatorImageUrl: DEMO_CREATOR_FRAME,
         fallbackBrollImageUrl: DEMO_BROLL_FRAME,
@@ -845,18 +860,19 @@ export function PreviewMonitor({
   const highlightColor = plan?.style_profile?.highlight_color || activePreset?.accentHex || '#FACC15';
   const primaryColor = plan?.style_profile?.primary_color || '#FFFFFF';
 
+  const effectiveBrollPreview = showBrollPreview && tv.broll;
   const isBrollCueActive = Boolean(
-    showBrollPreview && activeSegment?.b_roll.needed && activeSegment.b_roll.stock_search_query_en
+    effectiveBrollPreview && activeSegment?.b_roll.needed && activeSegment.b_roll.stock_search_query_en
   );
   const hasCustomBrollVisible = Boolean(
-    showBrollPreview && activeSegment?.b_roll.needed && attachedBroll
+    effectiveBrollPreview && activeSegment?.b_roll.needed && attachedBroll
   );
   const hasMotionGraphicVisible = Boolean(
-    showBrollPreview && activeSegment?.b_roll.needed && !attachedBroll && hasActiveMotionGraphic(activeSegment)
+    effectiveBrollPreview && activeSegment?.b_roll.needed && !attachedBroll && hasActiveMotionGraphic(activeSegment)
   );
   const activeOverlayConfig = activeSegment?.b_roll.overlay;
   const isActiveOverlayMode = Boolean(
-    showBrollPreview && activeSegment?.b_roll.needed && activeOverlayConfig?.mode === 'overlay'
+    effectiveBrollPreview && activeSegment?.b_roll.needed && activeOverlayConfig?.mode === 'overlay'
   );
   const activeOverlayRect = computeOverlayRectPct(aspectMode, activeOverlayConfig);
 
@@ -1503,7 +1519,7 @@ export function PreviewMonitor({
           )}
 
           {/* Live Dynamic Caption Layer */}
-          {activeSegment && (
+          {activeSegment && tv.caption && (
             <div
               ref={captionLayerRef}
               className={`pointer-events-none absolute inset-0 z-20 flex justify-center transition-opacity duration-75 ${captionPositionClass}`}

@@ -25,11 +25,14 @@ import {
   Pause,
   Captions,
   Loader2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   CAPTION_COLOR_PALETTES,
   COLOR_FILTER_PRESETS,
   DEFAULT_CAPTION_FONT_SCALE,
+  DEFAULT_TRACK_VISIBILITY,
   type AudioMixConfig,
   type BRollMotionGraphic,
   type BRollOverlayConfig,
@@ -45,7 +48,9 @@ import {
   type EditSegment,
   type SfxSyncPoint,
   type SfxType,
+  type ToggleableTrackKey,
   type TrackTimingWindow,
+  type TrackVisibilityMap,
   type TransitionType,
 } from '../types/editor';
 import {
@@ -128,6 +133,9 @@ interface TimelineWorkbenchProps {
   isExtractingCaptions?: boolean;
   onExtractCaptionsToTimeline?: () => void;
   onClearTrackItem?: (segmentId: number, track: TimelineTrackType) => void;
+  trackVisibility?: TrackVisibilityMap;
+  onToggleTrackVisibility?: (track: ToggleableTrackKey) => void;
+  onShowAllTracks?: () => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -221,7 +229,12 @@ export function TimelineWorkbench({
   isExtractingCaptions = false,
   onExtractCaptionsToTimeline,
   onClearTrackItem,
+  trackVisibility,
+  onToggleTrackVisibility,
+  onShowAllTracks,
 }: TimelineWorkbenchProps) {
+  const vis = trackVisibility ?? DEFAULT_TRACK_VISIBILITY;
+  const hiddenTrackCount = (Object.keys(vis) as ToggleableTrackKey[]).filter((k) => !vis[k]).length;
   const brollInputRef = useRef<HTMLInputElement | null>(null);
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
@@ -578,6 +591,17 @@ export function TimelineWorkbench({
                 </option>
               </select>
             </div>
+            {hiddenTrackCount > 0 && onShowAllTracks && (
+              <button
+                type="button"
+                onClick={onShowAllTracks}
+                title="Tampilkan kembali semua baris timeline yang disembunyikan"
+                className="flex items-center gap-1 px-2 py-1 rounded border border-[#EA580C]/60 bg-[#EA580C]/10 hover:bg-[#EA580C]/20 text-[11px] font-medium text-[#FDBA74] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Eye className="w-3 h-3" />
+                <span>Tampilkan ({hiddenTrackCount})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setExtrasOpen((prev) => !prev)}
@@ -596,42 +620,123 @@ export function TimelineWorkbench({
         <div className="overflow-auto flex-1 min-h-0 w-full px-3.5 sm:px-5 py-2">
           <div style={{ minWidth: `${Math.round(740 * timelineZoom)}px` }}>
           {/* Track Ruler + Playhead Container */}
-          <div className="grid grid-cols-[96px_1fr] sm:grid-cols-[116px_1fr] gap-2 sm:gap-2.5 items-stretch">
-            {/* Track Labels Column (sticky left so track names stay visible when zoomed/scrolled) */}
+          <div className="grid grid-cols-[118px_1fr] sm:grid-cols-[144px_1fr] gap-2 sm:gap-2.5 items-stretch">
+            {/* Track Labels Column (sticky left so track names + CapCut eye toggles stay visible) */}
             <div className="sticky left-0 z-10 bg-[#0E131B] pr-1.5 flex flex-col gap-1 pt-5 text-[10px] sm:text-[11px] font-medium text-[#94A3B8]">
               {(
                 [
                   { id: 'segment', label: 'Segmen (2–4s)', h: 'h-9', icon: Layers },
-                  { id: 'caption', label: 'Captions', h: 'h-8', icon: TypeIcon },
-                  { id: 'motion', label: 'Motion Camera', h: 'h-7', icon: Move },
-                  { id: 'broll', label: 'B-Roll (EN)', h: 'h-7', icon: Film },
-                  { id: 'sfx', label: 'SFX Cues', h: 'h-7', icon: Volume2 },
+                  { id: 'caption', label: 'Captions', h: vis.caption ? 'h-8' : 'h-5', icon: TypeIcon },
+                  { id: 'motion', label: 'Motion Camera', h: vis.motion ? 'h-7' : 'h-5', icon: Move },
+                  { id: 'broll', label: 'B-Roll (EN)', h: vis.broll ? 'h-7' : 'h-5', icon: Film },
+                  { id: 'sfx', label: 'SFX Cues', h: vis.sfx ? 'h-7' : 'h-5', icon: Volume2 },
                 ] as const
               ).map((tr) => {
                 const IconComp = tr.icon;
                 const focused = activeTrack === tr.id;
+                const isToggleable = tr.id !== 'segment';
+                const rowVisible = tr.id === 'segment' ? true : vis[tr.id];
                 return (
-                  <button
+                  <div
                     key={tr.id}
-                    type="button"
-                    onClick={() => onActiveTrackChange(tr.id)}
-                    title={`Fokus track ${tr.label} untuk Split & Trim`}
-                    className={`${tr.h} flex items-center gap-1.5 pl-1.5 rounded-l text-left transition-colors cursor-pointer border-l-2 ${
-                      focused
+                    className={`${tr.h} flex items-center justify-between gap-1 pl-1.5 pr-1 rounded-l border-l-2 transition-colors ${
+                      !rowVisible
+                        ? 'border-transparent text-[#64748B] bg-[#0B0E14]/70'
+                        : focused
                         ? 'border-[#EA580C] text-white bg-[#141A24]/80'
                         : 'border-transparent text-[#94A3B8] hover:text-[#E2E8F0]'
                     }`}
                   >
-                    <IconComp
-                      className={`w-3.5 h-3.5 shrink-0 ${focused ? 'text-[#EA580C]' : 'text-[#64748B]'}`}
-                    />
-                    <span className="truncate">{tr.label}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onActiveTrackChange(tr.id)}
+                      title={`Fokus track ${tr.label} untuk Split & Trim`}
+                      className={`flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer ${
+                        !rowVisible ? 'opacity-55' : ''
+                      }`}
+                    >
+                      <IconComp
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          !rowVisible
+                            ? 'text-[#475569]'
+                            : focused
+                            ? 'text-[#EA580C]'
+                            : 'text-[#64748B]'
+                        }`}
+                      />
+                      <span className="truncate">{tr.label}</span>
+                    </button>
+                    {isToggleable && onToggleTrackVisibility && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleTrackVisibility(tr.id);
+                        }}
+                        title={
+                          rowVisible
+                            ? `Sembunyikan baris ${tr.label} di Timeline & Pratinjau`
+                            : `Tampilkan kembali baris ${tr.label}`
+                        }
+                        aria-label={
+                          rowVisible ? `Sembunyikan ${tr.label}` : `Tampilkan ${tr.label}`
+                        }
+                        aria-pressed={rowVisible}
+                        className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                          rowVisible
+                            ? 'text-[#94A3B8] hover:text-white hover:bg-[#1D2534]'
+                            : 'text-[#F97316] hover:text-[#FDBA74] bg-[#EA580C]/15'
+                        }`}
+                      >
+                        {rowVisible ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
                 );
               })}
-              <div className="h-7 flex items-center gap-1.5 pl-2 text-[#94A3B8]">
-                <Music className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <span className="truncate">Musik Latar</span>
+              <div
+                className={`${
+                  vis.bgm ? 'h-7' : 'h-5'
+                } flex items-center justify-between gap-1 pl-2 pr-1 rounded-l transition-colors ${
+                  vis.bgm ? 'text-[#94A3B8]' : 'text-[#64748B] bg-[#0B0E14]/70'
+                }`}
+              >
+                <div className={`flex items-center gap-1.5 min-w-0 ${!vis.bgm ? 'opacity-55' : ''}`}>
+                  <Music
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      vis.bgm ? 'text-[#64748B]' : 'text-[#475569]'
+                    }`}
+                  />
+                  <span className="truncate">Musik Latar</span>
+                </div>
+                {onToggleTrackVisibility && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleTrackVisibility('bgm')}
+                    title={
+                      vis.bgm
+                        ? 'Sembunyikan baris Musik Latar & nonaktifkan audio BGM sementara'
+                        : 'Tampilkan kembali baris Musik Latar'
+                    }
+                    aria-label={vis.bgm ? 'Sembunyikan Musik Latar' : 'Tampilkan Musik Latar'}
+                    aria-pressed={vis.bgm}
+                    className={`p-0.5 rounded transition-colors cursor-pointer shrink-0 ${
+                      vis.bgm
+                        ? 'text-[#94A3B8] hover:text-white hover:bg-[#1D2534]'
+                        : 'text-[#F97316] hover:text-[#FDBA74] bg-[#EA580C]/15'
+                    }`}
+                  >
+                    {vis.bgm ? (
+                      <Eye className="w-3.5 h-3.5" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -726,6 +831,20 @@ export function TimelineWorkbench({
               </div>
 
               {/* Track 2: Captions (Draggable Start/End/Slip Trim) */}
+              {!vis.caption ? (
+                <div className="h-5 mb-1 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]">
+                  <span className="truncate">Baris Captions disembunyikan</span>
+                  {onToggleTrackVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleTrackVisibility('caption')}
+                      className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+                    >
+                      Tampilkan
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="flex h-8 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
@@ -827,8 +946,23 @@ export function TimelineWorkbench({
                   );
                 })}
               </div>
+              )}
 
               {/* Track 3: Camera Motion (Draggable Start/End/Slip Trim) */}
+              {!vis.motion ? (
+                <div className="h-5 mb-1 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]">
+                  <span className="truncate">Baris Motion Camera disembunyikan</span>
+                  {onToggleTrackVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleTrackVisibility('motion')}
+                      className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+                    >
+                      Tampilkan
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="flex h-7 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
@@ -910,8 +1044,23 @@ export function TimelineWorkbench({
                   );
                 })}
               </div>
+              )}
 
               {/* Track 4: B-Roll (Draggable Trim + Double-Click Quick Edit Pop-up) */}
+              {!vis.broll ? (
+                <div className="h-5 mb-1 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]">
+                  <span className="truncate">Baris B-Roll (EN) disembunyikan</span>
+                  {onToggleTrackVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleTrackVisibility('broll')}
+                      className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+                    >
+                      Tampilkan
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="flex h-7 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
@@ -1057,8 +1206,23 @@ export function TimelineWorkbench({
                   );
                 })}
               </div>
+              )}
 
               {/* Track 5: SFX (Draggable Timing/Duration Trim) */}
+              {!vis.sfx ? (
+                <div className="h-5 mb-1 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]">
+                  <span className="truncate">Baris SFX Cues disembunyikan</span>
+                  {onToggleTrackVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleTrackVisibility('sfx')}
+                      className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+                    >
+                      Tampilkan
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="flex h-7 gap-1 mb-1">
                 {plan.segments.map((seg) => {
                   const segWidthPct = (seg.duration / totalDuration) * 100;
@@ -1156,8 +1320,23 @@ export function TimelineWorkbench({
                   );
                 })}
               </div>
+              )}
 
               {/* Track 6: Background Music (BGM) */}
+              {!vis.bgm ? (
+                <div className="h-5 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]">
+                  <span className="truncate">Baris Musik Latar disembunyikan</span>
+                  {onToggleTrackVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleTrackVisibility('bgm')}
+                      className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+                    >
+                      Tampilkan
+                    </button>
+                  )}
+                </div>
+              ) : (
               <div className="flex h-7">
                 <button
                   type="button"
@@ -1175,6 +1354,7 @@ export function TimelineWorkbench({
                   </span>
                 </button>
               </div>
+              )}
             </div>
           </div>
           </div>
