@@ -40,6 +40,7 @@ import {
   validateEditingPlan,
 } from './utils/formatters';
 import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
+import { extractCompactSpeechAudio } from './utils/audioExtractor';
 import { createManualEditingPlan } from './utils/manualStarterPlan';
 import { playbackBus } from './utils/playbackBus';
 
@@ -728,18 +729,30 @@ export default function App() {
         const isFinal = end >= file.size;
         const slice = file.slice(offset, end);
 
-        const binRes = await fetch('/api/gemini-upload-binary', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            Accept: 'application/json',
-            'X-Upload-Token': fallbackSession.uploadToken,
-            'X-Upload-Offset': String(offset),
-            'X-Upload-Final': isFinal ? 'true' : 'false',
-          },
-          body: slice,
-        });
+        let binRes: Response | null = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 1200));
+          }
+          binRes = await fetch('/api/gemini-upload-binary', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              Accept: 'application/json',
+              'X-Upload-Token': fallbackSession.uploadToken,
+              'X-Upload-Offset': String(offset),
+              'X-Upload-Final': isFinal ? 'true' : 'false',
+            },
+            body: slice,
+          });
+          if (binRes.status !== 502 && binRes.status !== 503) {
+            break;
+          }
+        }
+        if (!binRes) {
+          throw new Error('Gagal mengunggah potongan media ke server.');
+        }
 
         if (offset === 0 && (binRes.status === 404 || binRes.status === 405)) {
           binarySupported = false;
@@ -1024,13 +1037,9 @@ export default function App() {
 
     setErrorMsg(null);
     setIsExtractingCaptions(true);
-    setExtractCaptionStatus('Mengunggah media...');
+    setExtractCaptionStatus('Mengekstrak track audio...');
 
     try {
-      const fileToAnalyze = proxyFileForAnalysis || videoFile;
-      const uploaded = await uploadVideoToGeminiResumable(fileToAnalyze, setExtractCaptionStatus);
-      setExtractCaptionStatus('Mengekstrak ucapan...');
-
       const currentPlan = planRef.current;
       const existingSegmentsPayload =
         target === 'timeline' && currentPlan
@@ -1042,15 +1051,35 @@ export default function App() {
             }))
           : undefined;
 
-      const res = await fetchApiJson(
-        '/api/extract-captions',
-        {
+      const speechAudio = await extractCompactSpeechAudio(videoFile);
+      let extractBody: Record<string, unknown>;
+
+      if (speechAudio && speechAudio.canInline) {
+        setExtractCaptionStatus('Mengunggah audio ringkas...');
+        const audioBase64 = await blobToBase64(speechAudio.file);
+        setExtractCaptionStatus('Mengekstrak ucapan...');
+        extractBody = {
+          audio_base64: audioBase64,
+          mime_type: speechAudio.mimeType,
+          duration_sec: videoDuration ?? (speechAudio.durationSec || undefined),
+          existing_segments: existingSegmentsPayload,
+        };
+      } else {
+        const mediaToUpload = speechAudio?.file || proxyFileForAnalysis || videoFile;
+        const uploaded = await uploadVideoToGeminiResumable(mediaToUpload, setExtractCaptionStatus);
+        setExtractCaptionStatus('Mengekstrak ucapan...');
+        extractBody = {
           file_uri: uploaded.fileUri,
           file_name: uploaded.fileName,
           mime_type: uploaded.mimeType,
-          duration_sec: videoDuration ?? undefined,
+          duration_sec: videoDuration ?? (speechAudio?.durationSec || undefined),
           existing_segments: existingSegmentsPayload,
-        },
+        };
+      }
+
+      const res = await fetchApiJson(
+        '/api/extract-captions',
+        extractBody,
         'ekstraksi caption dari footage',
         1
       );

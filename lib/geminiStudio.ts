@@ -1193,17 +1193,24 @@ export async function extractCaptionsFromMedia(body: Record<string, unknown>): P
   const ai = getGeminiClient();
   const fileUriInput = String(body.file_uri || '').trim();
   const fileNameInput = String(body.file_name || '').trim();
-  const mimeTypeInput = String(body.mime_type || 'video/mp4').trim();
+  const audioBase64Input = String(body.audio_base64 || '').trim();
+  const mimeTypeInput = String(body.mime_type || (audioBase64Input ? 'audio/wav' : 'video/mp4')).trim();
   const durationHint = body.duration_sec ? Number(body.duration_sec) : undefined;
   const rawExisting = Array.isArray(body.existing_segments) ? body.existing_segments : [];
 
-  if (!fileUriInput) {
+  if (!audioBase64Input && !fileUriInput) {
     const err = new Error('File video atau audio belum diunggah untuk ekstraksi caption.');
     (err as unknown as { status: number }).status = 400;
     throw err;
   }
 
-  const safeUri = assertValidGeminiFileUri(fileUriInput);
+  if (audioBase64Input.length > 4_800_000) {
+    const err = new Error('Ukuran audio terlalu besar untuk pengiriman langsung.');
+    (err as unknown as { status: number }).status = 413;
+    throw err;
+  }
+
+  const safeUri = fileUriInput ? assertValidGeminiFileUri(fileUriInput) : '';
   const cleanupFileName = fileNameInput ? assertValidGeminiFileName(fileNameInput) : null;
 
   const existingSegments = rawExisting.slice(0, 80).map((item, idx) => {
@@ -1234,13 +1241,22 @@ export async function extractCaptionsFromMedia(body: Record<string, unknown>): P
     .filter(Boolean)
     .join('\n\n');
 
+  const mediaPart: Record<string, unknown> = audioBase64Input
+    ? {
+        inlineData: {
+          data: audioBase64Input,
+          mimeType: normalizeMediaMimeType(mimeTypeInput),
+        },
+      }
+    : {
+        fileData: {
+          fileUri: safeUri,
+          mimeType: normalizeMediaMimeType(mimeTypeInput),
+        },
+      };
+
   const parts: Array<Record<string, unknown>> = [
-    {
-      fileData: {
-        fileUri: safeUri,
-        mimeType: normalizeMediaMimeType(mimeTypeInput),
-      },
-    },
+    mediaPart,
     { text: promptParts },
   ];
 
