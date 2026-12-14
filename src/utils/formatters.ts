@@ -7,6 +7,7 @@ import {
   type EditingPlan,
   type EditSegment,
   type TrackTimingWindow,
+  type VideoClip,
 } from '../types/editor';
 
 export function formatTimecode(seconds: number): string {
@@ -79,9 +80,156 @@ export function normalizeTrackTiming(
   segDuration: number
 ): TrackTimingWindow | undefined {
   if (!timing) return undefined;
+  if (typeof timing.timeline_start_sec === 'number' && Number.isFinite(timing.timeline_start_sec)) {
+    return {
+      offset_sec: Number.isFinite(timing.offset_sec) ? Number(Math.max(0, timing.offset_sec).toFixed(2)) : 0,
+      duration_sec: Math.max(
+        MIN_TRACK_ITEM_DURATION,
+        Number((Number.isFinite(timing.duration_sec) ? timing.duration_sec : segDuration).toFixed(2))
+      ),
+      timeline_start_sec: Math.max(0, Number(timing.timeline_start_sec.toFixed(2))),
+    };
+  }
   const clamped = clampTrackTiming(timing, segDuration);
   if (!clamped.isTrimmed) return undefined;
   return { offset_sec: clamped.offset, duration_sec: clamped.duration };
+}
+
+export function resolveGlobalTrackRange(
+  seg: EditSegment,
+  timing: TrackTimingWindow | undefined
+): { start: number; end: number; duration: number; isDetached: boolean; isTrimmed: boolean } {
+  if (timing && typeof timing.timeline_start_sec === 'number' && Number.isFinite(timing.timeline_start_sec)) {
+    const start = Math.max(0, Number(timing.timeline_start_sec.toFixed(2)));
+    const duration = Math.max(
+      MIN_TRACK_ITEM_DURATION,
+      Number((Number.isFinite(timing.duration_sec) ? timing.duration_sec : seg.duration).toFixed(2))
+    );
+    return {
+      start,
+      end: Number((start + duration).toFixed(2)),
+      duration,
+      isDetached: true,
+      isTrimmed: true,
+    };
+  }
+  const win = clampTrackTiming(timing, seg.duration);
+  const start = Number((seg.start_time + win.offset).toFixed(2));
+  return {
+    start,
+    end: Number((start + win.duration).toFixed(2)),
+    duration: win.duration,
+    isDetached: false,
+    isTrimmed: win.isTrimmed,
+  };
+}
+
+export function freezeSubTrackGlobalTiming(
+  seg: EditSegment,
+  timing: TrackTimingWindow | undefined
+): TrackTimingWindow {
+  const g = resolveGlobalTrackRange(seg, timing);
+  return {
+    offset_sec: 0,
+    duration_sec: g.duration,
+    timeline_start_sec: g.start,
+  };
+}
+
+export function getEffectiveVideoClips(
+  plan: EditingPlan | null,
+  fallbackDuration?: number | null
+): VideoClip[] {
+  if (Array.isArray(plan?.video_clips)) {
+    return plan.video_clips;
+  }
+  const segMax =
+    plan && plan.segments.length > 0
+      ? Math.max(...plan.segments.map((s) => s.end_time))
+      : 0;
+  const dur = Math.max(
+    1,
+    Number(((fallbackDuration && fallbackDuration > 0 ? fallbackDuration : 0) || plan?.total_duration_sec || segMax || 18).toFixed(2))
+  );
+  return [
+    {
+      clip_id: 1,
+      timeline_start: 0,
+      duration: dur,
+      source_start: 0,
+      source_end: dur,
+      playback_rate: 1,
+      muted: false,
+      label: 'Footage #1',
+    },
+  ];
+}
+
+export function findFootageClipAtTime(clips: VideoClip[], t: number): VideoClip | null {
+  if (clips.length === 0) return null;
+  for (let i = 0; i < clips.length; i++) {
+    const c = clips[i];
+    const start = c.timeline_start;
+    const end = start + c.duration;
+    if (t >= start - 0.001 && t < end - 0.0005) {
+      return c;
+    }
+  }
+  const last = clips[clips.length - 1];
+  const lastEnd = last.timeline_start + last.duration;
+  if (Math.abs(t - lastEnd) <= 0.02 && t >= last.timeline_start) {
+    return last;
+  }
+  return null;
+}
+
+export function computePlanTotalDuration(
+  plan: EditingPlan | null,
+  videoClipsOverride?: VideoClip[]
+): number {
+  if (!plan) return 18;
+  let maxEnd = 1;
+  for (const seg of plan.segments) {
+    if (seg.end_time > maxEnd) maxEnd = seg.end_time;
+    const cap = resolveGlobalTrackRange(seg, seg.caption.timing);
+    if (seg.caption.text.trim() && cap.end > maxEnd) maxEnd = cap.end;
+    const mot = resolveGlobalTrackRange(seg, seg.camera_motion.timing);
+    if (mot.end > maxEnd) maxEnd = mot.end;
+    const br = resolveGlobalTrackRange(seg, seg.b_roll.timing);
+    if (seg.b_roll.needed && br.end > maxEnd) maxEnd = br.end;
+    const sf = resolveGlobalTrackRange(seg, seg.sfx.timing);
+    if (seg.sfx.type !== 'none' && sf.end > maxEnd) maxEnd = sf.end;
+  }
+  const clips = videoClipsOverride ?? plan.video_clips ?? [];
+  for (const clip of clips) {
+    const end = clip.timeline_start + clip.duration;
+    if (end > maxEnd) maxEnd = end;
+  }
+  return Number(maxEnd.toFixed(2));
+}
+
+export function findActiveTrackSegmentAtTime(
+  plan: EditingPlan | null,
+  track: 'caption' | 'motion' | 'broll',
+  t: number
+): { seg: EditSegment; range: ReturnType<typeof resolveGlobalTrackRange> } | null {
+  if (!plan || plan.segments.length === 0) return null;
+  for (let i = 0; i < plan.segments.length; i++) {
+    const seg = plan.segments[i];
+    if (track === 'caption' && !seg.caption.text.trim()) continue;
+    if (track === 'broll' && !seg.b_roll.needed) continue;
+    const timing =
+      track === 'caption'
+        ? seg.caption.timing
+        : track === 'motion'
+        ? seg.camera_motion.timing
+        : seg.b_roll.timing;
+    const range = resolveGlobalTrackRange(seg, timing);
+    if (t >= range.start - 0.001 && t <= range.end + 0.001) {
+      return { seg, range };
+    }
+  }
+  return null;
 }
 
 export function computeOverlayRectPct(
@@ -136,10 +284,53 @@ export function computeOverlayRectPct(
   return { leftPct, topPct, widthPct, heightPct, opacity };
 }
 
-export function recalculateSegmentTimeline(rawSegments: EditSegment[]): {
+export function recalculateSegmentTimeline(
+  rawSegments: EditSegment[],
+  options?: { preserveStartTimes?: boolean }
+): {
   segments: EditSegment[];
   totalDuration: number;
 } {
+  if (options?.preserveStartTimes) {
+    const sorted = [...rawSegments].sort((a, b) => a.start_time - b.start_time);
+    let maxEnd = 0;
+    const segments = sorted.map((seg, index) => {
+      const safeDuration = Number(
+        Math.min(12, Math.max(0.5, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
+      );
+      const startTime = Number(Math.max(0, Number.isFinite(seg.start_time) ? seg.start_time : 0).toFixed(2));
+      const endTime = Number((startTime + safeDuration).toFixed(2));
+      if (endTime > maxEnd) maxEnd = endTime;
+      return {
+        ...seg,
+        segment_id: index + 1,
+        start_time: startTime,
+        end_time: endTime,
+        duration: safeDuration,
+        caption: {
+          ...seg.caption,
+          timing: normalizeTrackTiming(seg.caption.timing, safeDuration),
+        },
+        camera_motion: {
+          ...seg.camera_motion,
+          timing: normalizeTrackTiming(seg.camera_motion.timing, safeDuration),
+        },
+        b_roll: {
+          ...seg.b_roll,
+          timing: normalizeTrackTiming(seg.b_roll.timing, safeDuration),
+        },
+        sfx: {
+          ...seg.sfx,
+          timing: normalizeTrackTiming(seg.sfx.timing, safeDuration),
+        },
+      };
+    });
+    return {
+      segments,
+      totalDuration: Number(Math.max(1, maxEnd).toFixed(2)),
+    };
+  }
+
   let cursor = 0;
   const segments = rawSegments.map((seg, index) => {
     const safeDuration = Number(
@@ -382,14 +573,46 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
     };
   });
 
-  const { segments, totalDuration } = recalculateSegmentTimeline(normalizedSegments);
+  const hasExplicitGaps = normalizedSegments.some((s, i) => {
+    if (i === 0) return s.start_time > 0.05;
+    const prevEnd = Number((normalizedSegments[i - 1].start_time + normalizedSegments[i - 1].duration).toFixed(2));
+    return Math.abs(s.start_time - prevEnd) > 0.05;
+  });
+  const { segments } = recalculateSegmentTimeline(normalizedSegments, {
+    preserveStartTimes: hasExplicitGaps,
+  });
+
+  const normalizedClips: VideoClip[] | undefined = Array.isArray(parsed.video_clips)
+    ? parsed.video_clips
+        .filter((c) => c && typeof c === 'object')
+        .map((c, idx) => {
+          const sourceStart = Math.max(0, Number(c.source_start ?? 0));
+          const duration = Math.max(0.3, Number(c.duration ?? 3));
+          const rate = typeof c.playback_rate === 'number' && c.playback_rate > 0 ? c.playback_rate : 1;
+          const sourceEnd =
+            typeof c.source_end === 'number' && c.source_end > sourceStart
+              ? Number(c.source_end)
+              : Number((sourceStart + duration * rate).toFixed(2));
+          return {
+            clip_id: Number(c.clip_id ?? idx + 1),
+            timeline_start: Math.max(0, Number(c.timeline_start ?? 0)),
+            duration: Number(duration.toFixed(2)),
+            source_start: Number(sourceStart.toFixed(2)),
+            source_end: Number(sourceEnd.toFixed(2)),
+            playback_rate: rate,
+            muted: Boolean(c.muted),
+            label: typeof c.label === 'string' ? c.label : `Footage #${idx + 1}`,
+          };
+        })
+    : undefined;
+
   const styleId = String(parsed.selected_style || 'raymond_explainer');
   const preset = STYLE_PRESETS.find((p) => p.id === styleId);
 
-  return {
+  const draftPlan: EditingPlan = {
     selected_style: styleId,
     video_summary: String(parsed.video_summary || 'Rencana editing hasil impor JSON.'),
-    total_duration_sec: totalDuration,
+    total_duration_sec: Number(parsed.total_duration_sec || 1),
     style_profile: parsed.style_profile || {
       font_style: 'Editorial Bold Sans',
       primary_color: '#FFFFFF',
@@ -397,7 +620,13 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
       pacing_rhythm: preset?.pacing || '2.5–3.5 detik / potong',
     },
     segments,
+    video_clips: normalizedClips,
     color_filter: parsed.color_filter,
     audio_mix: parsed.audio_mix,
+  };
+
+  return {
+    ...draftPlan,
+    total_duration_sec: computePlanTotalDuration(draftPlan),
   };
 }

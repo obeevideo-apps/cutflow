@@ -38,19 +38,27 @@ export interface ColorFilterConfig {
   saturate: number;   // 0 - 160 (%)
 }
 
+export interface BgmTimingConfig {
+  start_sec: number;
+  duration_sec: number;
+  trim_start_sec?: number;
+}
+
 export interface AudioMixConfig {
   voiceVolume: number; // 0 - 1
   bgmVolume: number;   // 0 - 1
   sfxVolume: number;   // 0 - 1
   bgmName?: string;
+  bgmTiming?: BgmTimingConfig;
   autoDucking?: boolean;
 }
 
-export type ToggleableTrackKey = 'caption' | 'motion' | 'broll' | 'sfx' | 'bgm';
+export type ToggleableTrackKey = 'footage' | 'caption' | 'motion' | 'broll' | 'sfx' | 'bgm';
 
 export type TrackVisibilityMap = Record<ToggleableTrackKey, boolean>;
 
 export const DEFAULT_TRACK_VISIBILITY: TrackVisibilityMap = {
+  footage: true,
   caption: true,
   motion: true,
   broll: true,
@@ -126,6 +134,19 @@ export interface BRollMotionGraphic {
 export interface TrackTimingWindow {
   offset_sec: number;
   duration_sec: number;
+  /** Optional absolute start time on the global timeline (0 .. totalDuration) for segment-independent placement */
+  timeline_start_sec?: number;
+}
+
+export interface VideoClip {
+  clip_id: number;
+  timeline_start: number;
+  duration: number;
+  source_start: number;
+  source_end: number;
+  playback_rate?: number;
+  muted?: boolean;
+  label?: string;
 }
 
 export type BRollDisplayMode = 'fullscreen' | 'overlay';
@@ -228,6 +249,7 @@ export interface EditingPlan {
   total_duration_sec: number;
   style_profile: StyleProfile;
   segments: EditSegment[];
+  video_clips?: VideoClip[];
   color_filter?: ColorFilterConfig;
   audio_mix?: AudioMixConfig;
 }

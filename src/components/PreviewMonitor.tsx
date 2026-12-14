@@ -25,8 +25,13 @@ import {
   buildCssFilterString,
   clampTrackTiming,
   computeOverlayRectPct,
+  computePlanTotalDuration,
+  findActiveTrackSegmentAtTime,
+  findFootageClipAtTime,
   formatFileSize,
   formatTimecode,
+  getEffectiveVideoClips,
+  resolveGlobalTrackRange,
 } from '../utils/formatters';
 import { playSfxCue } from '../utils/sfxEngine';
 import { playbackBus } from '../utils/playbackBus';
@@ -87,11 +92,12 @@ function applyMotionTransform(
   glitchOverlay: HTMLDivElement | null,
   flashOverlay: HTMLDivElement | null,
   seg: EditSegment | null,
+  motionSeg: EditSegment | null,
   t: number,
   motionEnabled = true
 ) {
   if (!el) return;
-  if (!seg || !motionEnabled) {
+  if ((!seg && !motionSeg) || !motionEnabled) {
     el.style.transform = 'translate3d(0, 0, 0) scale(1)';
     el.style.opacity = '1';
     if (glitchOverlay) glitchOverlay.style.opacity = '0';
@@ -99,14 +105,19 @@ function applyMotionTransform(
     return;
   }
 
-  const segElapsed = Math.max(0, t - seg.start_time);
-  const motionWin = clampTrackTiming(seg.camera_motion.timing, seg.duration);
-  const motionActiveNow =
-    segElapsed >= motionWin.offset - 0.001 && segElapsed <= motionWin.end + 0.001;
-  const motionElapsed = motionActiveNow ? Math.max(0, segElapsed - motionWin.offset) : 0;
-  const progress = Math.min(1, motionElapsed / Math.max(motionWin.duration, 0.2));
+  const activeMotSeg = motionSeg;
+  const motionWin = activeMotSeg
+    ? resolveGlobalTrackRange(activeMotSeg, activeMotSeg.camera_motion.timing)
+    : null;
+  const motionActiveNow = Boolean(
+    activeMotSeg && motionWin && t >= motionWin.start - 0.001 && t <= motionWin.end + 0.001
+  );
+  const motionElapsed = motionActiveNow && motionWin ? Math.max(0, t - motionWin.start) : 0;
+  const progress = motionWin ? Math.min(1, motionElapsed / Math.max(motionWin.duration, 0.2)) : 0;
   const easeOut = 1 - Math.pow(1 - progress, 3);
-  const intensity = Math.min(1, Math.max(0.2, seg.camera_motion.intensity));
+  const intensity = activeMotSeg
+    ? Math.min(1, Math.max(0.2, activeMotSeg.camera_motion.intensity))
+    : 0.5;
 
   let scale = 1;
   let tx = 0;
@@ -116,8 +127,8 @@ function applyMotionTransform(
   let layerOpacity = 1;
   let flashOpacity = 0;
 
-  if (motionActiveNow) {
-    switch (seg.camera_motion.type) {
+  if (motionActiveNow && activeMotSeg) {
+    switch (activeMotSeg.camera_motion.type) {
       case 'zoom_in':
         scale = 1 + 0.14 * intensity * easeOut;
         break;
@@ -144,9 +155,10 @@ function applyMotionTransform(
     }
   }
 
-  // CapCut-style entry transitions (first 0.26s)
+  // CapCut-style entry transitions (first 0.26s of segment)
+  const segElapsed = seg ? Math.max(0, t - seg.start_time) : 999;
   const trDur = 0.26;
-  if (seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
+  if (seg && seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
     const tProg = Math.min(1, Math.max(0, segElapsed / trDur));
     const tEase = 1 - Math.pow(1 - tProg, 3);
     switch (seg.transition) {
@@ -227,6 +239,11 @@ export function PreviewMonitor({
   const onActiveSegmentChangeRef = useRef(onActiveSegmentChange);
   onActiveSegmentChangeRef.current = onActiveSegmentChange;
   const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
+  const liveCapSegIdRef = useRef<number | null>(null);
+  const liveBrollSegIdRef = useRef<number | null>(null);
+  const [liveCaptionSegId, setLiveCaptionSegId] = useState<number | null>(null);
+  const [liveBrollSegId, setLiveBrollSegId] = useState<number | null>(null);
+  const activeFootageClipIdRef = useRef<number | null>(null);
   const triggeredSfxSegIdsRef = useRef<Set<number>>(new Set());
   const isScrubbingRef = useRef(false);
   const virtualTimeRef = useRef(0);
@@ -249,6 +266,8 @@ export function PreviewMonitor({
   const [brollImgError, setBrollImgError] = useState(false);
   const [videoRes, setVideoRes] = useState<{ w: number; h: number } | null>(null);
   const [detectedDuration, setDetectedDuration] = useState<number>(18);
+  const detectedDurationRef = useRef<number>(18);
+  detectedDurationRef.current = detectedDuration;
 
   // Preview quality & compressed proxy state (original footage is ALWAYS preserved for final render)
   const [previewQuality, setPreviewQuality] = useState<'original' | ProxyPreset>('original');
@@ -268,7 +287,7 @@ export function PreviewMonitor({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [renderedResult, setRenderedResult] = useState<RenderResult | null>(null);
 
-  const totalDuration = plan?.total_duration_sec || detectedDuration || 18;
+  const totalDuration = plan ? computePlanTotalDuration(plan) : detectedDuration || 18;
   const totalDurationRef = useRef(totalDuration);
   totalDurationRef.current = totalDuration;
 
@@ -330,16 +349,17 @@ export function PreviewMonitor({
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
 
-  // Direct 60fps Canvas & DOM timing updater (handles B-Roll Overlay/PIP, trimmed tracks, Motion Graphics & Captions)
-  const applyVisualTimingsToDom = (seg: EditSegment | null, t: number) => {
+  // Direct 60fps Canvas & DOM timing updater (resolves independent Captions, Motion, B-Roll & Footage tracks)
+  const applyVisualTimingsToDom = (t: number) => {
     const canvas = mgCanvasRef.current;
     const customLayer = customBrollLayerRef.current;
     const demoBroll = demoBrollRef.current;
     const captionLayer = captionLayerRef.current;
     const bannerEl = brollCueBannerRef.current;
     const mainVideo = videoRef.current;
+    const currentPlan = planRef.current;
 
-    if (!seg) {
+    if (!currentPlan) {
       if (canvas) {
         canvas.style.opacity = '0';
         canvas.style.pointerEvents = 'none';
@@ -357,42 +377,53 @@ export function PreviewMonitor({
         bannerEl.style.opacity = '0';
         bannerEl.style.pointerEvents = 'none';
       }
-      if (mainVideo) mainVideo.style.opacity = '1';
+      if (mainVideo) mainVideo.style.opacity = trackVisibilityRef.current.footage ? '1' : '0';
       return;
     }
 
-    const segElapsed = Math.max(0, t - seg.start_time);
-    const brollWin = clampTrackTiming(seg.b_roll.timing, seg.duration);
-    const captionWin = clampTrackTiming(seg.caption.timing, seg.duration);
-
     const vis = trackVisibilityRef.current;
-    const brollActiveNow = Boolean(
-      vis.broll &&
-        showBrollPreviewRef.current &&
-        seg.b_roll.needed &&
-        segElapsed >= brollWin.offset - 0.001 &&
-        segElapsed <= brollWin.end + 0.001
-    );
-    const captionActiveNow = Boolean(
-      vis.caption &&
-        segElapsed >= captionWin.offset - 0.001 &&
-        segElapsed <= captionWin.end + 0.001
-    );
-    const isOverlayMode = Boolean(brollActiveNow && seg.b_roll.overlay?.mode === 'overlay');
-    const attached = brollAssetsRef.current[seg.segment_id];
-    const hasMg = Boolean(brollActiveNow && !attached && hasActiveMotionGraphic(seg));
+    const capMatch = findActiveTrackSegmentAtTime(currentPlan, 'caption', t);
+    const brollMatch = findActiveTrackSegmentAtTime(currentPlan, 'broll', t);
+    const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
+    const activeClip = findFootageClipAtTime(clips, t);
+    const footageVisibleNow = Boolean(vis.footage && activeClip);
+
+    const nextCapId = capMatch?.seg.segment_id ?? null;
+    if (nextCapId !== liveCapSegIdRef.current) {
+      liveCapSegIdRef.current = nextCapId;
+      setLiveCaptionSegId(nextCapId);
+    }
+    const nextBrollId = brollMatch?.seg.segment_id ?? null;
+    if (nextBrollId !== liveBrollSegIdRef.current) {
+      liveBrollSegIdRef.current = nextBrollId;
+      setLiveBrollSegId(nextBrollId);
+    }
+
+    const brollSeg = brollMatch?.seg ?? null;
+    const brollRange = brollMatch?.range ?? null;
+    const brollActiveNow = Boolean(vis.broll && showBrollPreviewRef.current && brollSeg);
+    const captionActiveNow = Boolean(vis.caption && capMatch);
+
+    const isOverlayMode = Boolean(brollActiveNow && brollSeg?.b_roll.overlay?.mode === 'overlay');
+    const attached = brollSeg ? brollAssetsRef.current[brollSeg.segment_id] : undefined;
+    const hasMg = Boolean(brollActiveNow && brollSeg && !attached && hasActiveMotionGraphic(brollSeg));
     const hasStockDemo = Boolean(
       !playbackVideoUrlRef.current &&
         brollActiveNow &&
+        brollSeg &&
         !attached &&
         !hasMg &&
-        seg.b_roll.stock_search_query_en.trim().length > 0
+        brollSeg.b_roll.stock_search_query_en.trim().length > 0
     );
 
-    const rect = computeOverlayRectPct(aspectModeRef.current, seg.b_roll.overlay);
+    const rect = computeOverlayRectPct(aspectModeRef.current, brollSeg?.b_roll.overlay);
 
     if (mainVideo) {
-      mainVideo.style.opacity = brollActiveNow && attached && !isOverlayMode ? '0' : '1';
+      if (!footageVisibleNow) {
+        mainVideo.style.opacity = '0';
+      } else {
+        mainVideo.style.opacity = brollActiveNow && attached && !isOverlayMode ? '0' : '1';
+      }
     }
 
     if (customLayer) {
@@ -423,14 +454,17 @@ export function PreviewMonitor({
 
     if (bannerEl) {
       const showBanner = Boolean(
-        brollActiveNow && !hasMg && (attached || seg.b_roll.stock_search_query_en.trim().length > 0)
+        brollActiveNow &&
+          brollSeg &&
+          !hasMg &&
+          (attached || brollSeg.b_roll.stock_search_query_en.trim().length > 0)
       );
       bannerEl.style.opacity = showBanner ? '1' : '0';
       bannerEl.style.pointerEvents = showBanner ? 'auto' : 'none';
     }
 
     if (canvas) {
-      if (!hasMg) {
+      if (!hasMg || !brollSeg || !brollRange) {
         canvas.style.opacity = '0';
         canvas.style.pointerEvents = 'none';
         return;
@@ -474,16 +508,30 @@ export function PreviewMonitor({
       if (!ctx) return;
       ctx.clearRect(0, 0, targetW, targetH);
 
-      const currentPlan = planRef.current;
       const preset = STYLE_PRESETS.find((p) => p.id === currentPlan?.selected_style);
       const accent = currentPlan?.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
-      const rawElapsed = Math.max(0, segElapsed - brollWin.offset);
+      const rawElapsed = Math.max(0, t - brollRange.start);
       const mgElapsed = isPlayingRef.current ? rawElapsed : Math.max(rawElapsed, 0.95);
 
-      drawMotionGraphicBRoll(ctx, seg, mgElapsed, targetW, targetH, accent, isOverlayMode);
+      drawMotionGraphicBRoll(ctx, brollSeg, mgElapsed, targetW, targetH, accent, isOverlayMode);
       canvas.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
       canvas.style.pointerEvents = 'auto';
     }
+  };
+
+  const resolveBgmState = (t: number) => {
+    const timing = audioMixRef.current?.bgmTiming;
+    if (!timing) {
+      return { active: true, offsetSec: t };
+    }
+    const start = Math.max(0, timing.start_sec);
+    const dur = Math.max(0.3, timing.duration_sec);
+    const trimStart = Math.max(0, timing.trim_start_sec ?? 0);
+    const active = t >= start - 0.01 && t <= start + dur + 0.01;
+    return {
+      active,
+      offsetSec: Math.max(0, t - start) + trimStart,
+    };
   };
 
   // Keep activeSegIdRef aligned when user selects a segment while paused
@@ -493,56 +541,71 @@ export function PreviewMonitor({
     }
   }, [activeSegment?.segment_id, isPlaying]);
 
-  // Explicit imperative seek (ONLY runs when user clicks timeline, step buttons, or reset)
+  // Explicit imperative seek (runs when user scrubs timeline ruler, playhead, or clicks segment)
   useEffect(() => {
     if (!seekRequest) return;
     triggeredSfxSegIdsRef.current.clear();
     const clamped = Math.max(0, Math.min(totalDurationRef.current, seekRequest.time));
     virtualTimeRef.current = clamped;
+    const currentPlan = planRef.current;
+    const seg = findSegmentAtTime(currentPlan, clamped);
+    const motionSeg = findActiveTrackSegmentAtTime(currentPlan, 'motion', clamped)?.seg ?? null;
+    const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
+    const clip = findFootageClipAtTime(clips, clamped);
+    activeFootageClipIdRef.current = clip?.clip_id ?? null;
+
     const video = videoRef.current;
     if (video && playbackVideoUrl) {
-      try {
-        video.currentTime = clamped;
-      } catch {
-        // Ignore if metadata not yet loaded
-      }
-      if (isPlayingRef.current && video.paused && !video.ended) {
-        video.play().catch(() => {});
+      if (clip && trackVisibilityRef.current.footage) {
+        const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
+        const targetSourceTime = clip.source_start + Math.max(0, clamped - clip.timeline_start) * rate;
+        try {
+          video.currentTime = targetSourceTime;
+        } catch {
+          // Ignore if metadata not yet loaded
+        }
+        video.muted = Boolean(clip.muted);
+        if (video.readyState >= 1 && Math.abs(video.playbackRate - rate) > 0.01) {
+          try {
+            video.playbackRate = rate;
+          } catch {
+            // Ignore unsupported playbackRate
+          }
+        }
+        if (isPlayingRef.current && video.paused && !video.ended) {
+          video.play().catch(() => {});
+        }
+      } else if (!video.paused) {
+        video.pause();
       }
     }
     updateTimeDom(clamped);
-    const seg = findSegmentAtTime(planRef.current, clamped);
-    if (video && video.readyState >= 1) {
-      const rawRate =
-        seg && typeof seg.playback_rate === 'number' && Number.isFinite(seg.playback_rate) && seg.playback_rate > 0
-          ? seg.playback_rate
-          : 1;
-      const rate = Math.min(4, Math.max(0.25, rawRate));
-      if (Math.abs(video.playbackRate - rate) > 0.01) {
-        try {
-          video.playbackRate = rate;
-        } catch {
-          // Ignore unsupported playbackRate values
-        }
-      }
-    }
+
     const bgmEl = bgmAudioRef.current;
     if (bgmEl && bgmUrl) {
+      const bgmState = resolveBgmState(clamped);
       try {
-        bgmEl.currentTime = clamped % Math.max(1, bgmEl.duration || 60);
+        bgmEl.currentTime = bgmState.offsetSec % Math.max(1, bgmEl.duration || 60);
       } catch {
         // Ignore if BGM metadata not yet loaded
       }
+      if (isPlayingRef.current && trackVisibilityRef.current.bgm && bgmState.active) {
+        bgmEl.play().catch(() => {});
+      } else {
+        bgmEl.pause();
+      }
     }
+
     applyMotionTransform(
       motionLayerRef.current,
       glitchOverlayRef.current,
       flashOverlayRef.current,
       seg,
+      motionSeg,
       clamped,
       trackVisibilityRef.current.motion
     );
-    applyVisualTimingsToDom(seg, clamped);
+    applyVisualTimingsToDom(clamped);
     if (seg && seg.segment_id !== activeSegIdRef.current) {
       activeSegIdRef.current = seg.segment_id;
       onActiveSegmentChangeRef.current(seg.segment_id);
@@ -554,18 +617,23 @@ export function PreviewMonitor({
     const video = videoRef.current;
     if (!video || !playbackVideoUrl) return;
     if (isPlaying) {
-      lastPlayAttemptRef.current = performance.now();
-      video.play().catch((err: unknown) => {
-        const errName = err instanceof DOMException ? err.name : '';
-        // Ignore transient AbortError when play() overlaps with seek/metadata updates
-        if (errName === 'AbortError' || !isPlayingRef.current) return;
-        onPlayStateChangeRef.current(false);
-      });
+      const currentPlan = planRef.current;
+      const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
+      const clip = findFootageClipAtTime(clips, virtualTimeRef.current);
+      if (clip && tv.footage) {
+        lastPlayAttemptRef.current = performance.now();
+        video.muted = Boolean(clip.muted);
+        video.play().catch((err: unknown) => {
+          const errName = err instanceof DOMException ? err.name : '';
+          if (errName === 'AbortError' || !isPlayingRef.current) return;
+          onPlayStateChangeRef.current(false);
+        });
+      }
     } else {
       video.pause();
       triggeredSfxSegIdsRef.current.clear();
     }
-  }, [isPlaying, playbackVideoUrl]);
+  }, [isPlaying, playbackVideoUrl, tv.footage]);
 
   // Sync voice & BGM audio volumes + Auto-Ducking when speaking/SFX is active
   useEffect(() => {
@@ -590,15 +658,20 @@ export function PreviewMonitor({
   useEffect(() => {
     const bgmEl = bgmAudioRef.current;
     if (!bgmEl || !bgmUrl) return;
-    if (isPlaying && tv.bgm) {
+    const bgmState = resolveBgmState(virtualTimeRef.current);
+    if (isPlaying && tv.bgm && bgmState.active) {
       bgmEl.play().catch(() => {});
     } else {
       bgmEl.pause();
     }
-  }, [isPlaying, bgmUrl, tv.bgm]);
+  }, [isPlaying, bgmUrl, tv.bgm, audioMix?.bgmTiming]);
 
   // Sync attached B-Roll video preview play/pause
-  const attachedBroll = activeSegment ? brollAssets[activeSegment.segment_id] : undefined;
+  const displayBrollSeg =
+    (liveBrollSegId !== null
+      ? plan?.segments.find((s) => s.segment_id === liveBrollSegId)
+      : null) ?? activeSegment;
+  const attachedBroll = displayBrollSeg ? brollAssets[displayBrollSeg.segment_id] : undefined;
   useEffect(() => {
     const bVid = brollVideoRef.current;
     if (!bVid || !attachedBroll || attachedBroll.kind !== 'video') return;
@@ -613,10 +686,9 @@ export function PreviewMonitor({
     } else {
       bVid.pause();
     }
-  }, [isPlaying, attachedBroll, activeSegment?.segment_id, tv.broll, showBrollPreview]);
+  }, [isPlaying, attachedBroll, displayBrollSeg?.segment_id, tv.broll, showBrollPreview]);
 
   // Single stable 60fps GPU loop: ZERO React re-renders per frame!
-  // Only triggers React state update once every 2–4 seconds when entering a new segment.
   useEffect(() => {
     if (!isPlaying) return;
 
@@ -624,92 +696,134 @@ export function PreviewMonitor({
     let lastNow = performance.now();
 
     const tick = (now: number) => {
-      const video = videoRef.current;
-      let t: number;
+      const dt = Math.max(0, Math.min(0.1, (now - lastNow) / 1000));
+      lastNow = now;
 
-      if (video && playbackVideoUrl) {
-        if (video.ended) {
-          updateTimeDom(totalDurationRef.current);
-          onPlayStateChangeRef.current(false);
-          return;
-        }
-        // Recover cleanly if browser temporarily paused <video> during segment/rate/overlay transition
-        if (video.paused && video.readyState >= 2 && now - lastPlayAttemptRef.current > 180) {
-          lastPlayAttemptRef.current = now;
-          video.play().catch(() => {});
-        }
-        t = video.currentTime;
-        virtualTimeRef.current = t;
-      } else {
-        const dt = Math.max(0, Math.min(0.1, (now - lastNow) / 1000));
-        lastNow = now;
-        t = virtualTimeRef.current + dt;
-        if (t >= totalDurationRef.current) {
-          virtualTimeRef.current = totalDurationRef.current;
-          updateTimeDom(totalDurationRef.current);
-          onPlayStateChangeRef.current(false);
-          return;
-        }
-        virtualTimeRef.current = t;
-      }
-
-      // Direct DOM updates (scrubber, timecodes, timeline playhead, GPU transform, motion graphic canvas)
-      updateTimeDom(t);
       const currentPlan = planRef.current;
-      const seg = findSegmentAtTime(currentPlan, t);
-      if (video && seg && video.readyState >= 1) {
-        const rawRate =
-          typeof seg.playback_rate === 'number' && Number.isFinite(seg.playback_rate) && seg.playback_rate > 0
-            ? seg.playback_rate
-            : 1;
-        const rate = Math.min(4, Math.max(0.25, rawRate));
-        if (Math.abs(video.playbackRate - rate) > 0.01) {
-          try {
-            video.playbackRate = rate;
-          } catch {
-            // Ignore unsupported playbackRate values
+      const dur = totalDurationRef.current;
+      const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || dur);
+      const video = videoRef.current;
+      let t = virtualTimeRef.current;
+
+      if (video && playbackVideoUrl && trackVisibilityRef.current.footage) {
+        const clip = findFootageClipAtTime(clips, t);
+        if (clip) {
+          const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
+          const expectedSrc = clip.source_start + Math.max(0, t - clip.timeline_start) * rate;
+          const switchedClip = activeFootageClipIdRef.current !== clip.clip_id;
+          activeFootageClipIdRef.current = clip.clip_id;
+
+          if (video.muted !== Boolean(clip.muted)) {
+            video.muted = Boolean(clip.muted);
           }
+          if (video.readyState >= 1 && Math.abs(video.playbackRate - rate) > 0.01) {
+            try {
+              video.playbackRate = rate;
+            } catch {
+              // Ignore
+            }
+          }
+
+          if (switchedClip || Math.abs(video.currentTime - expectedSrc) > 0.35) {
+            try {
+              video.currentTime = expectedSrc;
+            } catch {
+              // Ignore
+            }
+          }
+
+          if (video.paused && !video.ended && video.readyState >= 2 && now - lastPlayAttemptRef.current > 180) {
+            lastPlayAttemptRef.current = now;
+            video.play().catch(() => {});
+          }
+
+          if (video.readyState >= 2 && !video.paused && !video.seeking && !switchedClip) {
+            const derivedT = clip.timeline_start + (video.currentTime - clip.source_start) / rate;
+            t = Math.abs(derivedT - t) < 0.3 ? derivedT : t + dt;
+          } else {
+            t += dt;
+          }
+        } else {
+          activeFootageClipIdRef.current = null;
+          if (!video.paused) {
+            video.pause();
+          }
+          t += dt;
+        }
+      } else {
+        if (video && !video.paused) {
+          video.pause();
+        }
+        t += dt;
+      }
+
+      if (t >= dur) {
+        virtualTimeRef.current = dur;
+        updateTimeDom(dur);
+        if (video && !video.paused) video.pause();
+        onPlayStateChangeRef.current(false);
+        return;
+      }
+      virtualTimeRef.current = t;
+
+      // Sync BGM playback & trim window
+      const bgmEl = bgmAudioRef.current;
+      if (bgmEl && bgmUrl) {
+        const bgmState = resolveBgmState(t);
+        if (trackVisibilityRef.current.bgm && bgmState.active) {
+          if (bgmEl.paused) {
+            try {
+              bgmEl.currentTime = bgmState.offsetSec % Math.max(1, bgmEl.duration || 60);
+            } catch {
+              // Ignore
+            }
+            bgmEl.play().catch(() => {});
+          }
+        } else if (!bgmEl.paused) {
+          bgmEl.pause();
         }
       }
+
+      updateTimeDom(t);
+      const seg = findSegmentAtTime(currentPlan, t);
+      const motionSeg = findActiveTrackSegmentAtTime(currentPlan, 'motion', t)?.seg ?? null;
       try {
         applyMotionTransform(
           motionLayerRef.current,
           glitchOverlayRef.current,
           flashOverlayRef.current,
           seg,
+          motionSeg,
           t,
           trackVisibilityRef.current.motion
         );
-        applyVisualTimingsToDom(seg, t);
+        applyVisualTimingsToDom(t);
       } catch {
         // Keep RAF loop alive across transient canvas/layout states
       }
 
-      if (seg) {
-        if (seg.segment_id !== activeSegIdRef.current) {
-          if (activeSegIdRef.current !== null) {
-            triggeredSfxSegIdsRef.current.delete(activeSegIdRef.current);
-          }
-          activeSegIdRef.current = seg.segment_id;
-          onActiveSegmentChangeRef.current(seg.segment_id);
-        }
+      if (seg && seg.segment_id !== activeSegIdRef.current) {
+        activeSegIdRef.current = seg.segment_id;
+        onActiveSegmentChangeRef.current(seg.segment_id);
+      }
 
-        if (
-          sfxEnabledRef.current &&
-          trackVisibilityRef.current.sfx &&
-          seg.sfx?.type &&
-          seg.sfx.type !== 'none' &&
-          !triggeredSfxSegIdsRef.current.has(seg.segment_id)
-        ) {
-          const segElapsedNow = Math.max(0, t - seg.start_time);
-          const sfxWin = clampTrackTiming(seg.sfx.timing, seg.duration);
-          if (segElapsedNow >= sfxWin.offset && segElapsedNow <= sfxWin.end + 0.15) {
-            triggeredSfxSegIdsRef.current.add(seg.segment_id);
-            try {
-              playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
-            } catch {
-              // Ignore Web Audio failures so preview never stalls
+      // Check SFX across ALL segments by each SFX clip's independent global window
+      if (currentPlan && sfxEnabledRef.current && trackVisibilityRef.current.sfx) {
+        for (let i = 0; i < currentPlan.segments.length; i++) {
+          const s = currentPlan.segments[i];
+          if (!s.sfx?.type || s.sfx.type === 'none') continue;
+          const sfxRange = resolveGlobalTrackRange(s, s.sfx.timing);
+          if (t >= sfxRange.start - 0.01 && t <= sfxRange.end + 0.15) {
+            if (!triggeredSfxSegIdsRef.current.has(s.segment_id)) {
+              triggeredSfxSegIdsRef.current.add(s.segment_id);
+              try {
+                playSfxCue(s.sfx.type, s.sfx.volume_db, audioMixRef.current?.sfxVolume ?? 0.85);
+              } catch {
+                // Ignore Web Audio failures
+              }
             }
+          } else if (t < sfxRange.start - 0.1) {
+            triggeredSfxSegIdsRef.current.delete(s.segment_id);
           }
         }
       }
@@ -719,23 +833,26 @@ export function PreviewMonitor({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, playbackVideoUrl]);
+  }, [isPlaying, playbackVideoUrl, bgmUrl]);
 
   // Keep timecode, transform & motion graphic preview aligned when paused and plan/controls update
   useEffect(() => {
     if (isPlaying) return;
-    const t = virtualTimeRef.current;
+    const t = Math.max(0, Math.min(totalDuration, virtualTimeRef.current));
+    virtualTimeRef.current = t;
     updateTimeDom(t);
     const seg = findSegmentAtTime(plan, t);
+    const motionSeg = findActiveTrackSegmentAtTime(plan, 'motion', t)?.seg ?? null;
     applyMotionTransform(
       motionLayerRef.current,
       glitchOverlayRef.current,
       flashOverlayRef.current,
       seg,
+      motionSeg,
       t,
       tv.motion
     );
-    applyVisualTimingsToDom(seg, t);
+    applyVisualTimingsToDom(t);
   }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets, tv]);
 
   const handleStepSegment = (direction: -1 | 1) => {
@@ -856,23 +973,30 @@ export function PreviewMonitor({
     }
   };
 
+  const displayCaptionSeg =
+    (liveCaptionSegId !== null
+      ? plan?.segments.find((s) => s.segment_id === liveCaptionSegId)
+      : null) ?? activeSegment;
   const activePreset = STYLE_PRESETS.find((p) => p.id === plan?.selected_style);
   const highlightColor = plan?.style_profile?.highlight_color || activePreset?.accentHex || '#FACC15';
   const primaryColor = plan?.style_profile?.primary_color || '#FFFFFF';
 
   const effectiveBrollPreview = showBrollPreview && tv.broll;
   const isBrollCueActive = Boolean(
-    effectiveBrollPreview && activeSegment?.b_roll.needed && activeSegment.b_roll.stock_search_query_en
+    effectiveBrollPreview && displayBrollSeg?.b_roll.needed && displayBrollSeg.b_roll.stock_search_query_en
   );
   const hasCustomBrollVisible = Boolean(
-    effectiveBrollPreview && activeSegment?.b_roll.needed && attachedBroll
+    effectiveBrollPreview && displayBrollSeg?.b_roll.needed && attachedBroll
   );
   const hasMotionGraphicVisible = Boolean(
-    effectiveBrollPreview && activeSegment?.b_roll.needed && !attachedBroll && hasActiveMotionGraphic(activeSegment)
+    effectiveBrollPreview &&
+      displayBrollSeg?.b_roll.needed &&
+      !attachedBroll &&
+      hasActiveMotionGraphic(displayBrollSeg)
   );
-  const activeOverlayConfig = activeSegment?.b_roll.overlay;
+  const activeOverlayConfig = displayBrollSeg?.b_roll.overlay;
   const isActiveOverlayMode = Boolean(
-    effectiveBrollPreview && activeSegment?.b_roll.needed && activeOverlayConfig?.mode === 'overlay'
+    effectiveBrollPreview && displayBrollSeg?.b_roll.needed && activeOverlayConfig?.mode === 'overlay'
   );
   const activeOverlayRect = computeOverlayRectPct(aspectMode, activeOverlayConfig);
 
@@ -883,7 +1007,7 @@ export function PreviewMonitor({
   );
 
   const captionPositionClass = (() => {
-    switch (activeSegment?.caption.position) {
+    switch (displayCaptionSeg?.caption.position) {
       case 'upper_center':
         return 'items-start pt-10';
       case 'lower_third':
@@ -1369,7 +1493,7 @@ export function PreviewMonitor({
             <div
               ref={demoBrollRef}
               onDoubleClick={() => {
-                if (activeSegment) onDoubleClickBroll?.(activeSegment.segment_id);
+                if (displayBrollSeg) onDoubleClickBroll?.(displayBrollSeg.segment_id);
               }}
               title="Klik ganda untuk edit B-Roll & mode overlay"
               style={
@@ -1393,7 +1517,7 @@ export function PreviewMonitor({
                 <div className="w-full h-full bg-gradient-to-br from-[#161F2D] to-[#0B0E14] flex flex-col items-center justify-center p-4 text-center">
                   <Film className="w-7 h-7 text-[#94A3B8] mb-1.5" />
                   <p className="text-xs font-mono text-[#CBD5E1]">
-                    {activeSegment?.b_roll.stock_search_query_en}
+                    {displayBrollSeg?.b_roll.stock_search_query_en}
                   </p>
                 </div>
               ) : (
@@ -1414,7 +1538,7 @@ export function PreviewMonitor({
             <div
               ref={customBrollLayerRef}
               onDoubleClick={() => {
-                if (activeSegment) onDoubleClickBroll?.(activeSegment.segment_id);
+                if (displayBrollSeg) onDoubleClickBroll?.(displayBrollSeg.segment_id);
               }}
               title="Klik ganda untuk atur overlay & detail B-Roll"
               style={{
@@ -1448,7 +1572,7 @@ export function PreviewMonitor({
               ) : (
                 <img
                   src={attachedBroll.url}
-                  alt={`Klip B-Roll segmen ${activeSegment?.segment_id ?? ''}`}
+                  alt={`Klip B-Roll segmen ${displayBrollSeg?.segment_id ?? ''}`}
                   className="w-full h-full object-cover"
                 />
               )}
@@ -1459,7 +1583,7 @@ export function PreviewMonitor({
           <canvas
             ref={mgCanvasRef}
             onDoubleClick={() => {
-              if (activeSegment) onDoubleClickBroll?.(activeSegment.segment_id);
+              if (displayBrollSeg) onDoubleClickBroll?.(displayBrollSeg.segment_id);
             }}
             title="Klik ganda untuk edit teks & mode overlay B-Roll"
             style={{ opacity: 0, pointerEvents: 'none' }}
@@ -1490,10 +1614,10 @@ export function PreviewMonitor({
           />
 
           {/* Active B-Roll Cutaway Overlay Banner (shown for stock cues & attached files; hidden during Motion Graphic B-Roll) */}
-          {(isBrollCueActive || hasCustomBrollVisible) && !hasMotionGraphicVisible && activeSegment && (
+          {(isBrollCueActive || hasCustomBrollVisible) && !hasMotionGraphicVisible && displayBrollSeg && (
             <div
               ref={brollCueBannerRef}
-              onDoubleClick={() => onDoubleClickBroll?.(activeSegment.segment_id)}
+              onDoubleClick={() => onDoubleClickBroll?.(displayBrollSeg.segment_id)}
               title="Klik ganda untuk edit detail & overlay B-Roll"
               className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#0B0E14]/90 border border-white/10 cursor-pointer"
             >
@@ -1504,12 +1628,17 @@ export function PreviewMonitor({
                     : `B-Roll ${isActiveOverlayMode ? 'Overlay' : 'Cutaway'} · Kata Kunci Stok (EN)`}
                 </p>
                 <p className="text-xs font-mono text-white truncate">
-                  {activeSegment.b_roll.stock_search_query_en || 'Klip B-Roll Kustom'}
+                  {displayBrollSeg.b_roll.stock_search_query_en || 'Klip B-Roll Kustom'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={handleCopyBroll}
+                onClick={() => {
+                  if (!displayBrollSeg.b_roll.stock_search_query_en) return;
+                  navigator.clipboard?.writeText(displayBrollSeg.b_roll.stock_search_query_en).catch(() => {});
+                  setCopiedQuery(true);
+                  setTimeout(() => setCopiedQuery(false), 1600);
+                }}
                 className="flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#E2E8F0] hover:text-white bg-white/10 hover:bg-white/15 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               >
                 {copiedQuery ? <Check className="w-3 h-3 text-[#22C55E]" /> : <Copy className="w-3 h-3" />}
@@ -1519,12 +1648,12 @@ export function PreviewMonitor({
           )}
 
           {/* Live Dynamic Caption Layer */}
-          {activeSegment && tv.caption && (
+          {displayCaptionSeg && tv.caption && (
             <div
               ref={captionLayerRef}
               className={`pointer-events-none absolute inset-0 z-20 flex justify-center transition-opacity duration-75 ${captionPositionClass}`}
             >
-              {renderStyledCaption(activeSegment)}
+              {renderStyledCaption(displayCaptionSeg)}
             </div>
           )}
 

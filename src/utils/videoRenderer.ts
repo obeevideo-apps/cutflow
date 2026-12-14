@@ -3,8 +3,12 @@ import { DEFAULT_CAPTION_FONT_SCALE, DEFAULT_TRACK_VISIBILITY, STYLE_PRESETS } f
 import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
 import {
   buildCssFilterString,
-  clampTrackTiming,
   computeOverlayRectPct,
+  computePlanTotalDuration,
+  findActiveTrackSegmentAtTime,
+  findFootageClipAtTime,
+  getEffectiveVideoClips,
+  resolveGlobalTrackRange,
 } from './formatters';
 import { triggerSfxOnNode } from './sfxEngine';
 
@@ -46,10 +50,13 @@ function formatSrtTimestamp(seconds: number): string {
 }
 
 export function generateSrtContent(plan: EditingPlan): string {
-  return plan.segments
-    .map((seg, index) => {
-      const start = formatSrtTimestamp(seg.start_time);
-      const end = formatSrtTimestamp(seg.end_time);
+  return [...plan.segments]
+    .filter((s) => s.caption.text.trim().length > 0)
+    .map((seg) => ({ seg, range: resolveGlobalTrackRange(seg, seg.caption.timing) }))
+    .sort((a, b) => a.range.start - b.range.start)
+    .map(({ seg, range }, index) => {
+      const start = formatSrtTimestamp(range.start);
+      const end = formatSrtTimestamp(range.end);
       return `${index + 1}\n${start} --> ${end}\n${seg.caption.text.trim()}\n`;
     })
     .join('\n');
@@ -125,10 +132,19 @@ function drawCover(
   ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
 }
 
-function computeCameraTransform(seg: EditSegment, segElapsed: number, canvasW: number) {
-  const progress = Math.min(1, Math.max(0, segElapsed / Math.max(seg.duration, 0.2)));
+function computeCameraTransform(
+  seg: EditSegment | null,
+  motionSeg: EditSegment | null,
+  motionElapsed: number,
+  motionDuration: number,
+  segElapsed: number,
+  canvasW: number
+) {
+  const progress = Math.min(1, Math.max(0, motionElapsed / Math.max(motionDuration, 0.2)));
   const easeOut = 1 - Math.pow(1 - progress, 3);
-  const intensity = Math.min(1, Math.max(0.2, seg.camera_motion.intensity));
+  const intensity = motionSeg
+    ? Math.min(1, Math.max(0.2, motionSeg.camera_motion.intensity))
+    : 0.5;
 
   let scale = 1;
   let tx = 0;
@@ -138,38 +154,40 @@ function computeCameraTransform(seg: EditSegment, segElapsed: number, canvasW: n
   let fadeAlpha = 1;
   let flashWhiteAlpha = 0;
 
-  switch (seg.camera_motion.type) {
-    case 'zoom_in':
-      scale = 1 + 0.16 * intensity * easeOut;
-      break;
-    case 'zoom_out':
-      scale = 1 + 0.16 * intensity * (1 - easeOut);
-      break;
-    case 'shake': {
-      const decay = Math.max(0, 1 - segElapsed / 0.85);
-      scale = 1.06;
-      tx = Math.sin(segElapsed * 48) * 14 * intensity * decay;
-      ty = Math.cos(segElapsed * 56) * 9 * intensity * decay;
-      rot = Math.sin(segElapsed * 42) * 0.018 * intensity * decay;
-      break;
-    }
-    case 'glitch': {
-      scale = 1.04;
-      const pulse = (segElapsed % 0.85) < 0.18;
-      if (pulse) {
-        glitchActive = true;
-        tx = (Math.sin(segElapsed * 120) > 0 ? 1 : -1) * 12 * intensity;
+  if (motionSeg) {
+    switch (motionSeg.camera_motion.type) {
+      case 'zoom_in':
+        scale = 1 + 0.16 * intensity * easeOut;
+        break;
+      case 'zoom_out':
+        scale = 1 + 0.16 * intensity * (1 - easeOut);
+        break;
+      case 'shake': {
+        const decay = Math.max(0, 1 - motionElapsed / 0.85);
+        scale = 1.06;
+        tx = Math.sin(motionElapsed * 48) * 14 * intensity * decay;
+        ty = Math.cos(motionElapsed * 56) * 9 * intensity * decay;
+        rot = Math.sin(motionElapsed * 42) * 0.018 * intensity * decay;
+        break;
       }
-      break;
+      case 'glitch': {
+        scale = 1.04;
+        const pulse = (motionElapsed % 0.85) < 0.18;
+        if (pulse) {
+          glitchActive = true;
+          tx = (Math.sin(motionElapsed * 120) > 0 ? 1 : -1) * 12 * intensity;
+        }
+        break;
+      }
+      default:
+        scale = 1;
+        break;
     }
-    default:
-      scale = 1;
-      break;
   }
 
   // CapCut-style entry transitions (first 0.26s of segment)
   const trDur = 0.26;
-  if (seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
+  if (seg && seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
     const tProg = Math.min(1, Math.max(0, segElapsed / trDur));
     const tEase = 1 - Math.pow(1 - tProg, 3);
     switch (seg.transition) {
@@ -424,7 +442,6 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     throw new Error('Browser Anda tidak mendukung MediaRecorder untuk ekspor video.');
   }
 
-  const totalDuration = Math.max(1, plan.total_duration_sec || 10);
   const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
   const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
   const voiceVolume = audioMix?.voiceVolume ?? 1;
@@ -446,6 +463,14 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
       loadImage(fallbackBrollImageUrl),
     ]);
   }
+
+  const videoClips = getEffectiveVideoClips(
+    plan,
+    mainVideo && Number.isFinite(mainVideo.duration) && mainVideo.duration > 0
+      ? mainVideo.duration
+      : plan.total_duration_sec
+  );
+  const totalDuration = Math.max(1, computePlanTotalDuration(plan, videoClips));
 
   const srcMaxDim = mainVideo ? Math.max(mainVideo.videoWidth || 0, mainVideo.videoHeight || 0) : 1280;
   const useFullHd = srcMaxDim >= 1600;
@@ -496,13 +521,14 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   silentGain.connect(audioDestination);
   silentOsc.start();
 
+  let voiceGainNode: GainNode | null = null;
   if (mainVideo) {
     try {
       const sourceNode = audioCtx.createMediaElementSource(mainVideo);
-      const voiceGain = audioCtx.createGain();
-      voiceGain.gain.value = Math.max(0, Math.min(1.5, voiceVolume));
-      sourceNode.connect(voiceGain);
-      voiceGain.connect(audioDestination);
+      voiceGainNode = audioCtx.createGain();
+      voiceGainNode.gain.value = tv.footage ? Math.max(0, Math.min(1.5, voiceVolume)) : 0;
+      sourceNode.connect(voiceGainNode);
+      voiceGainNode.connect(audioDestination);
     } catch {
       // Fallback if media element audio capture isn't supported
     }
@@ -545,7 +571,8 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
 
   let rafId = 0;
   let activeBrollVideo: HTMLVideoElement | null = null;
-  let lastTriggeredSegId: number | null = null;
+  let lastTriggeredBrollSegId: number | null = null;
+  let activeFootageClipId: number | null = null;
   const triggeredSfxSegIds = new Set<number>();
 
   const cleanup = () => {
@@ -617,13 +644,21 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
 
     const startRenderLoop = async () => {
       try {
-        if (mainVideo) {
-          mainVideo.currentTime = 0;
+        const firstClip = findFootageClipAtTime(videoClips, 0);
+        if (mainVideo && tv.footage && firstClip) {
+          activeFootageClipId = firstClip.clip_id;
+          mainVideo.currentTime = firstClip.source_start;
+          mainVideo.playbackRate = Math.min(4, Math.max(0.25, firstClip.playback_rate ?? 1));
+          mainVideo.muted = Boolean(firstClip.muted);
           await mainVideo.play();
         }
+        const bgmTiming = audioMix?.bgmTiming;
         if (bgmAudio) {
-          bgmAudio.currentTime = 0;
-          bgmAudio.play().catch(() => {});
+          const trimStart = Math.max(0, bgmTiming?.trim_start_sec ?? 0);
+          bgmAudio.currentTime = trimStart;
+          if (!bgmTiming || bgmTiming.start_sec <= 0.05) {
+            bgmAudio.play().catch(() => {});
+          }
         }
         recorder.start(250);
 
@@ -632,77 +667,133 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
         const renderFrame = (now: number) => {
           if (settled || signal.aborted) return;
 
-          const elapsed = mainVideo
-            ? mainVideo.currentTime
-            : (now - startedAt) / 1000;
-
+          const elapsed = (now - startedAt) / 1000;
           const clampedTime = Math.min(totalDuration, elapsed);
           onProgress(Math.min(1, clampedTime / totalDuration), clampedTime, totalDuration);
 
-          const activeSeg =
-            plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
-            plan.segments[plan.segments.length - 1];
-
-          // Smooth BGM fade-in, speech-aware auto-ducking, and fade-out in final 1.2s
-          if (bgmGainNode && bgmVolume > 0) {
-            const fadeInDur = Math.min(1.0, totalDuration * 0.2);
-            const fadeInFrac =
-              fadeInDur > 0 ? Math.min(1, Math.max(0.05, clampedTime / fadeInDur)) : 1;
-            const fadeOutFrac =
-              totalDuration - clampedTime <= 1.2
-                ? Math.max(0.02, (totalDuration - clampedTime) / 1.2)
-                : 1;
-            const hasSpeech = Boolean(activeSeg?.transcript_excerpt?.trim());
-            const duckFactor = autoDucking && hasSpeech ? 0.42 : 1;
-            const targetBgmGain = Math.max(
-              0.001,
-              bgmVolume * fadeInFrac * fadeOutFrac * duckFactor
-            );
-            bgmGainNode.gain.setTargetAtTime(targetBgmGain, audioCtx.currentTime, 0.08);
-          }
-
-          // Trigger segment transition + B-Roll playback sync + playbackRate
-          if (activeSeg && lastTriggeredSegId !== activeSeg.segment_id) {
-            lastTriggeredSegId = activeSeg.segment_id;
-
-            if (mainVideo) {
-              const rate = activeSeg.playback_rate ?? 1;
-              if (mainVideo.playbackRate !== rate) {
-                mainVideo.playbackRate = rate;
+          const activeClip = tv.footage ? findFootageClipAtTime(videoClips, clampedTime) : null;
+          if (mainVideo) {
+            if (activeClip) {
+              const rate = Math.min(4, Math.max(0.25, activeClip.playback_rate ?? 1));
+              const expectedSrc =
+                activeClip.source_start + Math.max(0, clampedTime - activeClip.timeline_start) * rate;
+              const switched = activeFootageClipId !== activeClip.clip_id;
+              activeFootageClipId = activeClip.clip_id;
+              if (mainVideo.muted !== Boolean(activeClip.muted)) {
+                mainVideo.muted = Boolean(activeClip.muted);
+              }
+              if (Math.abs(mainVideo.playbackRate - rate) > 0.01) {
+                try {
+                  mainVideo.playbackRate = rate;
+                } catch {
+                  // ignore
+                }
+              }
+              if (switched || Math.abs(mainVideo.currentTime - expectedSrc) > 0.28) {
+                try {
+                  mainVideo.currentTime = expectedSrc;
+                } catch {
+                  // ignore
+                }
+              }
+              if (mainVideo.paused && !mainVideo.ended) {
+                mainVideo.play().catch(() => {});
+              }
+              if (voiceGainNode) {
+                const targetVoice = activeClip.muted ? 0 : Math.max(0, Math.min(1.5, voiceVolume));
+                voiceGainNode.gain.setTargetAtTime(targetVoice, audioCtx.currentTime, 0.02);
+              }
+            } else {
+              activeFootageClipId = null;
+              if (!mainVideo.paused) mainVideo.pause();
+              if (voiceGainNode) {
+                voiceGainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.02);
               }
             }
+          }
 
+          const activeSeg =
+            plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
+            null;
+
+          // Smooth BGM fade-in, trim window, speech-aware auto-ducking, and fade-out
+          if (bgmAudio && bgmGainNode && bgmVolume > 0) {
+            const bStart = Math.max(0, bgmTiming?.start_sec ?? 0);
+            const bDur = Math.max(0.3, bgmTiming?.duration_sec ?? totalDuration);
+            const bTrim = Math.max(0, bgmTiming?.trim_start_sec ?? 0);
+            const bEnd = bStart + bDur;
+            const bgmActiveNow = !bgmTiming || (clampedTime >= bStart - 0.01 && clampedTime <= bEnd + 0.01);
+
+            if (bgmActiveNow) {
+              if (bgmAudio.paused) {
+                try {
+                  bgmAudio.currentTime =
+                    (bTrim + Math.max(0, clampedTime - bStart)) % Math.max(1, bgmAudio.duration || 60);
+                } catch {
+                  // ignore
+                }
+                bgmAudio.play().catch(() => {});
+              }
+              const bgmLocalElapsed = Math.max(0, clampedTime - bStart);
+              const bgmRemaining = Math.max(0, bEnd - clampedTime);
+              const fadeInDur = Math.min(1.0, bDur * 0.2);
+              const fadeInFrac =
+                fadeInDur > 0 ? Math.min(1, Math.max(0.05, bgmLocalElapsed / fadeInDur)) : 1;
+              const fadeOutFrac = bgmRemaining <= 1.2 ? Math.max(0.02, bgmRemaining / 1.2) : 1;
+              const hasSpeech = Boolean(activeSeg?.transcript_excerpt?.trim());
+              const duckFactor = autoDucking && hasSpeech ? 0.42 : 1;
+              const targetBgmGain = Math.max(
+                0.001,
+                bgmVolume * fadeInFrac * fadeOutFrac * duckFactor
+              );
+              bgmGainNode.gain.setTargetAtTime(targetBgmGain, audioCtx.currentTime, 0.06);
+            } else {
+              if (!bgmAudio.paused) bgmAudio.pause();
+              bgmGainNode.gain.setTargetAtTime(0.001, audioCtx.currentTime, 0.03);
+            }
+          }
+
+          // Resolve independent track windows at clampedTime
+          const brollMatch = tv.broll ? findActiveTrackSegmentAtTime(plan, 'broll', clampedTime) : null;
+          const motionMatch = tv.motion ? findActiveTrackSegmentAtTime(plan, 'motion', clampedTime) : null;
+          const capMatch = tv.caption ? findActiveTrackSegmentAtTime(plan, 'caption', clampedTime) : null;
+
+          const brollSeg = brollMatch?.seg ?? null;
+          const brollRange = brollMatch?.range ?? null;
+
+          if ((brollSeg?.segment_id ?? null) !== lastTriggeredBrollSegId) {
+            lastTriggeredBrollSegId = brollSeg?.segment_id ?? null;
             if (activeBrollVideo) {
               activeBrollVideo.pause();
               activeBrollVideo = null;
             }
-            const nextBroll = loadedBrollMap.get(activeSeg.segment_id);
-            if (tv.broll && activeSeg.b_roll.needed && nextBroll instanceof HTMLVideoElement) {
-              nextBroll.currentTime = 0;
-              nextBroll.play().catch(() => {});
-              activeBrollVideo = nextBroll;
+            if (brollSeg) {
+              const nextBroll = loadedBrollMap.get(brollSeg.segment_id);
+              if (nextBroll instanceof HTMLVideoElement) {
+                nextBroll.currentTime = 0;
+                nextBroll.play().catch(() => {});
+                activeBrollVideo = nextBroll;
+              }
             }
           }
 
-          // Trigger SFX synchronized to its dragged timeline offset inside the segment
-          if (
-            activeSeg &&
-            sfxEnabled &&
-            tv.sfx &&
-            activeSeg.sfx.type !== 'none' &&
-            !triggeredSfxSegIds.has(activeSeg.segment_id)
-          ) {
-            const segElapsedNow = Math.max(0, clampedTime - activeSeg.start_time);
-            const sfxWin = clampTrackTiming(activeSeg.sfx.timing, activeSeg.duration);
-            if (segElapsedNow >= sfxWin.offset) {
-              triggeredSfxSegIds.add(activeSeg.segment_id);
-              triggerSfxOnNode(
-                audioCtx,
-                audioDestination,
-                activeSeg.sfx.type,
-                activeSeg.sfx.volume_db,
-                sfxScale
-              );
+          // Trigger SFX across ALL segments by independent global SFX timing
+          if (sfxEnabled && tv.sfx) {
+            for (let i = 0; i < plan.segments.length; i++) {
+              const s = plan.segments[i];
+              if (!s.sfx?.type || s.sfx.type === 'none') continue;
+              if (triggeredSfxSegIds.has(s.segment_id)) continue;
+              const sfxRange = resolveGlobalTrackRange(s, s.sfx.timing);
+              if (clampedTime >= sfxRange.start - 0.01 && clampedTime <= sfxRange.end + 0.1) {
+                triggeredSfxSegIds.add(s.segment_id);
+                triggerSfxOnNode(
+                  audioCtx,
+                  audioDestination,
+                  s.sfx.type,
+                  s.sfx.volume_db,
+                  sfxScale
+                );
+              }
             }
           }
 
@@ -710,67 +801,40 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           ctx.fillStyle = '#080B10';
           ctx.fillRect(0, 0, width, height);
 
-          const segElapsed = activeSeg ? Math.max(0, clampedTime - activeSeg.start_time) : 0;
-          const brollWin = activeSeg ? clampTrackTiming(activeSeg.b_roll.timing, activeSeg.duration) : null;
-          const motionWin = activeSeg ? clampTrackTiming(activeSeg.camera_motion.timing, activeSeg.duration) : null;
-          const captionWin = activeSeg ? clampTrackTiming(activeSeg.caption.timing, activeSeg.duration) : null;
+          const attachedBroll = brollSeg ? loadedBrollMap.get(brollSeg.segment_id) : undefined;
+          const isOverlayMode = Boolean(brollSeg?.b_roll.overlay?.mode === 'overlay');
+          const useMotionGraphic = Boolean(brollSeg && !attachedBroll && hasActiveMotionGraphic(brollSeg));
 
-          const brollActiveNow = Boolean(
-            tv.broll &&
-              activeSeg?.b_roll.needed &&
-              brollWin &&
-              segElapsed >= brollWin.offset - 0.001 &&
-              segElapsed <= brollWin.end + 0.001
-          );
-          const motionActiveNow = Boolean(
-            tv.motion &&
-              activeSeg &&
-              motionWin &&
-              segElapsed >= motionWin.offset - 0.001 &&
-              segElapsed <= motionWin.end + 0.001
-          );
-          const captionActiveNow = Boolean(
-            tv.caption &&
-              activeSeg &&
-              captionWin &&
-              segElapsed >= captionWin.offset - 0.001 &&
-              segElapsed <= captionWin.end + 0.001
-          );
-
-          const attachedBroll = activeSeg ? loadedBrollMap.get(activeSeg.segment_id) : undefined;
-          const isOverlayMode = Boolean(
-            brollActiveNow && activeSeg?.b_roll.overlay?.mode === 'overlay'
-          );
-          const useMotionGraphic = Boolean(
-            brollActiveNow && activeSeg && !attachedBroll && hasActiveMotionGraphic(activeSeg)
-          );
-
-          // Main fullscreen layer: either fullscreen B-Roll (when needed & NOT overlay) or main speaker footage
+          // Main fullscreen layer: either fullscreen B-Roll or active Footage VideoClip
           let baseVisual: HTMLVideoElement | HTMLImageElement | null = null;
           const useFullscreenMg = useMotionGraphic && !isOverlayMode;
           if (!useFullscreenMg) {
-            if (brollActiveNow && !isOverlayMode) {
+            if (brollSeg && !isOverlayMode) {
               if (attachedBroll) {
                 baseVisual = attachedBroll;
               } else if (!mainVideo && brollFallbackImg) {
                 baseVisual = brollFallbackImg;
               }
             }
-            if (!baseVisual) {
+            if (!baseVisual && activeClip) {
               baseVisual = mainVideo || creatorFallbackImg;
             }
           }
 
+          const segElapsed = activeSeg ? Math.max(0, clampedTime - activeSeg.start_time) : 999;
+          const motionElapsed = motionMatch ? Math.max(0, clampedTime - motionMatch.range.start) : 0;
+          const motionDuration = motionMatch ? motionMatch.range.duration : 1;
+
           let flashWhiteAlpha = 0;
-          if (activeSeg && (useFullscreenMg || baseVisual)) {
-            const motionElapsed = motionActiveNow && motionWin ? Math.max(0, segElapsed - motionWin.offset) : 0;
-            const tf = motionActiveNow
-              ? computeCameraTransform(activeSeg, motionElapsed, width)
-              : computeCameraTransform(
-                  { ...activeSeg, camera_motion: { ...activeSeg.camera_motion, type: 'static' } },
-                  segElapsed,
-                  width
-                );
+          if (useFullscreenMg || baseVisual) {
+            const tf = computeCameraTransform(
+              activeSeg,
+              motionMatch?.seg ?? null,
+              motionElapsed,
+              motionDuration,
+              segElapsed,
+              width
+            );
             flashWhiteAlpha = tf.flashWhiteAlpha;
 
             ctx.save();
@@ -780,9 +844,9 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.scale(tf.scale, tf.scale);
             ctx.translate(-width / 2, -height / 2);
 
-            if (useFullscreenMg && brollWin) {
-              const brollElapsed = Math.max(0, segElapsed - brollWin.offset);
-              drawMotionGraphicBRoll(ctx, activeSeg, brollElapsed, width, height, highlightColor, false);
+            if (useFullscreenMg && brollSeg && brollRange) {
+              const brollElapsed = Math.max(0, clampedTime - brollRange.start);
+              drawMotionGraphicBRoll(ctx, brollSeg, brollElapsed, width, height, highlightColor, false);
             } else if (baseVisual) {
               if (cssColorFilter !== 'none') {
                 ctx.filter = cssColorFilter;
@@ -816,9 +880,9 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           ctx.fillRect(0, 0, width, height);
 
           // Floating Overlay B-Roll Layer (PIP / Card floating over main footage)
-          if (activeSeg && isOverlayMode && brollWin) {
-            const brollElapsed = Math.max(0, segElapsed - brollWin.offset);
-            const rect = computeOverlayRectPct(aspectMode, activeSeg.b_roll.overlay);
+          if (brollSeg && isOverlayMode && brollRange) {
+            const brollElapsed = Math.max(0, clampedTime - brollRange.start);
+            const rect = computeOverlayRectPct(aspectMode, brollSeg.b_roll.overlay);
             const ox = (rect.leftPct / 100) * width;
             const oy = (rect.topPct / 100) * height;
             const ow = (rect.widthPct / 100) * width;
@@ -847,7 +911,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               ctx.save();
               ctx.clip();
               ctx.translate(ox, oy);
-              drawMotionGraphicBRoll(ctx, activeSeg, brollElapsed, ow, oh, highlightColor, true);
+              drawMotionGraphicBRoll(ctx, brollSeg, brollElapsed, ow, oh, highlightColor, true);
               ctx.restore();
             } else {
               const overlayMedia = attachedBroll || (!mainVideo ? brollFallbackImg : null);
@@ -871,15 +935,13 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.restore();
           }
 
-          // Burn-in dynamic caption (<=4 words) inside caption timing window
-          if (activeSeg && captionActiveNow && captionWin) {
-            const capElapsed = Math.max(0, segElapsed - captionWin.offset);
-            drawDynamicCaption(ctx, activeSeg, capElapsed, width, height, plan, aspectMode);
+          // Burn-in dynamic caption (<=4 words) inside independent caption timing window
+          if (capMatch) {
+            const capElapsed = Math.max(0, clampedTime - capMatch.range.start);
+            drawDynamicCaption(ctx, capMatch.seg, capElapsed, width, height, plan, aspectMode);
           }
 
-          const finished =
-            clampedTime >= totalDuration ||
-            Boolean(mainVideo && mainVideo.ended);
+          const finished = clampedTime >= totalDuration;
 
           if (finished) {
             onProgress(1, totalDuration, totalDuration);

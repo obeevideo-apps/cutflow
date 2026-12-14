@@ -16,6 +16,7 @@ import {
   DEFAULT_TRACK_VISIBILITY,
   SAMPLE_BRIEFS,
   type AudioMixConfig,
+  type BgmTimingConfig,
   type CaptionPosition,
   type ColorFilterConfig,
   type EditingPlan,
@@ -23,6 +24,7 @@ import {
   type ToggleableTrackKey,
   type TrackVisibilityMap,
   type TransitionType,
+  type VideoClip,
 } from './types/editor';
 import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
@@ -34,8 +36,12 @@ import { JsonOutputPanel } from './components/JsonOutputPanel';
 import {
   applyStylePresetToPlan,
   clampTrackTiming,
+  computePlanTotalDuration,
+  freezeSubTrackGlobalTiming,
+  getEffectiveVideoClips,
   normalizeTrackTiming,
   recalculateSegmentTimeline,
+  resolveGlobalTrackRange,
   serializePureJson,
   validateEditingPlan,
 } from './utils/formatters';
@@ -73,6 +79,7 @@ interface StoredDraft {
   targetDuration?: number;
   directorNotes?: string;
   selectedSegmentId?: number | null;
+  selectedClipId?: number | null;
   audioMix?: AudioMixConfig;
   trackVisibility?: Partial<TrackVisibilityMap>;
   savedAt?: string;
@@ -174,6 +181,9 @@ export default function App() {
   const [selectedSegmentId, setSelectedSegmentId] = useState<number | null>(
     initialDraft.selectedSegmentId ?? initialDraft.plan?.segments?.[0]?.segment_id ?? null
   );
+  const [selectedClipId, setSelectedClipId] = useState<number | null>(
+    initialDraft.selectedClipId ?? initialDraft.plan?.video_clips?.[0]?.clip_id ?? 1
+  );
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const seekSeqRef = useRef<number>(0);
   const [brollAssets, setBrollAssets] = useState<Record<number, BRollAsset>>({});
@@ -188,6 +198,7 @@ export default function App() {
     bgmVolume: initialDraft.audioMix?.bgmVolume ?? DEFAULT_AUDIO_MIX.bgmVolume,
     sfxVolume: initialDraft.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
     autoDucking: initialDraft.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
+    bgmTiming: initialDraft.audioMix?.bgmTiming,
   }));
 
   // Undo / Redo history stacks
@@ -195,6 +206,8 @@ export default function App() {
   planRef.current = plan;
   const selectedSegmentIdRef = useRef<number | null>(selectedSegmentId);
   selectedSegmentIdRef.current = selectedSegmentId;
+  const selectedClipIdRef = useRef<number | null>(selectedClipId);
+  selectedClipIdRef.current = selectedClipId;
   const undoStackRef = useRef<HistorySnapshot[]>([]);
   const redoStackRef = useRef<HistorySnapshot[]>([]);
   const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
@@ -391,11 +404,13 @@ export default function App() {
           targetDuration,
           directorNotes,
           selectedSegmentId: selectedSegmentIdRef.current,
+          selectedClipId: selectedClipIdRef.current,
           audioMix: {
             voiceVolume: audioMix.voiceVolume,
             bgmVolume: audioMix.bgmVolume,
             sfxVolume: audioMix.sfxVolume,
             autoDucking: audioMix.autoDucking,
+            bgmTiming: audioMix.bgmTiming,
           },
           trackVisibility,
           savedAt: now.toISOString(),
@@ -500,6 +515,13 @@ export default function App() {
       setSelectedSegmentId(segmentId);
     }
   }, []);
+
+  const handleScrubTime = useCallback(
+    (time: number) => {
+      handleRequestSeek(time);
+    },
+    [handleRequestSeek]
+  );
 
   const handleLoadSampleBrief = (briefId: string) => {
     const brief = SAMPLE_BRIEFS.find((b) => b.id === briefId);
@@ -1190,17 +1212,269 @@ export default function App() {
 
   const handleChangeSegmentDuration = (segmentId: number, nextDuration: number) => {
     commitPlan((prev) => {
-      const updated = prev.segments.map((seg) =>
-        seg.segment_id === segmentId ? { ...seg, duration: nextDuration } : seg
-      );
-      const { segments, totalDuration } = recalculateSegmentTimeline(updated);
+      const updated = prev.segments.map((seg) => {
+        if (seg.segment_id !== segmentId) return seg;
+        const dur = Number(Math.max(0.5, Math.min(12, nextDuration)).toFixed(2));
+        return {
+          ...seg,
+          duration: dur,
+          end_time: Number((seg.start_time + dur).toFixed(2)),
+          caption: { ...seg.caption, timing: freezeSubTrackGlobalTiming(seg, seg.caption.timing) },
+          camera_motion: {
+            ...seg.camera_motion,
+            timing: freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing),
+          },
+          b_roll: { ...seg.b_roll, timing: freezeSubTrackGlobalTiming(seg, seg.b_roll.timing) },
+          sfx: { ...seg.sfx, timing: freezeSubTrackGlobalTiming(seg, seg.sfx.timing) },
+        };
+      });
       return {
         ...prev,
-        total_duration_sec: totalDuration,
-        segments,
+        total_duration_sec: computePlanTotalDuration({ ...prev, segments: updated }),
+        segments: updated,
       };
     });
   };
+
+  const handleMoveSegment = useCallback(
+    (segmentId: number, nextStart: number, recordHistory = false) => {
+      commitPlan((prev) => {
+        const clampedStart = Number(Math.max(0, nextStart).toFixed(2));
+        const segments = prev.segments.map((seg) => {
+          if (seg.segment_id !== segmentId) return seg;
+          return {
+            ...seg,
+            start_time: clampedStart,
+            end_time: Number((clampedStart + seg.duration).toFixed(2)),
+            caption: {
+              ...seg.caption,
+              timing: freezeSubTrackGlobalTiming(seg, seg.caption.timing),
+            },
+            camera_motion: {
+              ...seg.camera_motion,
+              timing: freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing),
+            },
+            b_roll: {
+              ...seg.b_roll,
+              timing: freezeSubTrackGlobalTiming(seg, seg.b_roll.timing),
+            },
+            sfx: {
+              ...seg.sfx,
+              timing: freezeSubTrackGlobalTiming(seg, seg.sfx.timing),
+            },
+          };
+        });
+        const nextPlan = { ...prev, segments };
+        return {
+          ...nextPlan,
+          total_duration_sec: computePlanTotalDuration(nextPlan),
+        };
+      }, recordHistory);
+    },
+    [commitPlan]
+  );
+
+  const handleResizeSegmentIndependent = useCallback(
+    (
+      segmentId: number,
+      _edge: 'left' | 'right',
+      nextStart: number,
+      nextDuration: number,
+      recordHistory = false
+    ) => {
+      commitPlan((prev) => {
+        const start = Number(Math.max(0, nextStart).toFixed(2));
+        const dur = Number(Math.min(12, Math.max(0.5, nextDuration)).toFixed(2));
+        const segments = prev.segments.map((seg) => {
+          if (seg.segment_id !== segmentId) return seg;
+          return {
+            ...seg,
+            start_time: start,
+            duration: dur,
+            end_time: Number((start + dur).toFixed(2)),
+            caption: {
+              ...seg.caption,
+              timing: freezeSubTrackGlobalTiming(seg, seg.caption.timing),
+            },
+            camera_motion: {
+              ...seg.camera_motion,
+              timing: freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing),
+            },
+            b_roll: {
+              ...seg.b_roll,
+              timing: freezeSubTrackGlobalTiming(seg, seg.b_roll.timing),
+            },
+            sfx: {
+              ...seg.sfx,
+              timing: freezeSubTrackGlobalTiming(seg, seg.sfx.timing),
+            },
+          };
+        });
+        const nextPlan = { ...prev, segments };
+        return {
+          ...nextPlan,
+          total_duration_sec: computePlanTotalDuration(nextPlan),
+        };
+      }, recordHistory);
+    },
+    [commitPlan]
+  );
+
+  const handleUpdateSubTrackGlobal = useCallback(
+    (
+      segmentId: number,
+      track: 'caption' | 'motion' | 'broll' | 'sfx',
+      nextStart: number,
+      nextDuration: number,
+      recordHistory = false
+    ) => {
+      const start = Number(Math.max(0, nextStart).toFixed(2));
+      const dur = Number(Math.max(0.25, nextDuration).toFixed(2));
+      const nextTiming = {
+        offset_sec: 0,
+        duration_sec: dur,
+        timeline_start_sec: start,
+      };
+      commitPlan((prev) => {
+        const segments = prev.segments.map((seg) => {
+          if (seg.segment_id !== segmentId) return seg;
+          switch (track) {
+            case 'caption':
+              return { ...seg, caption: { ...seg.caption, timing: nextTiming } };
+            case 'motion':
+              return { ...seg, camera_motion: { ...seg.camera_motion, timing: nextTiming } };
+            case 'broll':
+              return { ...seg, b_roll: { ...seg.b_roll, timing: nextTiming } };
+            case 'sfx':
+              return { ...seg, sfx: { ...seg.sfx, timing: nextTiming } };
+          }
+        });
+        const nextPlan = { ...prev, segments };
+        return {
+          ...nextPlan,
+          total_duration_sec: computePlanTotalDuration(nextPlan),
+        };
+      }, recordHistory);
+    },
+    [commitPlan]
+  );
+
+  const handleUpdateBgmTiming = useCallback(
+    (nextTiming: BgmTimingConfig | undefined, recordHistory = false) => {
+      setAudioMix((prev) => ({
+        ...prev,
+        bgmTiming: nextTiming,
+      }));
+      if (recordHistory && planRef.current) {
+        commitPlan(
+          (prev) => ({
+            ...prev,
+            audio_mix: {
+              ...(prev.audio_mix ?? audioMix),
+              bgmTiming: nextTiming,
+            },
+          }),
+          true
+        );
+      }
+    },
+    [audioMix, commitPlan]
+  );
+
+  const handleUpdateVideoClips = useCallback(
+    (nextClips: VideoClip[], recordHistory = true) => {
+      const sorted = [...nextClips].sort((a, b) => a.timeline_start - b.timeline_start);
+      commitPlan((prev) => {
+        const nextPlan: EditingPlan = { ...prev, video_clips: sorted };
+        return {
+          ...nextPlan,
+          total_duration_sec: computePlanTotalDuration(nextPlan, sorted),
+        };
+      }, recordHistory);
+    },
+    [commitPlan]
+  );
+
+  const handleDeleteVideoClip = useCallback(
+    (clipId: number) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      const clips = getEffectiveVideoClips(
+        currentPlan,
+        videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+      );
+      const idx = clips.findIndex((c) => c.clip_id === clipId);
+      if (idx < 0) return;
+      const remaining = clips.filter((c) => c.clip_id !== clipId);
+      commitPlan(
+        {
+          ...currentPlan,
+          video_clips: remaining,
+          total_duration_sec: computePlanTotalDuration(currentPlan, remaining),
+        },
+        true
+      );
+      const fallback = remaining[Math.min(idx, remaining.length - 1)] || remaining[0] || null;
+      setSelectedClipId(fallback ? fallback.clip_id : null);
+    },
+    [commitPlan, videoDuration]
+  );
+
+  const handleDuplicateVideoClip = useCallback(
+    (clipId: number) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      const clips = getEffectiveVideoClips(
+        currentPlan,
+        videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+      );
+      const src = clips.find((c) => c.clip_id === clipId);
+      if (!src) return;
+      const maxId = clips.reduce((acc, c) => Math.max(acc, c.clip_id), 0);
+      const maxTimelineEnd = clips.reduce(
+        (acc, c) => Math.max(acc, c.timeline_start + c.duration),
+        0
+      );
+      const desiredStart = Number((src.timeline_start + src.duration).toFixed(2));
+      const hasOverlap = clips.some(
+        (c) =>
+          c.clip_id !== src.clip_id &&
+          c.timeline_start < desiredStart + src.duration - 0.01 &&
+          c.timeline_start + c.duration > desiredStart + 0.01
+      );
+      const nextStart = hasOverlap ? Number(maxTimelineEnd.toFixed(2)) : desiredStart;
+      const newId = maxId + 1;
+      const clone: VideoClip = {
+        ...src,
+        clip_id: newId,
+        timeline_start: nextStart,
+        label: `Footage #${newId}`,
+      };
+      const nextClips = [...clips, clone].sort((a, b) => a.timeline_start - b.timeline_start);
+      commitPlan(
+        {
+          ...currentPlan,
+          video_clips: nextClips,
+          total_duration_sec: computePlanTotalDuration(currentPlan, nextClips),
+        },
+        true
+      );
+      setSelectedClipId(newId);
+      handleRequestSeek(nextStart + 0.01);
+    },
+    [commitPlan, handleRequestSeek, videoDuration]
+  );
+
+  const handleResetVideoClips = useCallback(() => {
+    const currentPlan = planRef.current;
+    if (!currentPlan) return;
+    const nextPlan: EditingPlan = { ...currentPlan };
+    delete nextPlan.video_clips;
+    nextPlan.total_duration_sec = computePlanTotalDuration(nextPlan);
+    commitPlan(nextPlan, true);
+    setSelectedClipId(1);
+    handleRequestSeek(0);
+  }, [commitPlan, handleRequestSeek]);
 
   const handleResizeSegmentEdge = useCallback(
     (
@@ -1359,9 +1633,72 @@ export default function App() {
     (trackOverride?: TimelineTrackType) => {
       const track = trackOverride ?? activeTrack;
       const currentPlan = planRef.current;
-      if (!currentPlan || currentPlan.segments.length === 0) return;
+      if (!currentPlan) return;
 
       const cursorTime = playbackBus.getTime();
+
+      if (track === 'footage') {
+        const clips = getEffectiveVideoClips(
+          currentPlan,
+          videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+        );
+        if (clips.length === 0) return;
+        let targetClip = clips.find(
+          (c) => cursorTime >= c.timeline_start && cursorTime < c.timeline_start + c.duration
+        );
+        if (!targetClip) {
+          const selClipId = selectedClipIdRef.current;
+          targetClip = clips.find((c) => c.clip_id === selClipId) || clips[0];
+        }
+        if (!targetClip) return;
+        if (targetClip.duration < 0.5) {
+          setErrorMsg('Durasi klip footage minimal 0.5 detik untuk di-Split.');
+          return;
+        }
+        const rawOffset = cursorTime - targetClip.timeline_start;
+        const splitOffset =
+          rawOffset >= 0.25 && rawOffset <= targetClip.duration - 0.25
+            ? rawOffset
+            : targetClip.duration / 2;
+        const durA = Number(splitOffset.toFixed(2));
+        const durB = Number((targetClip.duration - durA).toFixed(2));
+        const rate = Math.min(4, Math.max(0.25, targetClip.playback_rate ?? 1));
+        const splitSource = Number(
+          Math.min(targetClip.source_end - 0.1, targetClip.source_start + durA * rate).toFixed(2)
+        );
+        const maxId = clips.reduce((acc, c) => Math.max(acc, c.clip_id), 0);
+        const newId = maxId + 1;
+        const clipA: VideoClip = {
+          ...targetClip,
+          duration: durA,
+          source_end: splitSource,
+        };
+        const clipB: VideoClip = {
+          ...targetClip,
+          clip_id: newId,
+          timeline_start: Number((targetClip.timeline_start + durA).toFixed(2)),
+          duration: durB,
+          source_start: splitSource,
+          label: `Footage #${newId}`,
+        };
+        const nextClips = clips
+          .flatMap((c) => (c.clip_id === targetClip.clip_id ? [clipA, clipB] : [c]))
+          .sort((a, b) => a.timeline_start - b.timeline_start);
+        commitPlan(
+          {
+            ...currentPlan,
+            video_clips: nextClips,
+            total_duration_sec: computePlanTotalDuration(currentPlan, nextClips),
+          },
+          true
+        );
+        setSelectedClipId(newId);
+        handleRequestSeek(clipB.timeline_start + 0.01);
+        return;
+      }
+
+      if (track === 'bgm' || currentPlan.segments.length === 0) return;
+
       let idx = currentPlan.segments.findIndex(
         (s) => cursorTime >= s.start_time && cursorTime < s.end_time
       );
@@ -1407,6 +1744,25 @@ export default function App() {
         rawTiming: EditSegment['caption']['timing']
       ): { a: EditSegment['caption']['timing']; b: EditSegment['caption']['timing'] } => {
         if (!rawTiming) return { a: undefined, b: undefined };
+        if (typeof rawTiming.timeline_start_sec === 'number') {
+          const g = resolveGlobalTrackRange(targetSeg, rawTiming);
+          const splitAt = targetSeg.start_time + durA;
+          if (splitAt > g.start + 0.25 && splitAt < g.end - 0.25) {
+            return {
+              a: {
+                offset_sec: 0,
+                duration_sec: Number((splitAt - g.start).toFixed(2)),
+                timeline_start_sec: g.start,
+              },
+              b: {
+                offset_sec: 0,
+                duration_sec: Number((g.end - splitAt).toFixed(2)),
+                timeline_start_sec: Number(splitAt.toFixed(2)),
+              },
+            };
+          }
+          return { a: rawTiming, b: undefined };
+        }
         const win = clampTrackTiming(rawTiming, targetSeg.duration);
         const aEnd = Math.min(durA, win.end);
         const aTiming =
@@ -1433,6 +1789,7 @@ export default function App() {
       const segA: EditSegment = {
         ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
         duration: durA,
+        end_time: Number((targetSeg.start_time + durA).toFixed(2)),
         caption: {
           ...targetSeg.caption,
           text: captionA,
@@ -1454,7 +1811,9 @@ export default function App() {
 
       const segB: EditSegment = {
         ...(JSON.parse(JSON.stringify(targetSeg)) as EditSegment),
+        start_time: Number((targetSeg.start_time + durA).toFixed(2)),
         duration: durB,
+        end_time: Number((targetSeg.start_time + durA + durB).toFixed(2)),
         caption: {
           ...targetSeg.caption,
           text: captionB,
@@ -1488,7 +1847,7 @@ export default function App() {
         ...currentPlan.segments.slice(idx + 1).map((s) => s.segment_id),
       ];
 
-      const { segments, totalDuration } = recalculateSegmentTimeline(rawNext);
+      const { segments } = recalculateSegmentTimeline(rawNext, { preserveStartTimes: true });
       const existingBrollAsset = brollAssetsRef.current[targetSeg.segment_id];
       remapBrollAssetsByOldIds(oldIdsInNewOrder);
       if (track === 'broll' && existingBrollAsset) {
@@ -1502,7 +1861,14 @@ export default function App() {
           },
         }));
       }
-      commitPlan({ ...currentPlan, total_duration_sec: totalDuration, segments });
+      const nextPlan: EditingPlan = { ...currentPlan, segments };
+      commitPlan(
+        {
+          ...nextPlan,
+          total_duration_sec: computePlanTotalDuration(nextPlan),
+        },
+        true
+      );
 
       const createdSecond = segments[idx + 1];
       if (createdSecond) {
@@ -1510,7 +1876,7 @@ export default function App() {
         handleRequestSeek(createdSecond.start_time + 0.01, createdSecond.segment_id);
       }
     },
-    [activeTrack, commitPlan, handleRequestSeek]
+    [activeTrack, commitPlan, handleRequestSeek, videoDuration]
   );
 
   const handleUndo = useCallback(() => {
@@ -1637,17 +2003,29 @@ export default function App() {
       const currentPlan = planRef.current;
       if (!currentPlan) return;
 
+      if (track === 'footage') {
+        if (selectedClipIdRef.current !== null) {
+          handleDeleteVideoClip(selectedClipIdRef.current);
+        }
+        return;
+      }
+
+      if (track === 'bgm') {
+        handleSelectBgm(null);
+        return;
+      }
+
       if (track === 'segment') {
         if (currentPlan.segments.length <= 1) return;
         const idx = currentPlan.segments.findIndex((s) => s.segment_id === segmentId);
         if (idx < 0) return;
         const remaining = currentPlan.segments.filter((s) => s.segment_id !== segmentId);
-        const { segments, totalDuration } = recalculateSegmentTimeline(remaining);
+        const { segments } = recalculateSegmentTimeline(remaining, { preserveStartTimes: true });
         remapBrollAssetsByOldIds(remaining.map((s) => s.segment_id));
+        const nextPlan: EditingPlan = { ...currentPlan, segments };
         commitPlan({
-          ...currentPlan,
-          total_duration_sec: totalDuration,
-          segments,
+          ...nextPlan,
+          total_duration_sec: computePlanTotalDuration(nextPlan),
         });
         const fallback = segments[Math.min(idx, segments.length - 1)] || segments[0];
         setSelectedSegmentId(fallback?.segment_id ?? null);
@@ -1700,7 +2078,7 @@ export default function App() {
         }),
       }));
     },
-    [commitPlan]
+    [commitPlan, handleDeleteVideoClip, handleSelectBgm]
   );
 
   const handleImportPlan = (importedPlan: EditingPlan) => {
@@ -1716,6 +2094,11 @@ export default function App() {
     }
     const firstId = importedPlan.segments[0]?.segment_id ?? null;
     setSelectedSegmentId(firstId);
+    setSelectedClipId(importedPlan.video_clips?.[0]?.clip_id ?? 1);
+    setAudioMix((prev) => ({
+      ...prev,
+      bgmTiming: importedPlan.audio_mix?.bgmTiming,
+    }));
     setErrorMsg(null);
     setActiveTab('timeline');
     handleRequestSeek(0, firstId ?? undefined);
@@ -1739,9 +2122,11 @@ export default function App() {
     });
     setBrollAssets({});
     setBgmFile(null);
+    setAudioMix((prev) => ({ ...prev, bgmName: undefined, bgmTiming: undefined }));
     clearHistory();
     setPlan(null);
     setSelectedSegmentId(null);
+    setSelectedClipId(1);
     setTrackVisibility(DEFAULT_TRACK_VISIBILITY);
     setErrorMsg(null);
     setActiveTab('studio');
@@ -1790,12 +2175,18 @@ export default function App() {
         (e.key === 'Delete' || e.key === 'Backspace') &&
         brollModalSegmentIdRef.current === null &&
         currentTab !== 'json' &&
-        currentPlan &&
-        currentSelectedId !== null
+        currentPlan
       ) {
-        e.preventDefault();
-        handleClearTrackItem(currentSelectedId, activeTrackRef.current);
-        return;
+        if (activeTrackRef.current === 'footage' && selectedClipIdRef.current !== null) {
+          e.preventDefault();
+          handleDeleteVideoClip(selectedClipIdRef.current);
+          return;
+        }
+        if (currentSelectedId !== null) {
+          e.preventDefault();
+          handleClearTrackItem(currentSelectedId, activeTrackRef.current);
+          return;
+        }
       }
 
       if (
@@ -1825,7 +2216,14 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleRequestSeek, handleUndo, handleRedo, saveDraftNow, handleClearTrackItem]);
+  }, [
+    handleRequestSeek,
+    handleUndo,
+    handleRedo,
+    saveDraftNow,
+    handleClearTrackItem,
+    handleDeleteVideoClip,
+  ]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
     setBrollAssets((prev) => {
@@ -1959,6 +2357,23 @@ export default function App() {
         onUpdateSegment={handleUpdateSegment}
         onChangeSegmentDuration={handleChangeSegmentDuration}
         onResizeSegmentEdge={handleResizeSegmentEdge}
+        onMoveSegment={handleMoveSegment}
+        onResizeSegmentIndependent={handleResizeSegmentIndependent}
+        onUpdateSubTrackGlobal={handleUpdateSubTrackGlobal}
+        onUpdateBgmTiming={handleUpdateBgmTiming}
+        onScrubTime={handleScrubTime}
+        videoDuration={videoDuration}
+        selectedClipId={selectedClipId}
+        onSelectClip={(clipId, seekTime) => {
+          setSelectedClipId(clipId);
+          if (typeof seekTime === 'number') {
+            handleRequestSeek(seekTime);
+          }
+        }}
+        onUpdateVideoClips={handleUpdateVideoClips}
+        onDeleteVideoClip={handleDeleteVideoClip}
+        onDuplicateVideoClip={handleDuplicateVideoClip}
+        onResetVideoClips={handleResetVideoClips}
         onBeginTimelineDrag={handleBeginTimelineDrag}
         onInsertSegmentAfter={handleInsertSegmentAfter}
         onDuplicateSegment={handleDuplicateSegment}
