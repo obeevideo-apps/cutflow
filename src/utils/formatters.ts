@@ -2,10 +2,12 @@ import {
   COLOR_FILTER_PRESETS,
   DEFAULT_CAPTION_FONT_SCALE,
   STYLE_PRESETS,
+  STYLE_THEME_PACKS,
   type BRollOverlayConfig,
   type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
+  type StyleThemePackId,
   type TrackTimingWindow,
   type VideoClip,
 } from '../types/editor';
@@ -406,7 +408,60 @@ export function validateEditingPlan(plan: EditingPlan): PlanValidationSummary {
   };
 }
 
+export function applyStyleThemePackToPlan(
+  plan: EditingPlan,
+  themePackId: StyleThemePackId
+): EditingPlan {
+  const pack =
+    STYLE_THEME_PACKS.find((p) => p.id === themePackId) || STYLE_THEME_PACKS[0];
+
+  const segments: EditSegment[] = plan.segments.map((seg, idx) => {
+    const nextCaption = {
+      ...seg.caption,
+      animation: pack.captionDefaults.animation,
+      box_style: pack.captionDefaults.box_style,
+      text_color: pack.captionDefaults.text_color,
+      highlight_color: pack.captionDefaults.highlight_color,
+      position: pack.captionDefaults.position,
+    };
+
+    const nextMotion = { ...seg.camera_motion };
+    if (themePackId === 'apple_clean') {
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'static';
+      nextMotion.intensity = 0.35;
+    } else if (themePackId === 'documentary_editorial') {
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'static';
+      nextMotion.intensity = 0.4;
+    } else if (themePackId === 'saas_modern') {
+      nextMotion.type = idx % 2 === 0 ? 'zoom_in' : 'zoom_out';
+      nextMotion.intensity = 0.48;
+    } else if (themePackId === 'viral_retention') {
+      nextMotion.type = idx % 4 === 0 ? 'glitch' : idx % 2 === 0 ? 'zoom_in' : 'zoom_out';
+      nextMotion.intensity = 0.72;
+    }
+
+    return {
+      ...seg,
+      caption: nextCaption,
+      camera_motion: nextMotion,
+    };
+  });
+
+  return {
+    ...plan,
+    selected_style: themePackId,
+    style_profile: {
+      ...pack.style_profile,
+    },
+    segments,
+  };
+}
+
 export function applyStylePresetToPlan(plan: EditingPlan, styleId: string): EditingPlan {
+  const themeMatch = STYLE_THEME_PACKS.find((p) => p.id === styleId);
+  if (themeMatch) {
+    return applyStyleThemePackToPlan(plan, themeMatch.id);
+  }
   const preset = STYLE_PRESETS.find((p) => p.id === styleId);
   const highlightColor = preset?.accentHex || '#FACC15';
   const fontStyle =

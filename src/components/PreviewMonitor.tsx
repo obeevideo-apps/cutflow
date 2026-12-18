@@ -155,13 +155,30 @@ function applyMotionTransform(
     }
   }
 
-  // CapCut-style entry transitions (first 0.26s of segment)
+  // CapCut-style entry transitions (first 0.28s of segment)
   const segElapsed = seg ? Math.max(0, t - seg.start_time) : 999;
-  const trDur = 0.26;
+  const trDur = 0.28;
   if (seg && seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
     const tProg = Math.min(1, Math.max(0, segElapsed / trDur));
     const tEase = 1 - Math.pow(1 - tProg, 3);
     switch (seg.transition) {
+      case 'fade_flash':
+        layerOpacity = 0.25 + 0.75 * tEase;
+        flashOpacity = Math.max(flashOpacity, (1 - tProg) * 0.65);
+        break;
+      case 'whip_pan_left':
+        tx += (1 - tEase) * 84;
+        scale *= 1 + (1 - tEase) * 0.08;
+        break;
+      case 'slide_up':
+        ty += (1 - tEase) * 64;
+        layerOpacity = 0.35 + 0.65 * tEase;
+        break;
+      case 'glitch_cut':
+        tx += Math.sin(segElapsed * 140) * (1 - tProg) * 14;
+        glitchOpacity = Math.max(glitchOpacity, (1 - tProg) * 0.45);
+        scale *= 1 + (1 - tProg) * 0.05;
+        break;
       case 'crossfade':
         layerOpacity = 0.2 + 0.8 * tEase;
         break;
@@ -172,8 +189,8 @@ function applyMotionTransform(
         flashOpacity = (1 - tProg) * 0.82;
         break;
       case 'zoom_blur':
-        scale *= 1 + (1 - tEase) * 0.22;
-        flashOpacity = (1 - tProg) * 0.22;
+        scale *= 1 + (1 - tEase) * 0.24;
+        flashOpacity = Math.max(flashOpacity, (1 - tProg) * 0.22);
         break;
     }
   }
@@ -513,7 +530,16 @@ export function PreviewMonitor({
       const rawElapsed = Math.max(0, t - brollRange.start);
       const mgElapsed = isPlayingRef.current ? rawElapsed : Math.max(rawElapsed, 0.95);
 
-      drawMotionGraphicBRoll(ctx, brollSeg, mgElapsed, targetW, targetH, accent, isOverlayMode);
+      drawMotionGraphicBRoll(
+        ctx,
+        brollSeg,
+        mgElapsed,
+        targetW,
+        targetH,
+        accent,
+        isOverlayMode,
+        currentPlan?.style_profile
+      );
       canvas.style.opacity = isOverlayMode ? String(rect.opacity) : '1';
       canvas.style.pointerEvents = 'auto';
     }
@@ -1060,6 +1086,16 @@ export function PreviewMonitor({
         ? '0 2px 10px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)'
         : undefined;
 
+    const styleFontHint = (plan?.style_profile?.font_style || '').toLowerCase();
+    const isSerifCaption =
+      plan?.style_profile?.card_style === 'editorial_paper' ||
+      (styleFontHint.includes('serif') && !styleFontHint.includes('sans-serif'));
+    const captionFontFamily = isSerifCaption
+      ? '"Playfair Display", "Merriweather", Georgia, serif'
+      : plan?.style_profile?.card_style === 'glass_clean'
+      ? '"Inter", "Plus Jakarta Sans", sans-serif'
+      : undefined;
+
     return (
       <div
         key={`cap-${seg.segment_id}`}
@@ -1069,10 +1105,11 @@ export function PreviewMonitor({
         <p
           className={`font-display leading-tight tracking-tight ${
             activePreset?.fontWeight || 'font-extrabold'
-          } ${activePreset?.captionCase === 'title' ? '' : 'uppercase'}`}
+          } ${activePreset?.captionCase === 'title' || isSerifCaption ? '' : 'uppercase'}`}
           style={{
             color: resolvedBaseColor,
             fontSize: `${computedFontPx}px`,
+            fontFamily: captionFontFamily,
             textShadow: textShadowStyle,
           }}
         >

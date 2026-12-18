@@ -248,6 +248,14 @@ export const EDITING_PLAN_SCHEMA = {
                       'chat_popup',
                       'search_bar',
                       'photo_collage',
+                      'news_article_clip',
+                      'chat_bubble_exchange',
+                      'notification_pop',
+                      'browser_frame_scroll',
+                      'donut_progress_metric',
+                      'split_pros_cons',
+                      'definition_card',
+                      'step_progress_bar',
                     ],
                   },
                   kicker: {
@@ -312,7 +320,17 @@ export const EDITING_PLAN_SCHEMA = {
           },
           transition: {
             type: Type.STRING,
-            enum: ['none', 'crossfade', 'whip_slide', 'flash_white', 'zoom_blur'],
+            enum: [
+              'none',
+              'fade_flash',
+              'whip_pan_left',
+              'zoom_blur',
+              'slide_up',
+              'glitch_cut',
+              'crossfade',
+              'whip_slide',
+              'flash_white',
+            ],
             description: 'Efek transisi masuk segmen ala CapCut (gunakan variasi atau "none").',
           },
         },
@@ -352,7 +370,17 @@ export function sanitizeEditingPlan(
   const preferOverlay = Boolean(options?.preferOverlay || selectedStyle === 'tutorial_step');
   const validMotions = new Set(['zoom_in', 'zoom_out', 'shake', 'glitch', 'static']);
   const validSfx = new Set(['whoosh', 'pop', 'bass_drop', 'riser', 'none']);
-  const validTransitions = new Set(['none', 'crossfade', 'whip_slide', 'flash_white', 'zoom_blur']);
+  const validTransitions = new Set([
+    'none',
+    'fade_flash',
+    'whip_pan_left',
+    'zoom_blur',
+    'slide_up',
+    'glitch_cut',
+    'crossfade',
+    'whip_slide',
+    'flash_white',
+  ]);
   const validMgTemplates = new Set([
     'none',
     'headline_highlight',
@@ -367,6 +395,14 @@ export function sanitizeEditingPlan(
     'chat_popup',
     'search_bar',
     'photo_collage',
+    'news_article_clip',
+    'chat_bubble_exchange',
+    'notification_pop',
+    'browser_frame_scroll',
+    'donut_progress_metric',
+    'split_pros_cons',
+    'definition_card',
+    'step_progress_bar',
   ]);
   const validChartDirs = new Set(['up', 'down', 'volatile']);
 

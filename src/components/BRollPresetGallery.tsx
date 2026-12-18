@@ -1,6 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Film, GripVertical, Plus } from 'lucide-react';
-import type { BRollMotionGraphic, EditSegment, MotionGraphicTemplate } from '../types/editor';
+import type {
+  BRollMotionGraphic,
+  EditSegment,
+  MotionGraphicTemplate,
+  StyleProfile,
+} from '../types/editor';
 import { drawMotionGraphicBRoll } from '../utils/brollMotionGraphics';
 
 export const BROLL_DRAG_MIME = 'application/x-cutflow-broll-preset';
@@ -206,6 +211,134 @@ export const BROLL_PRESET_CARDS: BRollPresetMeta[] = [
     },
   },
   {
+    template: 'news_article_clip',
+    title: 'Kliping Artikel Media',
+    subtitle: 'Headline media + stabilo kuning',
+    defaultMg: {
+      template: 'news_article_clip',
+      kicker: 'MEDIA REPORT',
+      title: 'Strategi Visual Dinamis Naikkan Retensi 3x',
+      highlight_text: 'Naikkan Retensi 3x',
+      metric_value: 'EDISI 2026',
+      metric_label: 'Riset industri menunjukkan perubahan pola konsumsi video pendek.',
+      chart_direction: 'up',
+      compare_left: '',
+      compare_right: '',
+    },
+  },
+  {
+    template: 'chat_bubble_exchange',
+    title: 'Chat 3 Balon Berurutan',
+    subtitle: 'Percakapan WA/iMessage interaktif',
+    defaultMg: {
+      template: 'chat_bubble_exchange',
+      kicker: 'Tim Strategi',
+      title: 'Siap, langsung terapkan B-Roll dinamis!',
+      highlight_text: 'Ganti visual tiap 3 detik & pakai hook kuat!',
+      metric_value: '',
+      metric_label: '',
+      chart_direction: 'up',
+      compare_left: 'Kenapa audiens sering skip di detik awal?',
+      compare_right: 'Siap, langsung terapkan B-Roll dinamis!',
+    },
+  },
+  {
+    template: 'notification_pop',
+    title: 'Notifikasi Pop-Up',
+    subtitle: 'Banner atas ala iOS / macOS',
+    defaultMg: {
+      template: 'notification_pop',
+      kicker: 'STRIPE PAYOUT',
+      title: 'Penjualan Baru Diterima',
+      highlight_text: 'Konversi meningkat tajam setelah optimasi hook.',
+      metric_value: '+Rp 14,5 Jt',
+      metric_label: 'Order terverifikasi',
+      chart_direction: 'up',
+      compare_left: '',
+      compare_right: '',
+    },
+  },
+  {
+    template: 'browser_frame_scroll',
+    title: 'Browser Frame Scroll',
+    subtitle: 'Halaman web minimalis + scroll',
+    defaultMg: {
+      template: 'browser_frame_scroll',
+      kicker: 'https://cutflow.studio/riset',
+      title: 'Pola Retensi Video Pendek Modern',
+      highlight_text: 'Ringkasan visual membantu penonton memahami pesan 2x lebih cepat.',
+      metric_value: 'STUDI KASUS',
+      metric_label: 'Struktur halaman yang jelas meningkatkan waktu tonton.',
+      chart_direction: 'up',
+      compare_left: '',
+      compare_right: '',
+    },
+  },
+  {
+    template: 'donut_progress_metric',
+    title: 'Grafik Donat Metrik',
+    subtitle: 'Lingkaran persentase + angka',
+    defaultMg: {
+      template: 'donut_progress_metric',
+      kicker: 'METRIK KONVERSI',
+      title: 'Penonton Bertahan Penuh',
+      highlight_text: 'Naik +32% dari bulan lalu',
+      metric_value: '84%',
+      metric_label: 'Dibandingkan rata-rata baseline',
+      chart_direction: 'up',
+      compare_left: '',
+      compare_right: '',
+    },
+  },
+  {
+    template: 'split_pros_cons',
+    title: 'Split Pro vs Kontra',
+    subtitle: '2 kolom centang vs silang',
+    defaultMg: {
+      template: 'split_pros_cons',
+      kicker: 'MITOS VS FAKTA',
+      title: 'Kelebihan vs Kekurangan',
+      highlight_text: '',
+      metric_value: '',
+      metric_label: '',
+      chart_direction: 'volatile',
+      compare_left: 'Visual datar & lambat | Tanpa transisi',
+      compare_right: 'Hook visual cepat | Retensi tinggi',
+    },
+  },
+  {
+    template: 'definition_card',
+    title: 'Kartu Definisi Kamus',
+    subtitle: 'Glosarium kata + cara baca',
+    defaultMg: {
+      template: 'definition_card',
+      kicker: 'GLOSARIUM · NOMINA',
+      title: 'Retensi Audiens',
+      highlight_text: 'Kemampuan konten mempertahankan perhatian penonton hingga akhir video.',
+      metric_value: '/re·ten·si/',
+      metric_label: '',
+      chart_direction: 'up',
+      compare_left: '',
+      compare_right: '',
+    },
+  },
+  {
+    template: 'step_progress_bar',
+    title: 'Progress Bar Langkah',
+    subtitle: 'Indikator Langkah 2 dari 4',
+    defaultMg: {
+      template: 'step_progress_bar',
+      kicker: 'PROGRES EKSEKUSI',
+      title: 'Susun B-Roll & Motion Graphic',
+      highlight_text: 'Lanjut ke sinkronisasi transisi & SFX',
+      metric_value: '2/4',
+      metric_label: '',
+      chart_direction: 'up',
+      compare_left: '',
+      compare_right: '',
+    },
+  },
+  {
     template: 'none',
     title: 'Klip Stok / Kamera',
     subtitle: 'Video stok kata kunci atau unggahan',
@@ -272,10 +405,16 @@ export function mergePresetWithSegment(seg: EditSegment, preset: BRollPresetMeta
 interface PresetThumbnailCanvasProps {
   preset: BRollPresetMeta;
   accentColor: string;
+  styleProfile?: StyleProfile;
   hovered: boolean;
 }
 
-function PresetThumbnailCanvas({ preset, accentColor, hovered }: PresetThumbnailCanvasProps) {
+function PresetThumbnailCanvas({
+  preset,
+  accentColor,
+  styleProfile,
+  hovered,
+}: PresetThumbnailCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -309,7 +448,16 @@ function PresetThumbnailCanvas({ preset, accentColor, hovered }: PresetThumbnail
 
     if (!hovered) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      drawMotionGraphicBRoll(ctx, fakeSeg, 1.05, canvas.width, canvas.height, accentColor, false);
+      drawMotionGraphicBRoll(
+        ctx,
+        fakeSeg,
+        1.05,
+        canvas.width,
+        canvas.height,
+        accentColor,
+        false,
+        styleProfile
+      );
       return;
     }
 
@@ -318,12 +466,21 @@ function PresetThumbnailCanvas({ preset, accentColor, hovered }: PresetThumbnail
     const loop = (now: number) => {
       const elapsed = ((now - startAt) / 1000) % 2.2;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      drawMotionGraphicBRoll(ctx, fakeSeg, elapsed, canvas.width, canvas.height, accentColor, false);
+      drawMotionGraphicBRoll(
+        ctx,
+        fakeSeg,
+        elapsed,
+        canvas.width,
+        canvas.height,
+        accentColor,
+        false,
+        styleProfile
+      );
       rafId = requestAnimationFrame(loop);
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [preset, accentColor, hovered]);
+  }, [preset, accentColor, styleProfile, hovered]);
 
   if (preset.template === 'none') {
     return (
@@ -348,6 +505,7 @@ interface BRollPresetGalleryProps {
   activeTemplate: MotionGraphicTemplate;
   isBrollNeeded: boolean;
   accentColor?: string;
+  styleProfile?: StyleProfile;
   onSelectPreset: (preset: BRollPresetMeta) => void;
 }
 
@@ -355,6 +513,7 @@ export const BRollPresetGallery = React.memo(function BRollPresetGallery({
   activeTemplate,
   isBrollNeeded,
   accentColor = '#FACC15',
+  styleProfile,
   onSelectPreset,
 }: BRollPresetGalleryProps) {
   const [hoveredTpl, setHoveredTpl] = useState<MotionGraphicTemplate | null>(null);
@@ -396,6 +555,7 @@ export const BRollPresetGallery = React.memo(function BRollPresetGallery({
                 <PresetThumbnailCanvas
                   preset={preset}
                   accentColor={accentColor}
+                  styleProfile={styleProfile}
                   hovered={hoveredTpl === preset.template}
                 />
                 <span className="pointer-events-none absolute top-1 left-1 inline-flex items-center px-1 py-0.5 rounded bg-black/65 text-[#94A3B8] opacity-75 group-hover:opacity-100">

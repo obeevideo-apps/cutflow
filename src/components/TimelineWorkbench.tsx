@@ -35,6 +35,8 @@ import {
   COLOR_FILTER_PRESETS,
   DEFAULT_CAPTION_FONT_SCALE,
   DEFAULT_TRACK_VISIBILITY,
+  getAutoSyncSfxForTransition,
+  STYLE_THEME_PACKS,
   type AudioMixConfig,
   type BgmTimingConfig,
   type BRollMotionGraphic,
@@ -49,8 +51,10 @@ import {
   type ColorFilterPreset,
   type EditingPlan,
   type EditSegment,
+  type MotionGraphicTemplate,
   type SfxSyncPoint,
   type SfxType,
+  type StyleThemePackId,
   type ToggleableTrackKey,
   type TrackVisibilityMap,
   type TransitionType,
@@ -72,6 +76,7 @@ import {
   CHART_DIRECTIONS,
   ensureMotionGraphic,
   ensureOverlayConfig,
+  MOTION_GRAPHIC_OPTIONS,
   OVERLAY_POSITIONS,
 } from './BRollEditModal';
 import {
@@ -150,7 +155,7 @@ interface TimelineWorkbenchProps {
       'position' | 'box_style' | 'animation' | 'font_scale' | 'text_color' | 'highlight_color'
     >
   ) => void;
-  onApplyTransitionToAll?: (transition: TransitionType) => void;
+  onApplyTransitionToAll?: (transition: TransitionType, syncSfx?: boolean) => void;
   onApplyBrollModeToAll?: (mode: 'fullscreen' | 'overlay') => void;
   brollAssets: Record<number, BRollAsset>;
   onAttachBroll: (segmentId: number, file: File | null) => void;
@@ -171,15 +176,20 @@ interface TimelineWorkbenchProps {
   trackVisibility?: TrackVisibilityMap;
   onToggleTrackVisibility?: (track: ToggleableTrackKey) => void;
   onShowAllTracks?: () => void;
+  onApplyThemePack?: (packId: StyleThemePackId) => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
 const TRANSITIONS: Array<{ value: TransitionType; label: string }> = [
-  { value: 'none', label: 'Potong Langsung (Cut)' },
-  { value: 'crossfade', label: 'Crossfade Halus' },
-  { value: 'whip_slide', label: 'Whip Slide' },
-  { value: 'flash_white', label: 'Flash Putih' },
-  { value: 'zoom_blur', label: 'Zoom Blur Burst' },
+  { value: 'none', label: 'Potong Langsung (none)' },
+  { value: 'fade_flash', label: 'Fade Flash (fade_flash)' },
+  { value: 'whip_pan_left', label: 'Whip Pan Left (whip_pan_left)' },
+  { value: 'zoom_blur', label: 'Zoom Blur (zoom_blur)' },
+  { value: 'slide_up', label: 'Slide Up (slide_up)' },
+  { value: 'glitch_cut', label: 'Glitch Cut (glitch_cut)' },
+  { value: 'crossfade', label: 'Crossfade (Legacy)' },
+  { value: 'whip_slide', label: 'Whip Slide (Legacy)' },
+  { value: 'flash_white', label: 'Flash Putih (Legacy)' },
 ];
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SFX_TYPES: SfxType[] = ['whoosh', 'pop', 'bass_drop', 'riser', 'none'];
@@ -281,6 +291,7 @@ export function TimelineWorkbench({
   trackVisibility,
   onToggleTrackVisibility,
   onShowAllTracks,
+  onApplyThemePack,
 }: TimelineWorkbenchProps) {
   const vis = { ...DEFAULT_TRACK_VISIBILITY, ...(trackVisibility ?? {}) };
   const hiddenTrackCount = (Object.keys(vis) as ToggleableTrackKey[]).filter((k) => !vis[k]).length;
@@ -293,6 +304,7 @@ export function TimelineWorkbench({
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
   const [detailSubTab, setDetailSubTab] = useState<'footage' | 'caption' | 'motion' | 'broll' | 'sfx'>('caption');
   const [dragOverSegId, setDragOverSegId] = useState<number | null>(null);
+  const [autoSyncSfx, setAutoSyncSfx] = useState<boolean>(true);
   const showStudioExtras =
     typeof controlledExtras === 'boolean' ? controlledExtras : internalShowExtras;
   const setExtrasOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -2953,6 +2965,46 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
+              {/* 1-Click Style Profile Theme Packs (Global Style + Caption + B-Roll Theme) */}
+              {onApplyThemePack && (
+                <div className="space-y-1.5 pt-2 border-t border-[#1F2735]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#CBD5E1]">
+                      1-Click Style Preset (Theme Pack)
+                    </span>
+                    <span className="text-[10px] font-mono text-[#38BDF8]">
+                      Terapkan Global
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {STYLE_THEME_PACKS.map((pack) => {
+                      const active =
+                        plan.style_profile?.theme_pack === pack.id ||
+                        plan.selected_style === pack.id;
+                      return (
+                        <button
+                          key={pack.id}
+                          type="button"
+                          onClick={() => onApplyThemePack(pack.id)}
+                          title={pack.tagline}
+                          className={`flex items-center gap-1.5 px-2 py-1.5 rounded border text-[10px] font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? 'border-[#38BDF8] bg-[#38BDF8]/15 text-white'
+                              : 'border-[#242E3F] bg-[#0B0E14] text-[#CBD5E1] hover:border-[#475569]'
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/25"
+                            style={{ backgroundColor: pack.style_profile.highlight_color }}
+                          />
+                          <span className="truncate">{pack.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Caption Color Palettes + Custom Text/Highlight Colors */}
               <div className="space-y-2 pt-2 border-t border-[#1F2735]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3134,12 +3186,30 @@ export function TimelineWorkbench({
                   <label className="block text-[11px] text-[#94A3B8] mb-1">Transisi Masuk</label>
                   <select
                     value={selectedSegment.transition || 'none'}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextTr = e.target.value as TransitionType;
+                      const suggestion = autoSyncSfx ? getAutoSyncSfxForTransition(nextTr) : null;
                       onUpdateSegment(selectedSegment.segment_id, (seg) => ({
                         ...seg,
-                        transition: e.target.value as TransitionType,
-                      }))
-                    }
+                        transition: nextTr,
+                        ...(suggestion
+                          ? {
+                              sfx: {
+                                ...seg.sfx,
+                                type: suggestion.sfxType,
+                                sync_point: suggestion.syncPoint,
+                              },
+                            }
+                          : {}),
+                      }));
+                      if (suggestion && suggestion.sfxType !== 'none') {
+                        playSfxCue(
+                          suggestion.sfxType,
+                          selectedSegment.sfx.volume_db,
+                          audioMix.sfxVolume
+                        );
+                      }
+                    }}
                     className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                   >
                     {TRANSITIONS.map((tr) => (
@@ -3148,6 +3218,20 @@ export function TimelineWorkbench({
                       </option>
                     ))}
                   </select>
+                  <div className="mt-1.5 flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[10px] text-[#CBD5E1] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoSyncSfx}
+                        onChange={(e) => setAutoSyncSfx(e.target.checked)}
+                        className="accent-[#EA580C] rounded cursor-pointer"
+                      />
+                      <span>Auto-Sync SFX</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-[#FBBF24] truncate">
+                      {getAutoSyncSfxForTransition(selectedSegment.transition || 'none').label}
+                    </span>
+                  </div>
                 </div>
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
@@ -3182,10 +3266,13 @@ export function TimelineWorkbench({
                 {onApplyTransitionToAll && (
                   <button
                     type="button"
-                    onClick={() => onApplyTransitionToAll(selectedSegment.transition || 'none')}
+                    onClick={() =>
+                      onApplyTransitionToAll(selectedSegment.transition || 'none', autoSyncSfx)
+                    }
                     className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer shrink-0"
                   >
-                    Terapkan transisi ({selectedSegment.transition || 'none'}) ke semua segmen
+                    Terapkan transisi ({selectedSegment.transition || 'none'}
+                    {autoSyncSfx ? ' + SFX' : ''}) ke semua segmen
                   </button>
                 )}
               </div>
@@ -3251,11 +3338,52 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
+              {/* Dropdown Template Motion Graphic di Inspektor Segmen */}
+              <div className="rounded-md border border-[#1F2735] bg-[#0B0E14] p-2.5 space-y-1.5">
+                <label className="block text-[10px] font-medium text-[#94A3B8]">
+                  Template B-Roll / Motion Graphic
+                </label>
+                <select
+                  value={selectedSegment.b_roll.motion_graphic?.template || 'none'}
+                  onChange={(e) => {
+                    const nextTpl = e.target.value as MotionGraphicTemplate;
+                    const matchedPreset = BROLL_PRESET_CARDS.find((p) => p.template === nextTpl);
+                    if (matchedPreset) {
+                      handleSelectBrollPreset(matchedPreset);
+                    } else {
+                      onUpdateSegment(
+                        selectedSegment.segment_id,
+                        (seg) => ({
+                          ...seg,
+                          b_roll: {
+                            ...seg.b_roll,
+                            needed: nextTpl !== 'none' ? true : seg.b_roll.needed,
+                            motion_graphic: {
+                              ...ensureMotionGraphic(seg),
+                              template: nextTpl,
+                            },
+                          },
+                        }),
+                        true
+                      );
+                    }
+                  }}
+                  className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                >
+                  {MOTION_GRAPHIC_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               {/* Visual Preview Preset Gallery (Drag to Timeline or Click +) */}
               <BRollPresetGallery
                 activeTemplate={selectedSegment.b_roll.motion_graphic?.template || 'none'}
                 isBrollNeeded={selectedSegment.b_roll.needed}
                 accentColor={plan.style_profile?.highlight_color}
+                styleProfile={plan.style_profile}
                 onSelectPreset={handleSelectBrollPreset}
               />
 
@@ -3496,12 +3624,19 @@ export function TimelineWorkbench({
                     tpl === 'checklist_steps' ||
                     tpl === 'roadmap_timeline' ||
                     tpl === 'photo_collage';
-                  const isChat = tpl === 'chat_popup';
+                  const isChat = tpl === 'chat_popup' || tpl === 'chat_bubble_exchange';
                   const isSearch = tpl === 'search_bar';
                   const isCollage = tpl === 'photo_collage';
+                  const isComparison = tpl === 'comparison_card' || tpl === 'split_pros_cons';
                   const hasHighlightInput =
                     tpl === 'headline_highlight' ||
+                    tpl === 'news_article_clip' ||
                     tpl === 'social_proof_card' ||
+                    tpl === 'notification_pop' ||
+                    tpl === 'browser_frame_scroll' ||
+                    tpl === 'donut_progress_metric' ||
+                    tpl === 'definition_card' ||
+                    tpl === 'step_progress_bar' ||
                     tpl === 'kinetic_quote' ||
                     isSearch;
                   const hasMetricInput =
@@ -3509,14 +3644,26 @@ export function TimelineWorkbench({
                     tpl === 'big_stat' ||
                     tpl === 'social_proof_card' ||
                     tpl === 'dashboard_mockup' ||
+                    tpl === 'news_article_clip' ||
+                    tpl === 'notification_pop' ||
+                    tpl === 'browser_frame_scroll' ||
+                    tpl === 'donut_progress_metric' ||
+                    tpl === 'definition_card' ||
+                    tpl === 'step_progress_bar' ||
                     isSearch;
                   const hasChartDirInput = tpl === 'trend_chart' || tpl === 'dashboard_mockup';
 
                   const kickerLabel =
                     tpl === 'social_proof_card'
                       ? 'Handle / Akun'
-                      : tpl === 'dashboard_mockup' || isSearch
-                      ? 'Domain / Sumber'
+                      : tpl === 'dashboard_mockup' || tpl === 'browser_frame_scroll' || isSearch
+                      ? 'Domain / URL / Sumber'
+                      : tpl === 'news_article_clip'
+                      ? 'Nama Media'
+                      : tpl === 'notification_pop'
+                      ? 'Nama Aplikasi / Pengirim'
+                      : tpl === 'definition_card'
+                      ? 'Kategori / Jenis Kata'
                       : isChat
                       ? 'Nama Kontak Chat'
                       : isCollage
@@ -3527,10 +3674,14 @@ export function TimelineWorkbench({
                       ? 'Isi Postingan'
                       : tpl === 'kinetic_quote'
                       ? 'Kalimat Kutipan'
+                      : tpl === 'definition_card'
+                      ? 'Kata / Istilah Utama'
+                      : tpl === 'step_progress_bar'
+                      ? 'Judul Langkah Aktif'
                       : isSearch
                       ? 'Kata Kunci Pencarian'
                       : isChat
-                      ? 'Topik Percakapan'
+                      ? 'Topik / Balasan Penutup'
                       : 'Judul Kartu';
 
                   const updateMg = (patch: Partial<BRollMotionGraphic>) =>
@@ -3589,6 +3740,14 @@ export function TimelineWorkbench({
                           <label className="block text-[10px] text-[#94A3B8] mb-1">
                             {tpl === 'kinetic_quote'
                               ? 'Frasa Blok Highlight'
+                              : tpl === 'definition_card'
+                              ? 'Arti / Definisi Singkat'
+                              : tpl === 'notification_pop'
+                              ? 'Isi Pesan Notifikasi'
+                              : tpl === 'browser_frame_scroll'
+                              ? 'Kutipan Callout Halaman'
+                              : tpl === 'step_progress_bar'
+                              ? 'Catatan Langkah Berikutnya'
                               : isSearch
                               ? 'Hasil Teratas / Jawaban'
                               : 'Teks Sorotan / Stabilo'}
@@ -3609,6 +3768,14 @@ export function TimelineWorkbench({
                             <label className="block text-[10px] text-[#94A3B8] mb-1">
                               {tpl === 'social_proof_card'
                                 ? 'Angka Viral'
+                                : tpl === 'donut_progress_metric'
+                                ? 'Persentase (mis. 84%)'
+                                : tpl === 'step_progress_bar'
+                                ? 'Posisi (mis. 2/4)'
+                                : tpl === 'definition_card'
+                                ? 'Cara Baca / Fonetik'
+                                : tpl === 'news_article_clip'
+                                ? 'Edisi / Tanggal'
                                 : isSearch
                                 ? 'Badge Jumlah Hasil'
                                 : 'Angka / Metrik'}
@@ -3617,7 +3784,17 @@ export function TimelineWorkbench({
                               type="text"
                               value={mg.metric_value}
                               onChange={(e) => updateMg({ metric_value: e.target.value })}
-                              placeholder={isSearch ? '1.4M hasil' : '+240% / 24.8K'}
+                              placeholder={
+                                tpl === 'donut_progress_metric'
+                                  ? '84%'
+                                  : tpl === 'step_progress_bar'
+                                  ? '2/4'
+                                  : tpl === 'definition_card'
+                                  ? '/re·ten·si/'
+                                  : isSearch
+                                  ? '1.4M hasil'
+                                  : '+240% / 24.8K'
+                              }
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>
@@ -3655,25 +3832,41 @@ export function TimelineWorkbench({
                         </div>
                       )}
 
-                      {tpl === 'comparison_card' && (
+                      {isComparison && (
                         <div className="grid grid-cols-2 gap-2">
                           <div>
-                            <label className="block text-[10px] text-[#94A3B8] mb-1">Sisi Kiri</label>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              {tpl === 'split_pros_cons'
+                                ? 'Kolom Kontra / Mitos (|)'
+                                : 'Sisi Kiri'}
+                            </label>
                             <input
                               type="text"
                               value={mg.compare_left}
                               onChange={(e) => updateMg({ compare_left: e.target.value })}
-                              placeholder="Umum / Lama"
+                              placeholder={
+                                tpl === 'split_pros_cons'
+                                  ? 'Visual datar | Tanpa hook'
+                                  : 'Umum / Lama'
+                              }
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>
                           <div>
-                            <label className="block text-[10px] text-[#94A3B8] mb-1">Sisi Kanan</label>
+                            <label className="block text-[10px] text-[#94A3B8] mb-1">
+                              {tpl === 'split_pros_cons'
+                                ? 'Kolom Pro / Fakta (|)'
+                                : 'Sisi Kanan'}
+                            </label>
                             <input
                               type="text"
                               value={mg.compare_right}
                               onChange={(e) => updateMg({ compare_right: e.target.value })}
-                              placeholder="Strategi / Baru"
+                              placeholder={
+                                tpl === 'split_pros_cons'
+                                  ? 'Hook kuat | B-Roll dinamis'
+                                  : 'Strategi / Baru'
+                              }
                               className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                             />
                           </div>
@@ -3804,9 +3997,36 @@ export function TimelineWorkbench({
                 isDetailPane && detailSubTab !== 'sfx' ? 'hidden' : ''
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Sound Effect (SFX)</span>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const suggestion = getAutoSyncSfxForTransition(
+                        selectedSegment.transition || 'none'
+                      );
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        sfx: {
+                          ...seg.sfx,
+                          type: suggestion.sfxType,
+                          sync_point: suggestion.syncPoint,
+                        },
+                      }));
+                      if (suggestion.sfxType !== 'none') {
+                        playSfxCue(
+                          suggestion.sfxType,
+                          selectedSegment.sfx.volume_db,
+                          audioMix.sfxVolume
+                        );
+                      }
+                    }}
+                    title={`Saran SFX untuk transisi ${selectedSegment.transition || 'none'}: ${getAutoSyncSfxForTransition(selectedSegment.transition || 'none').label}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#38BDF8] text-[10px] font-medium text-[#38BDF8] cursor-pointer"
+                  >
+                    Sync Transisi ({selectedSegment.transition || 'none'})
+                  </button>
                   {selectedSegment.sfx.type !== 'none' && (
                     <button
                       type="button"

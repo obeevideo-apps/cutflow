@@ -1,4 +1,44 @@
-import type { BRollMotionGraphic, EditSegment } from '../types/editor';
+import type { BRollMotionGraphic, EditSegment, StyleProfile } from '../types/editor';
+
+interface ResolvedBRollTheme {
+  highlightColor: string;
+  primaryColor: string;
+  sansFont: string;
+  headingFont: string;
+  isGlass: boolean;
+  isSaas: boolean;
+  isEditorial: boolean;
+}
+
+function resolveBRollTheme(accentColor: string, styleProfile?: StyleProfile): ResolvedBRollTheme {
+  const highlightColor = accentColor || styleProfile?.highlight_color || '#FACC15';
+  const primaryColor = styleProfile?.primary_color || '#FFFFFF';
+  const fontHint = (styleProfile?.font_style || '').toLowerCase();
+  const cardStyle = styleProfile?.card_style;
+
+  const isSerif =
+    cardStyle === 'editorial_paper' ||
+    (fontHint.includes('serif') && !fontHint.includes('sans-serif'));
+  const isCleanSans =
+    cardStyle === 'glass_clean' || fontHint.includes('inter') || fontHint.includes('apple');
+
+  const sansFont = isCleanSans
+    ? '"Inter", "Plus Jakarta Sans", sans-serif'
+    : '"Plus Jakarta Sans", "Inter", sans-serif';
+  const headingFont = isSerif
+    ? '"Playfair Display", "Merriweather", Georgia, serif'
+    : sansFont;
+
+  return {
+    highlightColor,
+    primaryColor,
+    sansFont,
+    headingFont,
+    isGlass: cardStyle === 'glass_clean',
+    isSaas: cardStyle === 'saas_dashboard',
+    isEditorial: cardStyle === 'editorial_paper',
+  };
+}
 
 function easeOutCubic(t: number): number {
   const c = Math.min(1, Math.max(0, t));
@@ -1712,6 +1752,1143 @@ function drawPhotoCollage(
   });
 }
 
+/**
+ * Template 13: News Article Clipping with Masthead & Animated Highlighter Sweep
+ */
+function drawNewsArticleClip(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.34);
+  const markerSweep = easeOutCubic((segElapsed - 0.24) / 0.56);
+  const driftY = Math.sin(segElapsed * 1.4) * 2.5;
+
+  const cardW = isPortrait ? w * 0.88 : w * 0.74;
+  const cardH = isPortrait ? h * 0.46 : h * 0.62;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47) + driftY);
+  ctx.rotate(-0.014 + (1 - easeOutCubic(segElapsed / 0.38)) * 0.032);
+  ctx.scale(0.87 + 0.13 * enter, 0.87 + 0.13 * enter);
+
+  // Soft clipping shadow + warm newsprint surface
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 16;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 10);
+  ctx.fillStyle = theme.isSaas ? '#F8FAFC' : '#F7F3E8';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+
+  // Top accent media strip
+  const padX = cardW * 0.075;
+  const padY = cardH * 0.1;
+  const innerW = cardW - padX * 2;
+  const topY = cardY + padY;
+
+  // Media masthead pill + live indicator
+  const badgeH = Math.max(20, Math.round(cardH * 0.085));
+  const badgeW = Math.min(innerW * 0.42, Math.max(92, cardW * 0.26));
+  drawRoundedRect(ctx, cardX + padX, topY, badgeW, badgeH, 5);
+  ctx.fillStyle = '#0F172A';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cardX + padX + 12, topY + badgeH / 2, 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#EF4444';
+  ctx.fill();
+
+  const outletFont = Math.max(9, Math.round(badgeH * 0.48));
+  ctx.font = `800 ${outletFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#F8FAFC';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    (mg.kicker || 'MEDIA REPORT').toUpperCase().slice(0, 16),
+    cardX + padX + 21,
+    topY + badgeH / 2 + 0.5
+  );
+
+  // Date / issue label on top right
+  ctx.font = `600 ${Math.max(10, Math.round(cardW * 0.024))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#64748B';
+  ctx.textAlign = 'right';
+  ctx.fillText((mg.metric_value || 'EDISI TERBARU').toUpperCase().slice(0, 18), cardX + cardW - padX, topY + badgeH / 2 + 0.5);
+
+  // Divider line under masthead
+  const ruleY = topY + badgeH + 10;
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(cardX + padX, ruleY, innerW, 2);
+
+  // Article Headline with automatic highlighter sweep
+  const headlineSize = Math.max(17, Math.round(cardW * (isPortrait ? 0.062 : 0.05)));
+  ctx.font = `800 ${headlineSize}px ${theme.headingFont}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const headlineText =
+    mg.title || 'Perubahan Strategi Konten Mendorong Kenaikan Retensi Penonton Hingga 3x Lipat';
+  const lines = wrapTextLines(ctx, headlineText, innerW, 3);
+  const lineH = headlineSize * 1.28;
+  const titleTop = ruleY + Math.max(12, cardH * 0.055);
+  const hlLower = (mg.highlight_text || '').toLowerCase().trim();
+  const markerColor = theme.highlightColor || '#FACC15';
+
+  lines.forEach((line, idx) => {
+    const ly = titleTop + idx * lineH;
+    const lw = ctx.measureText(line).width;
+    const isMatch = hlLower
+      ? line.toLowerCase().includes(hlLower) || idx === 1
+      : idx === 0 || idx === 1;
+
+    if (isMatch && markerSweep > 0.02) {
+      ctx.save();
+      ctx.fillStyle = markerColor;
+      ctx.globalAlpha = 0.88;
+      drawRoundedRect(
+        ctx,
+        cardX + padX - 5,
+        ly + headlineSize * 0.08,
+        Math.min(innerW + 10, lw + 10) * markerSweep,
+        headlineSize * 0.96,
+        3
+      );
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = '#0F172A';
+    ctx.fillText(line, cardX + padX, ly);
+  });
+
+  // Sub-excerpt & column skeleton lines
+  const subTop = titleTop + lines.length * lineH + Math.max(12, cardH * 0.05);
+  const subFont = Math.max(11, Math.round(cardW * 0.029));
+  ctx.font = `500 ${subFont}px ${theme.sansFont}`;
+  ctx.fillStyle = '#475569';
+  const subLines = wrapTextLines(
+    ctx,
+    mg.metric_label || mg.highlight_text || 'Laporan riset industri digital mencatat perubahan pola konsumsi video pendek.',
+    innerW,
+    2
+  );
+  subLines.forEach((ln, idx) => {
+    const sy = subTop + idx * (subFont * 1.35);
+    if (sy + subFont < cardY + cardH - padY) {
+      ctx.fillText(ln, cardX + padX, sy);
+    }
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Template 14: Sequential 2-3 Bubble Chat Exchange (WhatsApp / iMessage Style)
+ */
+function drawChatBubbleExchange(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const cardW = isPortrait ? w * 0.9 : w * 0.72;
+  const cardH = isPortrait ? h * 0.5 : h * 0.68;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+  const enter = easeOutBack(segElapsed / 0.3);
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.9 + 0.1 * enter, 0.9 + 0.1 * enter);
+
+  // Frosted modern messenger shell
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 14;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 20);
+  ctx.fillStyle = theme.isGlass ? 'rgba(18, 24, 38, 0.9)' : '#0E1420';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = theme.isSaas ? 'rgba(99, 102, 241, 0.45)' : 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = theme.isSaas ? 1.5 : 1.25;
+  ctx.stroke();
+
+  // Top Contact Pill Header
+  const headerH = Math.max(38, cardH * 0.14);
+  drawRoundedRect(ctx, cardX, cardY, cardW, headerH, 20);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.fill();
+  ctx.fillRect(cardX, cardY + headerH - 12, cardW, 12);
+
+  const avR = Math.max(11, headerH * 0.28);
+  const avX = cardX + 18 + avR;
+  const avY = cardY + headerH / 2;
+  ctx.beginPath();
+  ctx.arc(avX, avY, avR, 0, Math.PI * 2);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+
+  const contactName = (mg.kicker || 'Tim Strategi').trim();
+  ctx.font = `800 ${Math.round(avR * 0.9)}px ${theme.sansFont}`;
+  ctx.fillStyle = '#0B0E14';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(contactName.charAt(0).toUpperCase() || 'T', avX, avY + 0.5);
+
+  const nameFont = Math.max(12, Math.round(cardW * 0.032));
+  ctx.textAlign = 'left';
+  ctx.font = `700 ${nameFont}px ${theme.sansFont}`;
+  ctx.fillStyle = theme.primaryColor;
+  ctx.fillText(contactName.slice(0, 26), avX + avR + 10, avY - nameFont * 0.34);
+
+  const isTyping = segElapsed >= 0.26 && segElapsed <= 0.46;
+  ctx.font = `600 ${Math.max(10, Math.round(nameFont * 0.72))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = isTyping ? theme.highlightColor : '#4ADE80';
+  ctx.fillText(isTyping ? 'mengetik...' : 'online', avX + avR + 10, avY + nameFont * 0.48);
+
+  const padX = cardW * 0.055;
+  const maxBubbleW = cardW * 0.76;
+  const msgFont = Math.max(12, Math.round(cardW * (isPortrait ? 0.036 : 0.029)));
+  const lineH = msgFont * 1.3;
+  let cursorY = cardY + headerH + Math.max(14, cardH * 0.055);
+
+  const bubbles: Array<{ text: string; isSelf: boolean; delay: number; time: string }> = [
+    {
+      text: mg.compare_left || 'Kenapa audiens kita sering drop di detik awal?',
+      isSelf: false,
+      delay: 0.06,
+      time: '09:41',
+    },
+    {
+      text: mg.highlight_text || 'Karena visualnya belum ganti tiap 3 detik!',
+      isSelf: true,
+      delay: 0.45,
+      time: '09:41',
+    },
+    {
+      text: mg.compare_right || mg.title || 'Siap, langsung terapkan B-Roll dinamis sekarang.',
+      isSelf: false,
+      delay: 0.9,
+      time: '09:42',
+    },
+  ];
+
+  bubbles.forEach((b) => {
+    const p = easeOutBack((segElapsed - b.delay) / 0.32);
+    const alpha = easeOutCubic((segElapsed - b.delay) / 0.2);
+    if (alpha <= 0.01) return;
+
+    ctx.font = `600 ${msgFont}px ${theme.sansFont}`;
+    const lines = wrapTextLines(ctx, b.text, maxBubbleW - 26, 2);
+    const longest = Math.max(76, ...lines.map((l) => ctx.measureText(l).width));
+    const bubbleW = Math.min(maxBubbleW, longest + 28);
+    const bubbleH = lines.length * lineH + 20;
+    const bx = b.isSelf ? cardX + cardW - padX - bubbleW : cardX + padX;
+
+    if (cursorY + bubbleH > cardY + cardH - 10) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(b.isSelf ? (1 - Math.min(1, p)) * 16 : (1 - Math.min(1, p)) * -16, 0);
+
+    drawRoundedRect(ctx, bx, cursorY, bubbleW, bubbleH, 14);
+    ctx.fillStyle = b.isSelf ? theme.highlightColor : '#1E293B';
+    ctx.fill();
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = b.isSelf ? '#0B0E14' : theme.primaryColor;
+    lines.forEach((ln, li) => {
+      ctx.fillText(ln, bx + 13, cursorY + 8 + li * lineH);
+    });
+
+    ctx.font = `500 ${Math.max(9, Math.round(msgFont * 0.62))}px "JetBrains Mono", monospace`;
+    ctx.fillStyle = b.isSelf ? 'rgba(11, 14, 20, 0.7)' : '#94A3B8';
+    ctx.textAlign = 'right';
+    ctx.fillText(b.isSelf ? `${b.time} ✓✓` : b.time, bx + bubbleW - 10, cursorY + bubbleH - 12);
+
+    ctx.restore();
+    cursorY += bubbleH + Math.max(8, cardH * 0.03);
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Template 15: iOS / macOS Top Push Notification Pop-Up
+ */
+function drawNotificationPop(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const drop = easeOutBack(segElapsed / 0.34);
+  const fade = easeOutCubic(segElapsed / 0.22);
+
+  const bannerW = isPortrait ? w * 0.9 : w * 0.74;
+  const bannerH = isPortrait ? Math.max(92, h * 0.16) : Math.max(96, h * 0.25);
+  const targetY = isPortrait ? h * 0.22 : h * 0.26;
+  const startOffsetY = (1 - Math.min(1.06, drop)) * -42;
+
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.translate(w / 2, targetY + startOffsetY);
+
+  // Stacked subtle secondary card behind main notification
+  ctx.save();
+  ctx.globalAlpha = fade * 0.45;
+  ctx.translate(0, bannerH * 0.18);
+  ctx.scale(0.93, 0.93);
+  drawRoundedRect(ctx, -bannerW / 2, 0, bannerW, bannerH, 20);
+  ctx.fillStyle = '#182234';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+
+  // Main iOS/macOS Frosted Glass Notification Banner
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 14;
+  drawRoundedRect(ctx, -bannerW / 2, 0, bannerW, bannerH, 20);
+  ctx.fillStyle = theme.isGlass ? 'rgba(26, 33, 48, 0.94)' : '#141B29';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+
+  ctx.strokeStyle = theme.isSaas ? theme.highlightColor : 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = theme.isSaas ? 1.5 : 1.25;
+  ctx.stroke();
+
+  const pad = Math.max(14, bannerW * 0.042);
+  const iconSize = Math.max(36, bannerH * 0.48);
+  const iconX = -bannerW / 2 + pad;
+  const iconY = (bannerH - iconSize) / 2;
+
+  // App Icon Tile
+  drawRoundedRect(ctx, iconX, iconY, iconSize, iconSize, 12);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+
+  // Crisp bell / bolt mark inside app icon
+  ctx.save();
+  ctx.translate(iconX + iconSize / 2, iconY + iconSize / 2);
+  ctx.fillStyle = '#0B0E14';
+  ctx.beginPath();
+  ctx.arc(0, -iconSize * 0.04, iconSize * 0.2, Math.PI, 0);
+  ctx.lineTo(iconSize * 0.24, iconSize * 0.16);
+  ctx.lineTo(-iconSize * 0.24, iconSize * 0.16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, iconSize * 0.22, iconSize * 0.07, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const textX = iconX + iconSize + pad * 0.85;
+  const textMaxW = bannerW - (textX - -bannerW / 2) - pad;
+
+  // Top row: App/Sender Name + Timestamp
+  const appFont = Math.max(11, Math.round(bannerW * 0.026));
+  ctx.font = `700 ${appFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText((mg.kicker || 'NOTIFIKASI MASUK').toUpperCase().slice(0, 22), textX, pad * 0.9);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#64748B';
+  ctx.fillText('Baru saja', bannerW / 2 - pad, pad * 0.9);
+
+  // Notification Title + Optional Highlighted Metric Pill
+  const titleFont = Math.max(14, Math.round(bannerW * (isPortrait ? 0.04 : 0.033)));
+  ctx.font = `800 ${titleFont}px ${theme.sansFont}`;
+  ctx.fillStyle = theme.primaryColor;
+  ctx.textAlign = 'left';
+  const titleY = pad * 0.9 + appFont + 5;
+  const metricText = (mg.metric_value || '').trim();
+  const titleLines = wrapTextLines(
+    ctx,
+    mg.title || 'Penjualan Baru Dikonfirmasi',
+    metricText ? textMaxW * 0.72 : textMaxW,
+    1
+  );
+  ctx.fillText(titleLines[0] || '', textX, titleY);
+
+  if (metricText) {
+    const pillFont = Math.max(11, Math.round(titleFont * 0.82));
+    ctx.font = `800 ${pillFont}px "JetBrains Mono", monospace`;
+    const pillW = Math.min(textMaxW * 0.4, ctx.measureText(metricText).width + 16);
+    const pillH = pillFont * 1.5;
+    const pillX = bannerW / 2 - pad - pillW;
+    drawRoundedRect(ctx, pillX, titleY - 1, pillW, pillH, 999);
+    ctx.fillStyle = theme.highlightColor;
+    ctx.fill();
+    ctx.fillStyle = '#0B0E14';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(metricText.slice(0, 14), pillX + pillW / 2, titleY - 1 + pillH / 2 + 0.5);
+  }
+
+  // Detail body line
+  const subFont = Math.max(11, Math.round(bannerW * 0.029));
+  ctx.font = `500 ${subFont}px ${theme.sansFont}`;
+  ctx.fillStyle = '#CBD5E1';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const detailText = mg.highlight_text || mg.metric_label || 'Konversi naik signifikan setelah hook 3 detik.';
+  const detailLines = wrapTextLines(ctx, detailText, textMaxW, 2);
+  detailLines.forEach((ln, idx) => {
+    const dy = titleY + titleFont + 6 + idx * (subFont * 1.25);
+    if (dy + subFont < bannerH - 8) {
+      ctx.fillText(ln, textX, dy);
+    }
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Template 16: Animated Donut / Radial Progress Metric Card
+ */
+function parseDonutPercentage(rawValue: string): { targetPct: number; displayLabel: string } {
+  const cleaned = (rawValue || '').trim();
+  if (!cleaned) return { targetPct: 78, displayLabel: '78%' };
+
+  const ratioMatch = cleaned.match(/(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/);
+  if (ratioMatch) {
+    const num = parseFloat(ratioMatch[1].replace(',', '.'));
+    const den = parseFloat(ratioMatch[2].replace(',', '.'));
+    if (den > 0) {
+      return {
+        targetPct: Math.min(100, Math.max(5, Math.round((num / den) * 100))),
+        displayLabel: cleaned,
+      };
+    }
+  }
+
+  const numMatch = cleaned.match(/\d+(?:[.,]\d+)?/);
+  if (numMatch) {
+    const val = parseFloat(numMatch[0].replace(',', '.'));
+    const pct = val <= 10 && !cleaned.includes('%') ? Math.round(val * 10) : Math.round(val);
+    return {
+      targetPct: Math.min(100, Math.max(5, pct)),
+      displayLabel: cleaned.includes('%') ? cleaned : `${Math.min(100, Math.max(5, pct))}%`,
+    };
+  }
+
+  return { targetPct: 78, displayLabel: cleaned };
+}
+
+function drawDonutProgressMetric(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.34);
+  const sweepProg = easeOutCubic((segElapsed - 0.1) / 0.85);
+
+  const cardW = isPortrait ? w * 0.86 : w * 0.68;
+  const cardH = isPortrait ? h * 0.48 : h * 0.66;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.88 + 0.12 * enter, 0.88 + 0.12 * enter);
+
+  // Card Container
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 16;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 20);
+  ctx.fillStyle = theme.isGlass ? 'rgba(18, 25, 38, 0.9)' : '#101622';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = theme.isSaas ? 'rgba(99, 102, 241, 0.45)' : 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = theme.isSaas ? 1.5 : 1.25;
+  ctx.stroke();
+
+  // Top Kicker
+  const pad = Math.max(16, cardW * 0.065);
+  const kickerFont = Math.max(11, Math.round(cardW * 0.028));
+  ctx.font = `700 ${kickerFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = theme.highlightColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText((mg.kicker || 'METRIK KINERJA').toUpperCase().slice(0, 28), 0, cardY + pad);
+
+  // Donut Ring Geometry
+  const { targetPct, displayLabel } = parseDonutPercentage(mg.metric_value || '84%');
+  const currentPct = targetPct * sweepProg;
+  const radius = Math.min(cardW * 0.25, cardH * 0.25);
+  const strokeW = Math.max(11, radius * 0.24);
+  const centerY = cardY + cardH * 0.44;
+
+  // Track Ring
+  ctx.beginPath();
+  ctx.arc(0, centerY, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  ctx.lineWidth = strokeW;
+  ctx.stroke();
+
+  // Animated Progress Arc
+  const startAngle = -Math.PI / 2;
+  const endAngle = startAngle + (Math.PI * 2 * currentPct) / 100;
+  if (currentPct > 0.5) {
+    ctx.save();
+    ctx.shadowColor = theme.highlightColor;
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.arc(0, centerY, radius, startAngle, endAngle);
+    ctx.strokeStyle = theme.highlightColor;
+    ctx.lineWidth = strokeW;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+
+    // Glowing tip highlight dot
+    const tipX = Math.cos(endAngle) * radius;
+    const tipY = centerY + Math.sin(endAngle) * radius;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, strokeW * 0.34, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+  }
+
+  // Center Animated Number
+  const valFont = Math.max(22, Math.round(radius * 0.68));
+  ctx.font = `900 ${valFont}px ${theme.headingFont}`;
+  ctx.fillStyle = theme.primaryColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const shownText =
+    sweepProg > 0.96 && !displayLabel.endsWith('%')
+      ? displayLabel
+      : `${Math.round(currentPct)}%`;
+  ctx.fillText(shownText, 0, centerY + 1);
+
+  // Title & Metric Label Below Donut
+  const titleFont = Math.max(14, Math.round(cardW * (isPortrait ? 0.045 : 0.036)));
+  ctx.font = `700 ${titleFont}px ${theme.sansFont}`;
+  ctx.fillStyle = theme.primaryColor;
+  ctx.textBaseline = 'top';
+  const titleY = centerY + radius + strokeW * 0.6 + Math.max(12, cardH * 0.04);
+  const titleLines = wrapTextLines(ctx, mg.title || 'Tingkat Retensi Penonton', cardW - pad * 2, 2);
+  titleLines.forEach((ln, idx) => {
+    ctx.fillText(ln, 0, titleY + idx * (titleFont * 1.24));
+  });
+
+  const subFont = Math.max(11, Math.round(cardW * 0.029));
+  ctx.font = `500 ${subFont}px ${theme.sansFont}`;
+  ctx.fillStyle = '#94A3B8';
+  const subY = titleY + titleLines.length * (titleFont * 1.24) + 6;
+  if (subY + subFont < cardY + cardH - 10) {
+    ctx.fillText(
+      (mg.metric_label || mg.highlight_text || 'Dibandingkan rata-rata baseline').slice(0, 42),
+      0,
+      subY
+    );
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Template 17: Minimalist Browser Frame with Smooth Vertical Scrolling Content
+ */
+function drawBrowserFrameScroll(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.34);
+  const scrollProg = easeOutCubic(Math.max(0, (segElapsed - 0.18) / 1.9));
+
+  const winW = isPortrait ? w * 0.9 : w * 0.78;
+  const winH = isPortrait ? h * 0.5 : h * 0.68;
+  const winX = -winW / 2;
+  const winY = -winH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.89 + 0.11 * enter, 0.89 + 0.11 * enter);
+
+  // Browser shell
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+  ctx.shadowBlur = 36;
+  ctx.shadowOffsetY = 16;
+  drawRoundedRect(ctx, winX, winY, winW, winH, 16);
+  ctx.fillStyle = theme.isEditorial ? '#FAF8F2' : '#0F1522';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = theme.isSaas ? theme.highlightColor : 'rgba(148, 163, 184, 0.25)';
+  ctx.lineWidth = theme.isSaas ? 1.5 : 1.25;
+  ctx.stroke();
+
+  // Top browser chrome bar
+  const barH = Math.max(34, winH * 0.13);
+  drawRoundedRect(ctx, winX, winY, winW, barH, 16);
+  ctx.fillStyle = theme.isEditorial ? '#EFECE3' : '#161E2E';
+  ctx.fill();
+  ctx.fillRect(winX, winY + barH - 12, winW, 12);
+
+  // Window dots
+  const dotR = Math.max(3.8, barH * 0.13);
+  ['#EF4444', '#F59E0B', '#22C55E'].forEach((c, i) => {
+    ctx.beginPath();
+    ctx.arc(winX + 18 + i * (dotR * 3), winY + barH / 2, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = c;
+    ctx.fill();
+  });
+
+  // Address bar pill
+  const urlW = winW * 0.62;
+  const urlH = barH * 0.58;
+  const urlX = -urlW / 2 + winW * 0.04;
+  const urlY = winY + (barH - urlH) / 2;
+  drawRoundedRect(ctx, urlX, urlY, urlW, urlH, 8);
+  ctx.fillStyle = theme.isEditorial ? 'rgba(15, 23, 42, 0.08)' : 'rgba(11, 14, 20, 0.72)';
+  ctx.fill();
+
+  const urlFont = Math.max(10, Math.round(urlH * 0.45));
+  ctx.font = `600 ${urlFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = theme.isEditorial ? '#475569' : '#94A3B8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    (mg.kicker || 'https://artikel-riset.id/analisis').toLowerCase().slice(0, 34),
+    urlX + urlW / 2,
+    urlY + urlH / 2 + 0.5
+  );
+
+  // Scrollable Viewport Clip
+  const viewX = winX;
+  const viewY = winY + barH;
+  const viewW = winW;
+  const viewH = winH - barH;
+  const pad = winW * 0.07;
+  const innerW = viewW - pad * 2 - 10;
+
+  ctx.save();
+  drawRoundedRect(ctx, viewX, viewY, viewW, viewH, 14);
+  ctx.clip();
+
+  const maxScroll = viewH * 0.34;
+  const scrollOffset = scrollProg * maxScroll;
+  let curY = viewY + pad * 0.75 - scrollOffset;
+
+  // Tag Pill
+  const tagText = (mg.metric_value || 'LAPORAN WEB').toUpperCase().slice(0, 22);
+  const tagFont = Math.max(10, Math.round(winW * 0.025));
+  ctx.font = `700 ${tagFont}px "JetBrains Mono", monospace`;
+  const tagW = Math.min(innerW, ctx.measureText(tagText).width + 18);
+  const tagH = tagFont * 1.75;
+  drawRoundedRect(ctx, viewX + pad, curY, tagW, tagH, 6);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+  ctx.fillStyle = '#0B0E14';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(tagText, viewX + pad + 9, curY + tagH / 2 + 0.5);
+  curY += tagH + 12;
+
+  // Webpage Title
+  const hFont = Math.max(16, Math.round(winW * (isPortrait ? 0.052 : 0.042)));
+  ctx.font = `800 ${hFont}px ${theme.headingFont}`;
+  ctx.fillStyle = theme.isEditorial ? '#0F172A' : theme.primaryColor;
+  ctx.textBaseline = 'top';
+  const titleLines = wrapTextLines(
+    ctx,
+    mg.title || 'Mengapa Halaman Web Modern Fokus pada Kejelasan Visual',
+    innerW,
+    2
+  );
+  titleLines.forEach((ln) => {
+    ctx.fillText(ln, viewX + pad, curY);
+    curY += hFont * 1.26;
+  });
+  curY += 10;
+
+  // Highlighted Callout Box inside Webpage
+  const hlText =
+    mg.highlight_text || 'Struktur informasi yang ringkas meningkatkan konversi membaca hingga 2.4x.';
+  const bodyFont = Math.max(12, Math.round(winW * 0.032));
+  ctx.font = `600 ${bodyFont}px ${theme.sansFont}`;
+  const hlLines = wrapTextLines(ctx, hlText, innerW - 26, 3);
+  const boxH = hlLines.length * (bodyFont * 1.32) + 20;
+  drawRoundedRect(ctx, viewX + pad, curY, innerW, boxH, 10);
+  ctx.fillStyle = theme.isEditorial ? 'rgba(250, 204, 21, 0.2)' : 'rgba(255, 255, 255, 0.06)';
+  ctx.fill();
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fillRect(viewX + pad, curY + 6, 4, boxH - 12);
+
+  ctx.fillStyle = theme.isEditorial ? '#0F172A' : '#F8FAFC';
+  hlLines.forEach((ln, idx) => {
+    ctx.fillText(ln, viewX + pad + 16, curY + 10 + idx * (bodyFont * 1.32));
+  });
+  curY += boxH + 14;
+
+  // Extra scrolled section below callout
+  const subFont = Math.max(11, Math.round(winW * 0.028));
+  ctx.font = `500 ${subFont}px ${theme.sansFont}`;
+  ctx.fillStyle = theme.isEditorial ? '#475569' : '#94A3B8';
+  const subLines = wrapTextLines(
+    ctx,
+    mg.metric_label || 'Pengguna memindai judul utama dan blok sorotan dalam 3 detik pertama saat membuka halaman.',
+    innerW,
+    2
+  );
+  subLines.forEach((ln) => {
+    ctx.fillText(ln, viewX + pad, curY);
+    curY += subFont * 1.35;
+  });
+  curY += 10;
+
+  // Subtle web UI skeleton bars at bottom
+  [0.92, 0.76, 0.58].forEach((wf) => {
+    drawRoundedRect(ctx, viewX + pad, curY, innerW * wf, 8, 4);
+    ctx.fillStyle = theme.isEditorial ? 'rgba(15, 23, 42, 0.12)' : 'rgba(148, 163, 184, 0.16)';
+    ctx.fill();
+    curY += 15;
+  });
+
+  // Animated Scrollbar Track & Thumb on right edge
+  const trackX = viewX + viewW - 10;
+  const trackY = viewY + 10;
+  const trackH = viewH - 20;
+  drawRoundedRect(ctx, trackX, trackY, 4, trackH, 2);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.fill();
+
+  const thumbH = Math.max(26, trackH * 0.38);
+  const thumbY = trackY + (trackH - thumbH) * scrollProg;
+  drawRoundedRect(ctx, trackX, thumbY, 4, thumbH, 2);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Template 18: 2-Column Split Pros vs Cons / Myth vs Fact with Animated Check & Cross Icons
+ */
+function drawSplitProsCons(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enterHead = easeOutCubic(segElapsed / 0.24);
+  const enterLeft = easeOutBack((segElapsed - 0.08) / 0.32);
+  const enterRight = easeOutBack((segElapsed - 0.22) / 0.32);
+  const iconProg = easeOutCubic((segElapsed - 0.3) / 0.28);
+
+  const padX = w * 0.06;
+  const headY = h * (isPortrait ? 0.14 : 0.12);
+
+  ctx.save();
+  ctx.globalAlpha = enterHead;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  const kickerFont = Math.max(11, Math.round(Math.min(w, h) * 0.023));
+  ctx.font = `700 ${kickerFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fillText((mg.kicker || 'MITOS VS FAKTA').toUpperCase().slice(0, 28), w / 2, headY);
+
+  const titleFont = Math.max(18, Math.round(Math.min(w, h) * 0.044));
+  ctx.font = `800 ${titleFont}px ${theme.headingFont}`;
+  ctx.fillStyle = theme.primaryColor;
+  ctx.fillText(mg.title || 'Kelebihan vs Kekurangan', w / 2, headY + kickerFont + 8);
+  ctx.restore();
+
+  const colsTop = headY + kickerFont + titleFont + (isPortrait ? 26 : 22);
+  const gap = Math.max(10, w * 0.028);
+  const colW = (w - padX * 2 - gap) / 2;
+  const colH = isPortrait ? h * 0.39 : h * 0.56;
+  const leftX = padX;
+  const rightX = padX + colW + gap;
+
+  const parseColumnPoints = (raw: string, fallback: string[]) => {
+    const parts = raw
+      .split(/\n|\||;/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    return parts.length > 0 ? parts.slice(0, 3) : fallback;
+  };
+
+  const leftItems = parseColumnPoints(mg.compare_left || '', ['Visual datar & monoton', 'Penonton cepat bosan']);
+  const rightItems = parseColumnPoints(mg.compare_right || '', ['Hook visual tiap 3 detik', 'Retensi meningkat tajam']);
+
+  const drawColumnCard = (
+    x: number,
+    isPro: boolean,
+    enter: number,
+    items: string[],
+    headerText: string
+  ) => {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, Math.max(0, enter));
+    ctx.translate(0, (1 - Math.min(1.04, enter)) * 22);
+
+    drawRoundedRect(ctx, x, colsTop, colW, colH, 14);
+    ctx.fillStyle = isPro ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)';
+    ctx.fill();
+    ctx.strokeStyle = isPro ? '#22C55E' : '#EF4444';
+    ctx.lineWidth = theme.isSaas ? 1.5 : 2;
+    ctx.stroke();
+
+    // Header badge inside column
+    const cPad = colW * 0.09;
+    const badgeR = Math.max(12, Math.round(colW * 0.085));
+    const bx = x + cPad + badgeR;
+    const by = colsTop + cPad + badgeR;
+
+    ctx.beginPath();
+    ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+    ctx.fillStyle = isPro ? 'rgba(34, 197, 94, 0.24)' : 'rgba(239, 68, 68, 0.24)';
+    ctx.fill();
+
+    // Animated Check or Cross glyph
+    if (iconProg > 0.05) {
+      ctx.strokeStyle = isPro ? '#4ADE80' : '#F87171';
+      ctx.lineWidth = Math.max(2.2, badgeR * 0.2);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const s = badgeR * 0.45 * Math.min(1, iconProg);
+      ctx.beginPath();
+      if (isPro) {
+        ctx.moveTo(bx - s * 0.85, by + s * 0.05);
+        ctx.lineTo(bx - s * 0.15, by + s * 0.7);
+        ctx.lineTo(bx + s * 0.9, by - s * 0.65);
+      } else {
+        ctx.moveTo(bx - s * 0.7, by - s * 0.7);
+        ctx.lineTo(bx + s * 0.7, by + s * 0.7);
+        ctx.moveTo(bx + s * 0.7, by - s * 0.7);
+        ctx.lineTo(bx - s * 0.7, by + s * 0.7);
+      }
+      ctx.stroke();
+    }
+
+    const colHeadFont = Math.max(11, Math.round(colW * 0.072));
+    ctx.font = `800 ${colHeadFont}px "JetBrains Mono", monospace`;
+    ctx.fillStyle = isPro ? '#4ADE80' : '#FCA5A5';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(headerText, bx + badgeR + 8, by + 0.5);
+
+    // Bullet points
+    const itemFont = Math.max(12, Math.round(colW * (isPortrait ? 0.078 : 0.06)));
+    ctx.font = `700 ${itemFont}px ${theme.sansFont}`;
+    ctx.fillStyle = theme.primaryColor;
+    ctx.textBaseline = 'top';
+    let itemY = by + badgeR + Math.max(14, colH * 0.075);
+
+    items.forEach((pt) => {
+      const lines = wrapTextLines(ctx, pt, colW - cPad * 2 - 14, 2);
+      ctx.fillStyle = isPro ? '#4ADE80' : '#F87171';
+      ctx.fillText(isPro ? '✓' : '✕', x + cPad, itemY);
+      ctx.fillStyle = '#F8FAFC';
+      lines.forEach((ln, li) => {
+        ctx.fillText(ln, x + cPad + Math.max(14, itemFont * 0.95), itemY + li * (itemFont * 1.25));
+      });
+      itemY += lines.length * (itemFont * 1.25) + Math.max(10, colH * 0.05);
+    });
+
+    ctx.restore();
+  };
+
+  drawColumnCard(leftX, false, enterLeft, leftItems, 'KONTRA');
+  drawColumnCard(rightX, true, enterRight, rightItems, 'PRO');
+}
+
+/**
+ * Template 19: Modern Glossary / Dictionary Definition Card
+ */
+function drawDefinitionCard(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.34);
+  const lineSweep = easeOutCubic((segElapsed - 0.18) / 0.45);
+
+  const cardW = isPortrait ? w * 0.88 : w * 0.74;
+  const cardH = isPortrait ? h * 0.44 : h * 0.6;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.88 + 0.12 * enter, 0.88 + 0.12 * enter);
+
+  // Dictionary Card Container
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 16;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
+  ctx.fillStyle = theme.isEditorial ? '#F6F2E7' : theme.isGlass ? 'rgba(20, 27, 42, 0.92)' : '#101622';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+
+  ctx.strokeStyle = theme.isEditorial
+    ? 'rgba(15, 23, 42, 0.18)'
+    : theme.isSaas
+    ? theme.highlightColor
+    : 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = theme.isSaas ? 1.5 : 1.25;
+  ctx.stroke();
+
+  const pad = cardW * 0.08;
+  const innerW = cardW - pad * 2;
+  let curY = cardY + pad * 0.95;
+
+  // Category pill + Phonetic pronunciation tag
+  const catText = (mg.kicker || 'ISTILAH · NOMINA').toUpperCase().slice(0, 22);
+  const catFont = Math.max(10, Math.round(cardW * 0.026));
+  ctx.font = `700 ${catFont}px "JetBrains Mono", monospace`;
+  const pillW = Math.min(innerW * 0.55, ctx.measureText(catText).width + 18);
+  const pillH = catFont * 1.85;
+  drawRoundedRect(ctx, cardX + pad, curY, pillW, pillH, 999);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+  ctx.fillStyle = '#0B0E14';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(catText, cardX + pad + pillW / 2, curY + pillH / 2 + 0.5);
+
+  const phonetic = (mg.metric_value || '/re·ten·si/').trim();
+  ctx.font = `500 ${Math.max(11, Math.round(cardW * 0.03))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = theme.isEditorial ? '#64748B' : '#94A3B8';
+  ctx.textAlign = 'right';
+  ctx.fillText(phonetic.slice(0, 22), cardX + cardW - pad, curY + pillH / 2 + 0.5);
+  curY += pillH + Math.max(14, cardH * 0.06);
+
+  // Main Headword
+  const wordFont = Math.max(24, Math.round(cardW * (isPortrait ? 0.082 : 0.066)));
+  ctx.font = `900 ${wordFont}px ${theme.headingFont}`;
+  ctx.fillStyle = theme.isEditorial ? '#0F172A' : theme.primaryColor;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const wordLines = wrapTextLines(ctx, mg.title || 'Retensi Audiens', innerW, 2);
+  wordLines.forEach((ln) => {
+    ctx.fillText(ln, cardX + pad, curY);
+    curY += wordFont * 1.15;
+  });
+
+  // Animated accent bar under headword
+  curY += 6;
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fillRect(cardX + pad, curY, Math.min(innerW * 0.45, 140) * lineSweep, 4);
+  curY += Math.max(16, cardH * 0.07);
+
+  // Definition description
+  const defFont = Math.max(13, Math.round(cardW * (isPortrait ? 0.041 : 0.034)));
+  ctx.font = `500 ${defFont}px ${theme.sansFont}`;
+  ctx.fillStyle = theme.isEditorial ? '#334155' : '#CBD5E1';
+  const defText =
+    mg.highlight_text ||
+    mg.metric_label ||
+    'Kemampuan konten mempertahankan perhatian penonton dari detik pertama hingga akhir.';
+  const defLines = wrapTextLines(ctx, defText, innerW, 3);
+  defLines.forEach((ln) => {
+    if (curY + defFont < cardY + cardH - pad * 0.7) {
+      ctx.fillText(ln, cardX + pad, curY);
+      curY += defFont * 1.38;
+    }
+  });
+
+  ctx.restore();
+}
+
+/**
+ * Template 20: Dynamic Step Indicator + Animated Horizontal Progress Bar ("Langkah 2 dari 4")
+ */
+function parseStepRatio(rawValue: string): { current: number; total: number; label: string } {
+  const cleaned = (rawValue || '').trim();
+  const slashMatch = cleaned.match(/(\d+)\s*(?:\/|dari|of)\s*(\d+)/i);
+  if (slashMatch) {
+    const total = Math.min(8, Math.max(2, parseInt(slashMatch[2], 10)));
+    const current = Math.min(total, Math.max(1, parseInt(slashMatch[1], 10)));
+    return { current, total, label: `LANGKAH ${current} DARI ${total}` };
+  }
+  const singleNum = cleaned.match(/\d+/);
+  if (singleNum) {
+    const current = Math.min(6, Math.max(1, parseInt(singleNum[0], 10)));
+    const total = Math.max(4, current);
+    return { current, total, label: `LANGKAH ${current} DARI ${total}` };
+  }
+  return { current: 2, total: 4, label: 'LANGKAH 2 DARI 4' };
+}
+
+function drawStepProgressBar(
+  ctx: CanvasRenderingContext2D,
+  mg: BRollMotionGraphic,
+  segElapsed: number,
+  w: number,
+  h: number,
+  theme: ResolvedBRollTheme
+) {
+  drawEditorialGridBackdrop(ctx, w, h, segElapsed);
+
+  const isPortrait = h > w;
+  const enter = easeOutBack(segElapsed / 0.32);
+  const barProg = easeOutCubic((segElapsed - 0.12) / 0.72);
+
+  const cardW = isPortrait ? w * 0.88 : w * 0.76;
+  const cardH = isPortrait ? h * 0.36 : h * 0.52;
+  const cardX = -cardW / 2;
+  const cardY = -cardH / 2;
+
+  ctx.save();
+  ctx.translate(w / 2, h * (isPortrait ? 0.43 : 0.47));
+  ctx.scale(0.89 + 0.11 * enter, 0.89 + 0.11 * enter);
+
+  // Card surface
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+  ctx.shadowBlur = 32;
+  ctx.shadowOffsetY = 14;
+  drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 18);
+  ctx.fillStyle = theme.isGlass ? 'rgba(18, 25, 38, 0.92)' : '#101622';
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = theme.isSaas ? theme.highlightColor : 'rgba(255, 255, 255, 0.15)';
+  ctx.lineWidth = theme.isSaas ? 1.5 : 1.25;
+  ctx.stroke();
+
+  const pad = cardW * 0.075;
+  const innerW = cardW - pad * 2;
+  const { current, total, label } = parseStepRatio(mg.metric_value || '2/4');
+
+  // Top row: Kicker & Step Counter Pill
+  const topY = cardY + pad * 0.9;
+  const kickerFont = Math.max(10, Math.round(cardW * 0.025));
+  ctx.font = `700 ${kickerFont}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText((mg.kicker || 'PROGRES EKSEKUSI').toUpperCase().slice(0, 24), cardX + pad, topY + 11);
+
+  const badgeW = Math.min(innerW * 0.52, ctx.measureText(label).width + 20);
+  const badgeH = kickerFont * 1.9;
+  drawRoundedRect(ctx, cardX + cardW - pad - badgeW, topY, badgeW, badgeH, 999);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+  ctx.fillStyle = '#0B0E14';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, cardX + cardW - pad - badgeW / 2, topY + badgeH / 2 + 0.5);
+
+  // Main Active Step Title
+  const titleFont = Math.max(18, Math.round(cardW * (isPortrait ? 0.058 : 0.046)));
+  ctx.font = `800 ${titleFont}px ${theme.headingFont}`;
+  ctx.fillStyle = theme.primaryColor;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const titleY = topY + badgeH + Math.max(14, cardH * 0.075);
+  const titleLines = wrapTextLines(
+    ctx,
+    mg.title || 'Susun Alur Visual & B-Roll Dinamis',
+    innerW,
+    2
+  );
+  titleLines.forEach((ln, idx) => {
+    ctx.fillText(ln, cardX + pad, titleY + idx * (titleFont * 1.24));
+  });
+
+  // Animated Horizontal Progress Bar + Step Milestones
+  const barY = cardY + cardH - pad - Math.max(36, cardH * 0.22);
+  const barH = Math.max(10, Math.round(cardH * 0.055));
+  const targetRatio = current / total;
+  const prevRatio = Math.max(0, (current - 1) / total);
+  const animRatio = prevRatio + (targetRatio - prevRatio) * barProg;
+
+  drawRoundedRect(ctx, cardX + pad, barY, innerW, barH, 999);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.2)';
+  ctx.fill();
+
+  const fillW = Math.max(barH, innerW * animRatio);
+  ctx.save();
+  ctx.shadowColor = theme.highlightColor;
+  ctx.shadowBlur = 14;
+  drawRoundedRect(ctx, cardX + pad, barY, fillW, barH, 999);
+  ctx.fillStyle = theme.highlightColor;
+  ctx.fill();
+  ctx.restore();
+
+  // Step milestone dots along bar
+  for (let i = 1; i <= total; i++) {
+    const nx = cardX + pad + (innerW * i) / total;
+    const ny = barY + barH / 2;
+    const reached = i < current || (i === current && barProg > 0.72);
+    const dotR = i === current ? barH * 0.95 : barH * 0.65;
+    ctx.beginPath();
+    ctx.arc(nx, ny, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = reached ? '#FFFFFF' : '#1E293B';
+    ctx.fill();
+    ctx.strokeStyle = reached ? theme.highlightColor : '#475569';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Sub-note under progress bar
+  const subFont = Math.max(11, Math.round(cardW * 0.028));
+  ctx.font = `500 ${subFont}px ${theme.sansFont}`;
+  ctx.fillStyle = '#94A3B8';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(
+    (mg.highlight_text || mg.metric_label || `${Math.round(animRatio * 100)}% selesai · lanjut ke tahap berikutnya`).slice(0, 48),
+    cardX + pad,
+    barY + barH + Math.max(12, cardH * 0.05)
+  );
+
+  ctx.restore();
+}
+
 export function hasActiveMotionGraphic(seg: EditSegment | null | undefined): boolean {
   if (!seg || !seg.b_roll.needed) return false;
   const tpl = seg.b_roll.motion_graphic?.template;
@@ -1729,49 +2906,77 @@ export function drawMotionGraphicBRoll(
   width: number,
   height: number,
   accentColor = '#FACC15',
-  isOverlay = false
+  isOverlay = false,
+  styleProfile?: StyleProfile
 ): void {
   const mg = seg.b_roll.motion_graphic;
   if (!mg || mg.template === 'none') return;
+
+  const theme = resolveBRollTheme(accentColor, styleProfile);
+  const effectiveAccent = theme.highlightColor;
 
   activeOverlayBackdrop = isOverlay;
   try {
     switch (mg.template) {
       case 'headline_highlight':
-        drawHeadlineHighlight(ctx, mg, segElapsed, width, height, accentColor);
+        drawHeadlineHighlight(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'trend_chart':
         drawTrendChart(ctx, mg, segElapsed, width, height);
         break;
       case 'big_stat':
-        drawBigStat(ctx, mg, segElapsed, width, height, accentColor);
+        drawBigStat(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'comparison_card':
-        drawComparisonCard(ctx, mg, segElapsed, width, height, accentColor);
+        drawComparisonCard(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'social_proof_card':
-        drawSocialProofCard(ctx, mg, segElapsed, width, height, accentColor);
+        drawSocialProofCard(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'checklist_steps':
-        drawChecklistSteps(ctx, mg, segElapsed, width, height, accentColor);
+        drawChecklistSteps(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'kinetic_quote':
-        drawKineticQuote(ctx, mg, segElapsed, width, height, accentColor);
+        drawKineticQuote(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'roadmap_timeline':
-        drawRoadmapTimeline(ctx, mg, segElapsed, width, height, accentColor);
+        drawRoadmapTimeline(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'dashboard_mockup':
-        drawDashboardMockup(ctx, mg, segElapsed, width, height, accentColor);
+        drawDashboardMockup(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'chat_popup':
-        drawChatPopup(ctx, mg, segElapsed, width, height, accentColor);
+        drawChatPopup(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'search_bar':
-        drawSearchBar(ctx, mg, segElapsed, width, height, accentColor);
+        drawSearchBar(ctx, mg, segElapsed, width, height, effectiveAccent);
         break;
       case 'photo_collage':
-        drawPhotoCollage(ctx, mg, segElapsed, width, height, accentColor);
+        drawPhotoCollage(ctx, mg, segElapsed, width, height, effectiveAccent);
+        break;
+      case 'news_article_clip':
+        drawNewsArticleClip(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'chat_bubble_exchange':
+        drawChatBubbleExchange(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'notification_pop':
+        drawNotificationPop(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'donut_progress_metric':
+        drawDonutProgressMetric(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'browser_frame_scroll':
+        drawBrowserFrameScroll(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'split_pros_cons':
+        drawSplitProsCons(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'definition_card':
+        drawDefinitionCard(ctx, mg, segElapsed, width, height, theme);
+        break;
+      case 'step_progress_bar':
+        drawStepProgressBar(ctx, mg, segElapsed, width, height, theme);
         break;
     }
   } finally {

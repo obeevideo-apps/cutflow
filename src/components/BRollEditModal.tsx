@@ -45,7 +45,16 @@ import type { BRollAsset } from '../utils/videoRenderer';
 export const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
   { value: 'none', label: 'Tidak ada (Kamera / Stok)' },
   { value: 'headline_highlight', label: 'Sorotan Berita (Stabilo)' },
+  { value: 'news_article_clip', label: 'Kliping Artikel Media (Stabilo)' },
   { value: 'social_proof_card', label: 'Kartu Viral / Notifikasi Sosial' },
+  { value: 'notification_pop', label: 'Pop-Up Notifikasi (iOS / macOS)' },
+  { value: 'chat_bubble_exchange', label: 'Percakapan Chat (2–3 Balon)' },
+  { value: 'chat_popup', label: 'Chat Pop-Up (WA / DM)' },
+  { value: 'browser_frame_scroll', label: 'Browser Frame (Scroll Halus)' },
+  { value: 'donut_progress_metric', label: 'Grafik Donat / Persentase' },
+  { value: 'split_pros_cons', label: '2 Kolom Pro vs Kontra' },
+  { value: 'definition_card', label: 'Kartu Definisi / Glosarium' },
+  { value: 'step_progress_bar', label: 'Progress Bar Langkah (Step 2/4)' },
   { value: 'checklist_steps', label: 'Checklist 3 Poin Progresif' },
   { value: 'kinetic_quote', label: 'Tipografi Kinetik / Kutipan' },
   { value: 'roadmap_timeline', label: 'Timeline Alur 3 Tahap' },
@@ -53,7 +62,6 @@ export const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label
   { value: 'trend_chart', label: 'Grafik Tren Data' },
   { value: 'big_stat', label: 'Statistik Angka Besar' },
   { value: 'comparison_card', label: 'Kartu Perbandingan A vs B' },
-  { value: 'chat_popup', label: 'Chat Pop-Up (WA / DM)' },
   { value: 'search_bar', label: 'Search Bar (Animasi Ketik)' },
   { value: 'photo_collage', label: 'Kolase Foto Dokumenter' },
 ];
@@ -334,7 +342,7 @@ export function BRollEditModal({
         ctx.save();
         ctx.clip();
         ctx.translate(ox, oy);
-        drawMotionGraphicBRoll(ctx, segment, sec, ow, oh, highlightColor, true);
+        drawMotionGraphicBRoll(ctx, segment, sec, ow, oh, highlightColor, true, styleProfile);
         ctx.restore();
 
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
@@ -342,7 +350,7 @@ export function BRollEditModal({
         ctx.stroke();
         ctx.restore();
       } else {
-        drawMotionGraphicBRoll(ctx, segment, sec, baseW, baseH, highlightColor, false);
+        drawMotionGraphicBRoll(ctx, segment, sec, baseW, baseH, highlightColor, false, styleProfile);
       }
     };
 
@@ -378,7 +386,16 @@ export function BRollEditModal({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [segment, attachedAsset, highlightColor, previewAspect, isPlaying, loopEnabled, previewDuration]);
+  }, [
+    segment,
+    attachedAsset,
+    highlightColor,
+    styleProfile,
+    previewAspect,
+    isPlaying,
+    loopEnabled,
+    previewDuration,
+  ]);
 
   // Sync optional attached B-Roll video play/pause with modal preview play state
   useEffect(() => {
@@ -401,12 +418,19 @@ export function BRollEditModal({
 
   const isThreeStep =
     tpl === 'checklist_steps' || tpl === 'roadmap_timeline' || tpl === 'photo_collage';
-  const isChat = tpl === 'chat_popup';
+  const isChat = tpl === 'chat_popup' || tpl === 'chat_bubble_exchange';
   const isSearch = tpl === 'search_bar';
   const isCollage = tpl === 'photo_collage';
+  const isComparison = tpl === 'comparison_card' || tpl === 'split_pros_cons';
   const hasHighlightInput =
     tpl === 'headline_highlight' ||
+    tpl === 'news_article_clip' ||
     tpl === 'social_proof_card' ||
+    tpl === 'notification_pop' ||
+    tpl === 'browser_frame_scroll' ||
+    tpl === 'donut_progress_metric' ||
+    tpl === 'definition_card' ||
+    tpl === 'step_progress_bar' ||
     tpl === 'kinetic_quote' ||
     isSearch;
   const hasMetricInput =
@@ -414,14 +438,26 @@ export function BRollEditModal({
     tpl === 'big_stat' ||
     tpl === 'social_proof_card' ||
     tpl === 'dashboard_mockup' ||
+    tpl === 'news_article_clip' ||
+    tpl === 'notification_pop' ||
+    tpl === 'browser_frame_scroll' ||
+    tpl === 'donut_progress_metric' ||
+    tpl === 'definition_card' ||
+    tpl === 'step_progress_bar' ||
     isSearch;
   const hasChartDirInput = tpl === 'trend_chart' || tpl === 'dashboard_mockup';
 
   const kickerLabel =
     tpl === 'social_proof_card'
       ? 'Handle / Akun'
-      : tpl === 'dashboard_mockup' || isSearch
-      ? 'Domain / Sumber'
+      : tpl === 'dashboard_mockup' || tpl === 'browser_frame_scroll' || isSearch
+      ? 'Domain / URL / Sumber'
+      : tpl === 'news_article_clip'
+      ? 'Nama Media'
+      : tpl === 'notification_pop'
+      ? 'Nama Aplikasi / Pengirim'
+      : tpl === 'definition_card'
+      ? 'Kategori / Jenis Kata'
       : isChat
       ? 'Nama Kontak Chat'
       : isCollage
@@ -432,10 +468,14 @@ export function BRollEditModal({
       ? 'Isi Postingan'
       : tpl === 'kinetic_quote'
       ? 'Kalimat Kutipan'
+      : tpl === 'definition_card'
+      ? 'Kata / Istilah Utama'
+      : tpl === 'step_progress_bar'
+      ? 'Judul Langkah Aktif'
       : isSearch
       ? 'Kata Kunci Pencarian (Ketik)'
       : isChat
-      ? 'Topik Percakapan'
+      ? 'Topik / Balasan Penutup'
       : 'Judul / Teks Utama Kartu';
 
   const handleCopyPrompt = async (kind: 'flow' | 'gemini', value: string) => {
@@ -1359,6 +1399,14 @@ export function BRollEditModal({
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
                           {tpl === 'social_proof_card'
                             ? 'Angka Viral'
+                            : tpl === 'donut_progress_metric'
+                            ? 'Persentase Donat (mis. 84%)'
+                            : tpl === 'step_progress_bar'
+                            ? 'Posisi Langkah (mis. 2/4)'
+                            : tpl === 'definition_card'
+                            ? 'Cara Baca / Fonetik'
+                            : tpl === 'news_article_clip'
+                            ? 'Edisi / Tanggal'
                             : isSearch
                             ? 'Badge Jumlah Hasil'
                             : 'Angka / Metrik'}
@@ -1367,13 +1415,23 @@ export function BRollEditModal({
                           type="text"
                           value={mg.metric_value}
                           onChange={(e) => updateMg({ metric_value: e.target.value })}
-                          placeholder={isSearch ? '1.4M hasil' : '+240% / 24.8K'}
+                          placeholder={
+                            tpl === 'donut_progress_metric'
+                              ? '84%'
+                              : tpl === 'step_progress_bar'
+                              ? '2/4'
+                              : tpl === 'definition_card'
+                              ? '/re·ten·si/'
+                              : isSearch
+                              ? '1.4M hasil'
+                              : '+240% / 24.8K'
+                          }
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] text-[#94A3B8] mb-1">
-                          {isSearch ? 'Cuplikan Deskripsi' : 'Keterangan Metrik'}
+                          {isSearch ? 'Cuplikan Deskripsi' : 'Keterangan Metrik / Catatan'}
                         </label>
                         <input
                           type="text"
@@ -1405,25 +1463,41 @@ export function BRollEditModal({
                     </div>
                   )}
 
-                  {tpl === 'comparison_card' && (
+                  {isComparison && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[11px] text-[#94A3B8] mb-1">Sisi Kiri</label>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          {tpl === 'split_pros_cons'
+                            ? 'Kolom Kontra / Mitos (pisahkan |)'
+                            : 'Sisi Kiri'}
+                        </label>
                         <input
                           type="text"
                           value={mg.compare_left}
                           onChange={(e) => updateMg({ compare_left: e.target.value })}
-                          placeholder="Umum / Lama"
+                          placeholder={
+                            tpl === 'split_pros_cons'
+                              ? 'Visual datar | Tanpa hook'
+                              : 'Umum / Lama'
+                          }
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] text-[#94A3B8] mb-1">Sisi Kanan</label>
+                        <label className="block text-[11px] text-[#94A3B8] mb-1">
+                          {tpl === 'split_pros_cons'
+                            ? 'Kolom Pro / Fakta (pisahkan |)'
+                            : 'Sisi Kanan'}
+                        </label>
                         <input
                           type="text"
                           value={mg.compare_right}
                           onChange={(e) => updateMg({ compare_right: e.target.value })}
-                          placeholder="Strategi / Baru"
+                          placeholder={
+                            tpl === 'split_pros_cons'
+                              ? 'Hook kuat | B-Roll dinamis'
+                              : 'Strategi / Baru'
+                          }
                           className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
                         />
                       </div>

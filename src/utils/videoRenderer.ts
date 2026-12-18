@@ -138,7 +138,8 @@ function computeCameraTransform(
   motionElapsed: number,
   motionDuration: number,
   segElapsed: number,
-  canvasW: number
+  canvasW: number,
+  canvasH: number
 ) {
   const progress = Math.min(1, Math.max(0, motionElapsed / Math.max(motionDuration, 0.2)));
   const easeOut = 1 - Math.pow(1 - progress, 3);
@@ -185,12 +186,29 @@ function computeCameraTransform(
     }
   }
 
-  // CapCut-style entry transitions (first 0.26s of segment)
-  const trDur = 0.26;
+  // CapCut-style entry transitions (first 0.28s of segment)
+  const trDur = 0.28;
   if (seg && seg.transition && seg.transition !== 'none' && segElapsed < trDur) {
     const tProg = Math.min(1, Math.max(0, segElapsed / trDur));
     const tEase = 1 - Math.pow(1 - tProg, 3);
     switch (seg.transition) {
+      case 'fade_flash':
+        fadeAlpha = 0.25 + 0.75 * tEase;
+        flashWhiteAlpha = (1 - tProg) * 0.65;
+        break;
+      case 'whip_pan_left':
+        tx += (1 - tEase) * canvasW * 0.18;
+        scale *= 1 + (1 - tEase) * 0.08;
+        break;
+      case 'slide_up':
+        ty += (1 - tEase) * canvasH * 0.14;
+        fadeAlpha = 0.35 + 0.65 * tEase;
+        break;
+      case 'glitch_cut':
+        glitchActive = true;
+        tx += Math.sin(segElapsed * 140) * (1 - tProg) * 18;
+        scale *= 1 + (1 - tProg) * 0.05;
+        break;
       case 'crossfade':
         fadeAlpha = 0.2 + 0.8 * tEase;
         break;
@@ -201,7 +219,7 @@ function computeCameraTransform(
         flashWhiteAlpha = (1 - tProg) * 0.82;
         break;
       case 'zoom_blur':
-        scale *= 1 + (1 - tEase) * 0.22;
+        scale *= 1 + (1 - tEase) * 0.24;
         flashWhiteAlpha = (1 - tProg) * 0.22;
         break;
     }
@@ -268,7 +286,15 @@ function drawDynamicCaption(
   const baseFontSize = Math.round(
     (aspectMode === '9:16' ? width * 0.082 : height * 0.085) * fontScale
   );
-  const fontFamily = '"Plus Jakarta Sans", sans-serif';
+  const styleFontHint = (plan.style_profile?.font_style || '').toLowerCase();
+  const isSerifCaption =
+    plan.style_profile?.card_style === 'editorial_paper' ||
+    (styleFontHint.includes('serif') && !styleFontHint.includes('sans-serif'));
+  const fontFamily = isSerifCaption
+    ? '"Playfair Display", "Merriweather", Georgia, serif'
+    : plan.style_profile?.card_style === 'glass_clean'
+    ? '"Inter", "Plus Jakarta Sans", sans-serif'
+    : '"Plus Jakarta Sans", sans-serif';
 
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -833,7 +859,8 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               motionElapsed,
               motionDuration,
               segElapsed,
-              width
+              width,
+              height
             );
             flashWhiteAlpha = tf.flashWhiteAlpha;
 
@@ -846,7 +873,16 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
 
             if (useFullscreenMg && brollSeg && brollRange) {
               const brollElapsed = Math.max(0, clampedTime - brollRange.start);
-              drawMotionGraphicBRoll(ctx, brollSeg, brollElapsed, width, height, highlightColor, false);
+              drawMotionGraphicBRoll(
+                ctx,
+                brollSeg,
+                brollElapsed,
+                width,
+                height,
+                highlightColor,
+                false,
+                plan.style_profile
+              );
             } else if (baseVisual) {
               if (cssColorFilter !== 'none') {
                 ctx.filter = cssColorFilter;
@@ -911,7 +947,16 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               ctx.save();
               ctx.clip();
               ctx.translate(ox, oy);
-              drawMotionGraphicBRoll(ctx, brollSeg, brollElapsed, ow, oh, highlightColor, true);
+              drawMotionGraphicBRoll(
+                ctx,
+                brollSeg,
+                brollElapsed,
+                ow,
+                oh,
+                highlightColor,
+                true,
+                plan.style_profile
+              );
               ctx.restore();
             } else {
               const overlayMedia = attachedBroll || (!mainVideo ? brollFallbackImg : null);

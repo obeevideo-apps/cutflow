@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Upload, FileVideo, X, Sparkles, FileText, Loader2, ChevronDown, ChevronUp, Lock, Wand2, Captions, Copy, Check } from 'lucide-react';
-import { PROMPT_DIRECTOR_CHIPS, STYLE_PRESETS, SAMPLE_BRIEFS } from '../types/editor';
+import {
+  PROMPT_DIRECTOR_CHIPS,
+  STYLE_PRESETS,
+  STYLE_THEME_PACKS,
+  SAMPLE_BRIEFS,
+  type StyleThemePackId,
+} from '../types/editor';
 import { formatFileSize, formatTimecode } from '../utils/formatters';
 
 export type InputMode = 'video' | 'transcript';
@@ -29,6 +35,8 @@ interface StudioSidebarProps {
   audioLock?: boolean;
   onAudioLockChange?: (locked: boolean) => void;
   onApplyStyleInstant?: () => void;
+  activeThemePack?: StyleThemePackId;
+  onApplyThemePack?: (packId: StyleThemePackId) => void;
   isExtractingCaptions?: boolean;
   extractCaptionStatus?: string;
   onExtractCaptions?: () => void;
@@ -62,6 +70,8 @@ export function StudioSidebar({
   audioLock = true,
   onAudioLockChange,
   onApplyStyleInstant,
+  activeThemePack,
+  onApplyThemePack,
   isExtractingCaptions = false,
   extractCaptionStatus = '',
   onExtractCaptions,
@@ -443,6 +453,57 @@ export function StudioSidebar({
 
         {sidebarTab === 'style' && (
           <>
+        {/* 1-Click Style Profile Theme Packs */}
+        <div className="space-y-2 pb-3 border-b border-[#1F2735]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-white">
+              1-Click Style Preset (Theme Pack)
+            </span>
+            <span className="text-[10px] font-mono text-[#38BDF8]">
+              Global
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-1.5">
+            {STYLE_THEME_PACKS.map((pack) => {
+              const isPackActive =
+                activeThemePack === pack.id || selectedStyle === pack.id;
+              return (
+                <button
+                  key={pack.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectedStyleChange(pack.id);
+                    onApplyThemePack?.(pack.id);
+                  }}
+                  className={`w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                    isPackActive
+                      ? 'border-[#38BDF8] bg-[#38BDF8]/10'
+                      : 'border-[#1F2735] bg-[#0B0E14] hover:border-[#334155]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0 border border-white/25"
+                        style={{ backgroundColor: pack.style_profile.highlight_color }}
+                      />
+                      <span className="text-xs font-semibold text-white truncate">
+                        {pack.label}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">
+                      {pack.captionDefaults.animation}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-[#94A3B8] leading-snug mt-1">
+                    {pack.tagline}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Parameter selected_style */}
         <div>
           <div className="flex items-center justify-between mb-2">

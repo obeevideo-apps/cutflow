@@ -22,7 +22,38 @@ export type CaptionBoxStyle =
   | 'highlight_pill'
   | 'outline_thick';
 
-export type TransitionType = 'none' | 'crossfade' | 'whip_slide' | 'flash_white' | 'zoom_blur';
+export type TransitionType =
+  | 'none'
+  | 'fade_flash'
+  | 'whip_pan_left'
+  | 'zoom_blur'
+  | 'slide_up'
+  | 'glitch_cut'
+  | 'crossfade'
+  | 'whip_slide'
+  | 'flash_white';
+
+export interface TransitionSfxSuggestion {
+  sfxType: SfxType;
+  syncPoint: SfxSyncPoint;
+  label: string;
+}
+
+export const TRANSITION_SFX_SYNC_MAP: Record<TransitionType, TransitionSfxSuggestion> = {
+  none: { sfxType: 'none', syncPoint: 'start', label: 'Tanpa SFX otomatis' },
+  fade_flash: { sfxType: 'riser', syncPoint: 'transition', label: 'riser · transition' },
+  whip_pan_left: { sfxType: 'whoosh', syncPoint: 'transition', label: 'whoosh · transition' },
+  zoom_blur: { sfxType: 'bass_drop', syncPoint: 'transition', label: 'bass_drop · transition' },
+  slide_up: { sfxType: 'pop', syncPoint: 'start', label: 'pop · start' },
+  glitch_cut: { sfxType: 'whoosh', syncPoint: 'transition', label: 'whoosh · transition' },
+  crossfade: { sfxType: 'riser', syncPoint: 'transition', label: 'riser · transition' },
+  whip_slide: { sfxType: 'whoosh', syncPoint: 'transition', label: 'whoosh · transition' },
+  flash_white: { sfxType: 'riser', syncPoint: 'transition', label: 'riser · transition' },
+};
+
+export function getAutoSyncSfxForTransition(transition: TransitionType): TransitionSfxSuggestion {
+  return TRANSITION_SFX_SYNC_MAP[transition] ?? TRANSITION_SFX_SYNC_MAP.none;
+}
 
 export type ColorFilterPreset =
   | 'none'
@@ -115,7 +146,15 @@ export type MotionGraphicTemplate =
   | 'dashboard_mockup'
   | 'chat_popup'
   | 'search_bar'
-  | 'photo_collage';
+  | 'photo_collage'
+  | 'news_article_clip'
+  | 'chat_bubble_exchange'
+  | 'notification_pop'
+  | 'browser_frame_scroll'
+  | 'donut_progress_metric'
+  | 'split_pros_cons'
+  | 'definition_card'
+  | 'step_progress_bar';
 
 export type ChartDirection = 'up' | 'down' | 'volatile';
 
@@ -236,12 +275,128 @@ export interface EditSegment {
   playback_rate?: number;
 }
 
+export type StyleThemePackId =
+  | 'apple_clean'
+  | 'documentary_editorial'
+  | 'saas_modern'
+  | 'viral_retention';
+
+export type CardVisualTheme =
+  | 'glass_clean'
+  | 'editorial_paper'
+  | 'saas_dashboard'
+  | 'bold_kinetic';
+
 export interface StyleProfile {
   font_style: string;
   primary_color: string;
   highlight_color: string;
   pacing_rhythm: string;
+  theme_pack?: StyleThemePackId;
+  card_style?: CardVisualTheme;
 }
+
+export interface StyleThemePack {
+  id: StyleThemePackId;
+  label: string;
+  tagline: string;
+  cardVisualStyle: CardVisualTheme;
+  style_profile: StyleProfile;
+  captionDefaults: {
+    animation: CaptionAnimation;
+    box_style: CaptionBoxStyle;
+    text_color: string;
+    highlight_color: string;
+    position: CaptionPosition;
+  };
+}
+
+export const STYLE_THEME_PACKS: StyleThemePack[] = [
+  {
+    id: 'apple_clean',
+    label: 'Apple Clean',
+    tagline: 'Sans-serif bersih, kartu glassmorphism halus, animasi fade + slide lembut.',
+    cardVisualStyle: 'glass_clean',
+    style_profile: {
+      font_style: '"Inter", "Plus Jakarta Sans", sans-serif',
+      primary_color: '#F8FAFC',
+      highlight_color: '#38BDF8',
+      pacing_rhythm: '2.5–3.5 detik / potong',
+      theme_pack: 'apple_clean',
+      card_style: 'glass_clean',
+    },
+    captionDefaults: {
+      animation: 'fade_clean',
+      box_style: 'none',
+      text_color: '#F8FAFC',
+      highlight_color: '#38BDF8',
+      position: 'lower_third',
+    },
+  },
+  {
+    id: 'documentary_editorial',
+    label: 'Documentary Editorial',
+    tagline: 'Serif + Bold Sans berwibawa dengan sorotan krem/kuning hangat.',
+    cardVisualStyle: 'editorial_paper',
+    style_profile: {
+      font_style: '"Playfair Display", "Merriweather", serif',
+      primary_color: '#FEF3C7',
+      highlight_color: '#F59E0B',
+      pacing_rhythm: '3–4 detik / potong',
+      theme_pack: 'documentary_editorial',
+      card_style: 'editorial_paper',
+    },
+    captionDefaults: {
+      animation: 'fade_clean',
+      box_style: 'dark_box',
+      text_color: '#FEF3C7',
+      highlight_color: '#F59E0B',
+      position: 'lower_third',
+    },
+  },
+  {
+    id: 'saas_modern',
+    label: 'SaaS Modern',
+    tagline: 'Aksen biru/ungu elektrik, kartu border tipis 1px, animasi spring/pop halus.',
+    cardVisualStyle: 'saas_dashboard',
+    style_profile: {
+      font_style: '"Plus Jakarta Sans", "Inter", sans-serif',
+      primary_color: '#FFFFFF',
+      highlight_color: '#6366F1',
+      pacing_rhythm: '2.5–3.5 detik / potong',
+      theme_pack: 'saas_modern',
+      card_style: 'saas_dashboard',
+    },
+    captionDefaults: {
+      animation: 'pop_scale',
+      box_style: 'dark_box',
+      text_color: '#FFFFFF',
+      highlight_color: '#38BDF8',
+      position: 'lower_third',
+    },
+  },
+  {
+    id: 'viral_retention',
+    label: 'Viral Retention',
+    tagline: 'Editorial Bold Sans, aksen #FACC15, pacing cepat dengan pop_scale kontras tinggi.',
+    cardVisualStyle: 'bold_kinetic',
+    style_profile: {
+      font_style: 'Editorial Bold Sans',
+      primary_color: '#FFFFFF',
+      highlight_color: '#FACC15',
+      pacing_rhythm: '2–3 detik / potong',
+      theme_pack: 'viral_retention',
+      card_style: 'bold_kinetic',
+    },
+    captionDefaults: {
+      animation: 'pop_scale',
+      box_style: 'outline_thick',
+      text_color: '#FFFFFF',
+      highlight_color: '#FACC15',
+      position: 'center',
+    },
+  },
+];
 
 export interface EditingPlan {
   selected_style: string;

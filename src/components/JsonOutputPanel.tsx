@@ -8,6 +8,8 @@ import {
   Subtitles,
   Upload,
   X,
+  FileCode2,
+  Layers,
 } from 'lucide-react';
 import type { EditingPlan } from '../types/editor';
 import {
@@ -20,6 +22,9 @@ interface JsonOutputPanelProps {
   plan: EditingPlan | null;
   onDownloadJson: () => void;
   onDownloadSrt: () => void;
+  onDownloadFcpxml?: () => void;
+  onDownloadPremiereXml?: () => void;
+  onDownloadSrtMarkerBundle?: () => void;
   onImportPlan?: (plan: EditingPlan) => void;
 }
 
@@ -54,6 +59,9 @@ export function JsonOutputPanel({
   plan,
   onDownloadJson,
   onDownloadSrt,
+  onDownloadFcpxml,
+  onDownloadPremiereXml,
+  onDownloadSrtMarkerBundle,
   onImportPlan,
 }: JsonOutputPanelProps) {
   const [minified, setMinified] = useState(false);
@@ -203,6 +211,42 @@ export function JsonOutputPanel({
                 <Subtitles className="w-3.5 h-3.5" />
                 Unduh .srt
               </button>
+
+              {onDownloadSrtMarkerBundle && (
+                <button
+                  type="button"
+                  onClick={onDownloadSrtMarkerBundle}
+                  title="Unduh file .srt + .markers.json untuk import stabil ke CapCut / Premiere"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#38BDF8] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  SRT + Marker JSON
+                </button>
+              )}
+
+              {onDownloadFcpxml && (
+                <button
+                  type="button"
+                  onClick={onDownloadFcpxml}
+                  title="Ekspor timeline ke format Final Cut Pro / DaVinci Resolve (.fcpxml)"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#EA580C] text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-[#FBBF24]" />
+                  .fcpxml
+                </button>
+              )}
+
+              {onDownloadPremiereXml && (
+                <button
+                  type="button"
+                  onClick={onDownloadPremiereXml}
+                  title="Ekspor timeline ke format Adobe Premiere Pro XMEML (.xml)"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#EA580C] text-xs font-medium text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  .xml (Premiere)
+                </button>
+              )}
 
               <button
                 type="button"

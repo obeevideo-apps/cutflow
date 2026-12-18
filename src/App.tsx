@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_TRACK_VISIBILITY,
+  getAutoSyncSfxForTransition,
   SAMPLE_BRIEFS,
   type AudioMixConfig,
   type BgmTimingConfig,
@@ -21,6 +22,7 @@ import {
   type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
+  type StyleThemePackId,
   type ToggleableTrackKey,
   type TrackVisibilityMap,
   type TransitionType,
@@ -35,6 +37,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
 import {
   applyStylePresetToPlan,
+  applyStyleThemePackToPlan,
   clampTrackTiming,
   computePlanTotalDuration,
   freezeSubTrackGlobalTiming,
@@ -49,6 +52,11 @@ import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
 import { extractCompactSpeechAudio } from './utils/audioExtractor';
 import { createManualEditingPlan } from './utils/manualStarterPlan';
 import { playbackBus } from './utils/playbackBus';
+import {
+  generateFcpxml,
+  generateMarkerJson,
+  generatePremiereXml,
+} from './utils/projectExporter';
 
 type WorkspaceTab = 'studio' | 'timeline' | 'json';
 type WorkspaceLayoutPreset = 'default' | 'vertical';
@@ -976,6 +984,16 @@ export default function App() {
     const styled = applyStylePresetToPlan(plan, selectedStyle);
     commitPlan(styled, true);
   };
+
+  const handleApplyThemePack = useCallback(
+    (packId: StyleThemePackId) => {
+      setSelectedStyle(packId);
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      commitPlan(applyStyleThemePackToPlan(currentPlan, packId), true);
+    },
+    [commitPlan]
+  );
 
   const handleApplyExtractedCaptions = useCallback(
     (
@@ -1966,12 +1984,22 @@ export default function App() {
     }));
   };
 
-  const handleApplyTransitionToAll = (transition: TransitionType) => {
+  const handleApplyTransitionToAll = (transition: TransitionType, syncSfx = false) => {
+    const suggestion = syncSfx ? getAutoSyncSfxForTransition(transition) : null;
     commitPlan((prev) => ({
       ...prev,
       segments: prev.segments.map((seg) => ({
         ...seg,
         transition,
+        ...(suggestion
+          ? {
+              sfx: {
+                ...seg.sfx,
+                type: suggestion.sfxType,
+                sync_point: suggestion.syncPoint,
+              },
+            }
+          : {}),
       })),
     }));
   };
@@ -2244,28 +2272,69 @@ export default function App() {
     });
   };
 
-  const handleDownloadJson = () => {
-    if (!plan) return;
-    const pureJson = serializePureJson(plan, false);
-    const blob = new Blob([pureJson], { type: 'application/json;charset=utf-8' });
+  const triggerBlobDownload = (content: string, filename: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cutflow-${plan.selected_style || 'plan'}.json`;
+    a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadJson = () => {
+    if (!plan) return;
+    const pureJson = serializePureJson(plan, false);
+    triggerBlobDownload(
+      pureJson,
+      `cutflow-${plan.selected_style || 'plan'}.json`,
+      'application/json;charset=utf-8'
+    );
   };
 
   const handleDownloadSrt = () => {
     if (!plan) return;
     const srtContent = generateSrtContent(plan);
-    const blob = new Blob([srtContent], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cutflow-${plan.selected_style || 'captions'}.srt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(
+      srtContent,
+      `cutflow-${plan.selected_style || 'captions'}.srt`,
+      'text/plain;charset=utf-8'
+    );
+  };
+
+  const handleDownloadFcpxml = () => {
+    if (!plan) return;
+    const xml = generateFcpxml(plan);
+    triggerBlobDownload(
+      xml,
+      `cutflow-${plan.selected_style || 'timeline'}.fcpxml`,
+      'application/xml;charset=utf-8'
+    );
+  };
+
+  const handleDownloadPremiereXml = () => {
+    if (!plan) return;
+    const xml = generatePremiereXml(plan);
+    triggerBlobDownload(
+      xml,
+      `cutflow-${plan.selected_style || 'timeline'}-premiere.xml`,
+      'application/xml;charset=utf-8'
+    );
+  };
+
+  const handleDownloadSrtMarkerBundle = () => {
+    if (!plan) return;
+    const baseName = `cutflow-${plan.selected_style || 'project'}`;
+    const srtContent = generateSrtContent(plan);
+    const markerJson = generateMarkerJson(plan);
+    triggerBlobDownload(srtContent, `${baseName}.srt`, 'text/plain;charset=utf-8');
+    setTimeout(() => {
+      triggerBlobDownload(
+        markerJson,
+        `${baseName}.markers.json`,
+        'application/json;charset=utf-8'
+      );
+    }, 180);
   };
 
   const validation = useMemo(() => (plan ? validateEditingPlan(plan) : null), [plan]);
@@ -2305,6 +2374,8 @@ export default function App() {
       audioLock={audioLock}
       onAudioLockChange={setAudioLock}
       onApplyStyleInstant={handleApplyStyleInstant}
+      activeThemePack={plan?.style_profile?.theme_pack}
+      onApplyThemePack={handleApplyThemePack}
       isExtractingCaptions={isExtractingCaptions}
       extractCaptionStatus={extractCaptionStatus}
       onExtractCaptions={() => handleExtractCaptionsFromFootage('sidebar')}
@@ -2413,6 +2484,7 @@ export default function App() {
         onClearTrackItem={handleClearTrackItem}
         trackVisibility={trackVisibility}
         onToggleTrackVisibility={handleToggleTrackVisibility}
+        onApplyThemePack={handleApplyThemePack}
         onShowAllTracks={handleShowAllTracks}
       />
     ) : null;
@@ -2642,6 +2714,9 @@ export default function App() {
               plan={null}
               onDownloadJson={handleDownloadJson}
               onDownloadSrt={handleDownloadSrt}
+              onDownloadFcpxml={handleDownloadFcpxml}
+              onDownloadPremiereXml={handleDownloadPremiereXml}
+              onDownloadSrtMarkerBundle={handleDownloadSrtMarkerBundle}
               onImportPlan={handleImportPlan}
             />
           )}
@@ -3007,6 +3082,9 @@ export default function App() {
                   plan={plan}
                   onDownloadJson={handleDownloadJson}
                   onDownloadSrt={handleDownloadSrt}
+                  onDownloadFcpxml={handleDownloadFcpxml}
+                  onDownloadPremiereXml={handleDownloadPremiereXml}
+                  onDownloadSrtMarkerBundle={handleDownloadSrtMarkerBundle}
                   onImportPlan={handleImportPlan}
                 />
               )}
