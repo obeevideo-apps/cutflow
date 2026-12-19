@@ -563,6 +563,15 @@ export default function App() {
         setAuthError(
           'Popup login diblokir oleh browser. Izinkan popup untuk situs ini atau buka CutFlow di tab browser sendiri.'
         );
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+        setAuthError(
+          `Domain "${host}" belum diizinkan di Firebase Authentication. Tambahkan "${host}" di Firebase Console → Authentication → Settings → Authorized domains, lalu coba masuk lagi.`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Google Sign-In belum diaktifkan di Firebase Console → Authentication → Sign-in method.'
+        );
       } else {
         setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
       }
