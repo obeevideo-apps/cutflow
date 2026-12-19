@@ -19,6 +19,7 @@ import {
   Subtitles,
   Frame,
   RotateCw,
+  FolderOpen,
 } from 'lucide-react';
 import type {
   AudioMixConfig,
@@ -53,6 +54,19 @@ import {
   drawMotionGraphicBRoll,
   hasActiveMotionGraphic,
 } from '../utils/brollMotionGraphics';
+import {
+  buildRenderFilename,
+  clearSavedRenderDirectory,
+  loadSavedRenderDirectory,
+  pickRenderDirectory,
+  requestDirectoryWritePermission,
+  saveBlobToDirectory,
+  saveBlobWithFilePicker,
+  supportsDirectoryPicker,
+  supportsSaveFilePicker,
+  type DirectoryHandleLike,
+  type DirectoryPermissionState,
+} from '../utils/renderDestination';
 
 const DEMO_CREATOR_FRAME = '/src/assets/images/demo_creator_frame_1796439966328.jpg';
 const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
@@ -357,6 +371,21 @@ export function PreviewMonitor({
   const [renderTimeSec, setRenderTimeSec] = useState(0);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [renderedResult, setRenderedResult] = useState<RenderResult | null>(null);
+  const [renderDirHandle, setRenderDirHandle] = useState<DirectoryHandleLike | null>(null);
+  const [renderDirName, setRenderDirName] = useState<string | null>(null);
+  const [renderDirPermission, setRenderDirPermission] = useState<DirectoryPermissionState | null>(null);
+  const [renderDirMenuOpen, setRenderDirMenuOpen] = useState(false);
+  const [renderDirNotice, setRenderDirNotice] = useState<{
+    tone: 'info' | 'warning' | 'success';
+    text: string;
+  } | null>(null);
+  const [renderSaveStatus, setRenderSaveStatus] = useState<{
+    tone: 'success' | 'warning' | 'info';
+    text: string;
+  } | null>(null);
+  const renderDirMenuRef = useRef<HTMLDivElement | null>(null);
+  const dirPickerSupported = supportsDirectoryPicker();
+  const savePickerSupported = supportsSaveFilePicker();
 
   const totalDuration = plan ? computePlanTotalDuration(plan) : detectedDuration || 18;
   const totalDurationRef = useRef(totalDuration);
@@ -402,6 +431,39 @@ export function PreviewMonitor({
       if (renderedResult?.url) URL.revokeObjectURL(renderedResult.url);
     };
   }, [renderedResult]);
+
+  // Load persisted render destination folder handle from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    loadSavedRenderDirectory().then((saved) => {
+      if (cancelled || !saved) return;
+      setRenderDirHandle(saved.handle);
+      setRenderDirName(saved.name);
+      setRenderDirPermission(saved.permission);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Close folder destination popover on outside click or Escape
+  useEffect(() => {
+    if (!renderDirMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (renderDirMenuRef.current && !renderDirMenuRef.current.contains(e.target as Node)) {
+        setRenderDirMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRenderDirMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [renderDirMenuOpen]);
 
   // Helper to update DOM time indicators directly without React re-renders
   const updateTimeDom = (t: number) => {
@@ -1279,22 +1341,111 @@ export function PreviewMonitor({
     }
   };
 
-  const triggerDownloadRendered = (res: RenderResult) => {
+  const triggerDownloadRendered = (res: RenderResult, customFilename?: string) => {
     const a = document.createElement('a');
     a.href = res.url;
-    a.download = `cutflow-${plan?.selected_style || 'edited'}-${aspectMode.replace(':', 'x')}.${res.extension}`;
+    a.download =
+      customFilename || buildRenderFilename(plan?.selected_style, aspectMode, res.extension, false);
     a.click();
+  };
+
+  const handlePickRenderFolder = async () => {
+    setRenderDirNotice(null);
+    const result = await pickRenderDirectory();
+    if (result.status === 'selected') {
+      setRenderDirHandle(result.handle);
+      setRenderDirName(result.name);
+      setRenderDirPermission('granted');
+      setRenderDirNotice({
+        tone: 'success',
+        text: `Folder tujuan diatur ke "${result.name}".`,
+      });
+    } else if (result.status === 'unsupported' || result.status === 'blocked' || result.status === 'error') {
+      setRenderDirNotice({
+        tone: 'warning',
+        text: result.message,
+      });
+    }
+  };
+
+  const handleResetRenderFolder = async () => {
+    await clearSavedRenderDirectory();
+    setRenderDirHandle(null);
+    setRenderDirName(null);
+    setRenderDirPermission(null);
+    setRenderDirNotice({
+      tone: 'info',
+      text: 'Kembali ke folder unduhan default browser.',
+    });
+  };
+
+  const handleSaveRenderedAs = async (res: RenderResult) => {
+    const suggested = buildRenderFilename(plan?.selected_style, aspectMode, res.extension, true);
+    if (savePickerSupported) {
+      const outcome = await saveBlobWithFilePicker(
+        suggested,
+        res.blob,
+        res.blob.type || 'video/webm',
+        res.extension
+      );
+      if (outcome.status === 'saved') {
+        setRenderSaveStatus({
+          tone: 'success',
+          text: `Berhasil disimpan sebagai "${outcome.filename}".`,
+        });
+        return;
+      }
+      if (outcome.status === 'cancelled') return;
+      setRenderSaveStatus({
+        tone: 'warning',
+        text: outcome.message,
+      });
+      triggerDownloadRendered(res, suggested);
+      return;
+    }
+
+    if (renderDirHandle) {
+      const saveOutcome = await saveBlobToDirectory(renderDirHandle, suggested, res.blob);
+      if (saveOutcome.ok) {
+        setRenderDirPermission('granted');
+        setRenderSaveStatus({
+          tone: 'success',
+          text: `Tersimpan di folder "${saveOutcome.folderName}" sebagai ${saveOutcome.filename}.`,
+        });
+        return;
+      }
+      setRenderSaveStatus({
+        tone: 'warning',
+        text: `${saveOutcome.message} Mengunduh lewat browser sebagai gantinya.`,
+      });
+    }
+    triggerDownloadRendered(res, suggested);
   };
 
   const handleStartRender = async () => {
     if (!plan || isRendering) return;
     onPlayStateChange(false);
     setRenderError(null);
+    setRenderSaveStatus(null);
     setRenderProgress(0);
     setRenderTimeSec(0);
     if (renderedResult?.url) {
       URL.revokeObjectURL(renderedResult.url);
       setRenderedResult(null);
+    }
+
+    // Request write permission while still inside the user's click gesture
+    let activeDirHandle: DirectoryHandleLike | null = renderDirHandle;
+    if (activeDirHandle) {
+      const perm = await requestDirectoryWritePermission(activeDirHandle);
+      setRenderDirPermission(perm);
+      if (perm !== 'granted') {
+        setRenderSaveStatus({
+          tone: 'warning',
+          text: `Izin folder "${activeDirHandle.name}" tidak diberikan — hasil render akan diunduh ke folder default browser.`,
+        });
+        activeDirHandle = null;
+      }
     }
 
     const controller = new AbortController();
@@ -1322,7 +1473,34 @@ export function PreviewMonitor({
         },
       });
       setRenderedResult(result);
-      triggerDownloadRendered(result);
+
+      if (activeDirHandle) {
+        const filename = buildRenderFilename(
+          plan?.selected_style,
+          aspectMode,
+          result.extension,
+          true
+        );
+        const saved = await saveBlobToDirectory(activeDirHandle, filename, result.blob);
+        if (saved.ok) {
+          setRenderSaveStatus({
+            tone: 'success',
+            text: `Tersimpan langsung ke folder "${saved.folderName}" sebagai ${saved.filename}.`,
+          });
+        } else {
+          setRenderSaveStatus({
+            tone: 'warning',
+            text: `${saved.message} Beralih ke unduhan default browser.`,
+          });
+          triggerDownloadRendered(result, filename);
+        }
+      } else {
+        triggerDownloadRendered(result);
+        setRenderSaveStatus({
+          tone: 'info',
+          text: 'Diunduh ke folder default browser.',
+        });
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal merender video.';
       setRenderError(msg);
@@ -1640,6 +1818,114 @@ export function PreviewMonitor({
                 </button>
               )}
 
+              <div ref={renderDirMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setRenderDirMenuOpen((p) => !p)}
+                  disabled={isRendering}
+                  aria-label="Pilih folder tujuan simpan hasil render"
+                  title={
+                    renderDirName
+                      ? `Folder simpan render: ${renderDirName} (klik untuk ubah)`
+                      : 'Pilih folder tujuan simpan hasil render (default: Downloads browser)'
+                  }
+                  className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+                    renderDirName
+                      ? 'border-[#22C55E]/50 bg-[#14532D]/25 text-[#86EFAC] hover:bg-[#14532D]/40'
+                      : 'border-[#242E3F] bg-[#161C27] text-[#CBD5E1] hover:border-[#475569] hover:text-white'
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                  {!compact && renderDirName && (
+                    <span className="max-w-[96px] truncate hidden sm:inline">{renderDirName}</span>
+                  )}
+                </button>
+
+                {renderDirMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-lg border border-[#242E3F] bg-[#11161F] shadow-xl p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="font-semibold text-white">Folder Simpan Render</span>
+                      <button
+                        type="button"
+                        onClick={() => setRenderDirMenuOpen(false)}
+                        aria-label="Tutup menu folder simpan"
+                        className="p-0.5 text-[#64748B] hover:text-white rounded cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="rounded-md border border-[#1F2735] bg-[#0B0E14] px-2.5 py-2 mb-2.5">
+                      <div className="text-[10px] text-[#64748B] mb-0.5">Tujuan saat ini</div>
+                      {renderDirName ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[#E2E8F0] truncate" title={renderDirName}>
+                            {renderDirName}
+                          </span>
+                          <span
+                            className={`text-[10px] shrink-0 ${
+                              renderDirPermission === 'granted'
+                                ? 'text-[#86EFAC]'
+                                : renderDirPermission === 'denied'
+                                ? 'text-[#FCA5A5]'
+                                : 'text-[#FCD34D]'
+                            }`}
+                          >
+                            {renderDirPermission === 'granted'
+                              ? 'Siap'
+                              : renderDirPermission === 'denied'
+                              ? 'Ditolak'
+                              : 'Minta izin'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-[#94A3B8]">Default browser (Downloads)</div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handlePickRenderFolder}
+                        className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] text-white font-semibold transition-colors cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>{renderDirName ? 'Ubah Folder' : 'Pilih Folder'}</span>
+                      </button>
+                      {renderDirName && (
+                        <button
+                          type="button"
+                          onClick={handleResetRenderFolder}
+                          className="px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#475569] text-[#CBD5E1] transition-colors cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+
+                    {renderDirNotice && (
+                      <p
+                        className={`mt-2 text-[11px] leading-relaxed ${
+                          renderDirNotice.tone === 'success'
+                            ? 'text-[#86EFAC]'
+                            : renderDirNotice.tone === 'warning'
+                            ? 'text-[#FCD34D]'
+                            : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {renderDirNotice.text}
+                      </p>
+                    )}
+
+                    {!dirPickerSupported && !renderDirNotice && (
+                      <p className="mt-2 text-[11px] leading-relaxed text-[#94A3B8]">
+                        Browser ini tidak mendukung pemilihan folder langsung. Gunakan Chrome/Edge desktop, atau aktifkan opsi &ldquo;Tanya lokasi simpan&rdquo; di pengaturan browser.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={handleStartRender}
@@ -1741,18 +2027,43 @@ export function PreviewMonitor({
 
           {!isRendering && renderedResult && (
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-[#CBD5E1]">
-                <Check className="w-4 h-4 text-[#22C55E] shrink-0" />
-                <span>
-                  Video selesai dirender ({aspectMode}, format{' '}
-                  <span className="font-mono text-white">.{renderedResult.extension}</span>,{' '}
-                  <span className="font-mono tabular-nums">
-                    {(renderedResult.blob.size / (1024 * 1024)).toFixed(1)} MB
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex items-center gap-2 text-[#CBD5E1]">
+                  <Check className="w-4 h-4 text-[#22C55E] shrink-0" />
+                  <span>
+                    Video selesai dirender ({aspectMode}, format{' '}
+                    <span className="font-mono text-white">.{renderedResult.extension}</span>,{' '}
+                    <span className="font-mono tabular-nums">
+                      {(renderedResult.blob.size / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                    ).
                   </span>
-                  ).
-                </span>
+                </div>
+                {renderSaveStatus && (
+                  <span
+                    className={`pl-6 text-[11px] ${
+                      renderSaveStatus.tone === 'success'
+                        ? 'text-[#86EFAC]'
+                        : renderSaveStatus.tone === 'warning'
+                        ? 'text-[#FCD34D]'
+                        : 'text-[#94A3B8]'
+                    }`}
+                  >
+                    {renderSaveStatus.text}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {(savePickerSupported || renderDirHandle) && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveRenderedAs(renderedResult)}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#475569] text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Simpan ke...
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => triggerDownloadRendered(renderedResult)}
@@ -1766,6 +2077,7 @@ export function PreviewMonitor({
                   onClick={() => {
                     URL.revokeObjectURL(renderedResult.url);
                     setRenderedResult(null);
+                    setRenderSaveStatus(null);
                   }}
                   aria-label="Tutup pemberitahuan render"
                   className="p-1.5 text-[#94A3B8] hover:text-white rounded hover:bg-[#1D2534] cursor-pointer"
