@@ -30,7 +30,11 @@ import {
 } from './types/editor';
 import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
-import { TimelineWorkbench, type TimelineTrackType } from './components/TimelineWorkbench';
+import {
+  TimelineWorkbench,
+  type TimelineSelectionItem,
+  type TimelineTrackType,
+} from './components/TimelineWorkbench';
 import { BRollEditModal } from './components/BRollEditModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -254,6 +258,7 @@ export default function App() {
 
   const [showStudioExtras, setShowStudioExtras] = useState<boolean>(false);
   const [activeTrack, setActiveTrack] = useState<TimelineTrackType>('segment');
+  const [selectedTimelineItems, setSelectedTimelineItems] = useState<TimelineSelectionItem[]>([]);
   const [trackVisibility, setTrackVisibility] = useState<TrackVisibilityMap>(() => ({
     ...DEFAULT_TRACK_VISIBILITY,
     ...(initialDraft.trackVisibility ?? {}),
@@ -264,6 +269,10 @@ export default function App() {
   activeTabRef.current = activeTab;
   const activeTrackRef = useRef<TimelineTrackType>(activeTrack);
   activeTrackRef.current = activeTrack;
+  const selectedTimelineItemsRef = useRef<TimelineSelectionItem[]>(selectedTimelineItems);
+  selectedTimelineItemsRef.current = selectedTimelineItems;
+  const trackVisibilityRef = useRef<TrackVisibilityMap>(trackVisibility);
+  trackVisibilityRef.current = trackVisibility;
   const brollModalSegmentIdRef = useRef<number | null>(brollModalSegmentId);
   brollModalSegmentIdRef.current = brollModalSegmentId;
   const videoUrlRef = useRef<string | null>(videoUrl);
@@ -2109,6 +2118,135 @@ export default function App() {
     [commitPlan, handleDeleteVideoClip, handleSelectBgm]
   );
 
+  const handleDeleteSelectedItems = useCallback(
+    (items: TimelineSelectionItem[]) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan || items.length === 0) return;
+
+      const footageIds = new Set<number>();
+      const segmentIds = new Set<number>();
+      const captionIds = new Set<number>();
+      const motionIds = new Set<number>();
+      const brollIds = new Set<number>();
+      const sfxIds = new Set<number>();
+      let deleteBgm = false;
+
+      items.forEach((it) => {
+        if (it.track === 'footage') footageIds.add(it.id);
+        else if (it.track === 'segment') segmentIds.add(it.id);
+        else if (it.track === 'caption') captionIds.add(it.id);
+        else if (it.track === 'motion') motionIds.add(it.id);
+        else if (it.track === 'broll') brollIds.add(it.id);
+        else if (it.track === 'sfx') sfxIds.add(it.id);
+        else if (it.track === 'bgm') deleteBgm = true;
+      });
+
+      if (deleteBgm) {
+        handleSelectBgm(null);
+      }
+
+      let nextVideoClips = currentPlan.video_clips;
+      if (footageIds.size > 0) {
+        const effClips = getEffectiveVideoClips(
+          currentPlan,
+          videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+        );
+        const remainingClips = effClips.filter((c) => !footageIds.has(c.clip_id));
+        nextVideoClips = remainingClips;
+        setSelectedClipId(remainingClips[0]?.clip_id ?? null);
+      }
+
+      // First clear sub-track items on segments
+      let nextSegments = currentPlan.segments.map((seg) => {
+        const clearCap = captionIds.has(seg.segment_id);
+        const clearMot = motionIds.has(seg.segment_id);
+        const clearBr = brollIds.has(seg.segment_id);
+        const clearSfx = sfxIds.has(seg.segment_id);
+        if (!clearCap && !clearMot && !clearBr && !clearSfx) return seg;
+        return {
+          ...seg,
+          ...(clearCap
+            ? {
+                caption: {
+                  ...seg.caption,
+                  text: '',
+                  highlight_word: '',
+                  timing: undefined,
+                },
+              }
+            : {}),
+          ...(clearMot
+            ? {
+                camera_motion: {
+                  ...seg.camera_motion,
+                  type: 'static' as const,
+                  timing: undefined,
+                },
+              }
+            : {}),
+          ...(clearBr
+            ? {
+                b_roll: {
+                  ...seg.b_roll,
+                  needed: false,
+                  timing: undefined,
+                },
+              }
+            : {}),
+          ...(clearSfx
+            ? {
+                sfx: {
+                  ...seg.sfx,
+                  type: 'none' as const,
+                  timing: undefined,
+                },
+              }
+            : {}),
+        };
+      });
+
+      // Then delete whole segments (always keep at least 1 segment so the timeline stays valid)
+      let deletedAnySegment = false;
+      if (segmentIds.size > 0 && nextSegments.length > 1) {
+        const remainingSegs = nextSegments.filter((s) => !segmentIds.has(s.segment_id));
+        const keptSegs = remainingSegs.length > 0 ? remainingSegs : [nextSegments[0]];
+        if (keptSegs.length < nextSegments.length) {
+          deletedAnySegment = true;
+          const recalc = recalculateSegmentTimeline(keptSegs, { preserveStartTimes: true });
+          remapBrollAssetsByOldIds(keptSegs.map((s) => s.segment_id));
+          nextSegments = recalc.segments;
+          setSelectedSegmentId(nextSegments[0]?.segment_id ?? null);
+        }
+      }
+
+      const modifiedPlan =
+        footageIds.size > 0 ||
+        deletedAnySegment ||
+        captionIds.size > 0 ||
+        motionIds.size > 0 ||
+        brollIds.size > 0 ||
+        sfxIds.size > 0;
+
+      if (modifiedPlan) {
+        const nextPlan: EditingPlan = {
+          ...currentPlan,
+          segments: nextSegments,
+          ...(footageIds.size > 0 ? { video_clips: nextVideoClips } : {}),
+        };
+        commitPlan(
+          {
+            ...nextPlan,
+            total_duration_sec: computePlanTotalDuration(nextPlan, nextVideoClips),
+          },
+          true
+        );
+      }
+
+      setSelectedTimelineItems([]);
+    },
+    [commitPlan, handleSelectBgm, videoDuration]
+  );
+
   const handleImportPlan = (importedPlan: EditingPlan) => {
     setIsPlaying(false);
     Object.values(brollAssetsRef.current).forEach((asset) => {
@@ -2123,6 +2261,7 @@ export default function App() {
     const firstId = importedPlan.segments[0]?.segment_id ?? null;
     setSelectedSegmentId(firstId);
     setSelectedClipId(importedPlan.video_clips?.[0]?.clip_id ?? 1);
+    setSelectedTimelineItems([]);
     setAudioMix((prev) => ({
       ...prev,
       bgmTiming: importedPlan.audio_mix?.bgmTiming,
@@ -2155,6 +2294,7 @@ export default function App() {
     setPlan(null);
     setSelectedSegmentId(null);
     setSelectedClipId(1);
+    setSelectedTimelineItems([]);
     setTrackVisibility(DEFAULT_TRACK_VISIBILITY);
     setErrorMsg(null);
     setActiveTab('studio');
@@ -2200,11 +2340,80 @@ export default function App() {
       const currentSelectedId = selectedSegmentIdRef.current;
 
       if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === 'a' &&
+        brollModalSegmentIdRef.current === null &&
+        currentTab !== 'json' &&
+        currentPlan
+      ) {
+        e.preventDefault();
+        const active = activeTrackRef.current;
+        const vis = trackVisibilityRef.current;
+        const getTrackItems = (tr: TimelineTrackType): TimelineSelectionItem[] => {
+          if (tr === 'footage') {
+            return getEffectiveVideoClips(currentPlan, currentPlan.total_duration_sec).map(
+              (c) => ({ track: 'footage' as const, id: c.clip_id })
+            );
+          }
+          if (tr === 'bgm') return bgmFile ? [{ track: 'bgm', id: 0 }] : [];
+          if (tr === 'caption') {
+            return currentPlan.segments
+              .filter((s) => s.caption.text.trim().length > 0)
+              .map((s) => ({ track: 'caption' as const, id: s.segment_id }));
+          }
+          if (tr === 'motion') {
+            return currentPlan.segments
+              .filter((s) => s.camera_motion.type !== 'static')
+              .map((s) => ({ track: 'motion' as const, id: s.segment_id }));
+          }
+          if (tr === 'broll') {
+            return currentPlan.segments
+              .filter((s) => s.b_roll.needed)
+              .map((s) => ({ track: 'broll' as const, id: s.segment_id }));
+          }
+          if (tr === 'sfx') {
+            return currentPlan.segments
+              .filter((s) => s.sfx.type !== 'none')
+              .map((s) => ({ track: 'sfx' as const, id: s.segment_id }));
+          }
+          return currentPlan.segments.map((s) => ({ track: 'segment' as const, id: s.segment_id }));
+        };
+
+        const trackItems = getTrackItems(active);
+        const currSel = selectedTimelineItemsRef.current;
+        const allActiveAlreadySelected =
+          trackItems.length > 0 &&
+          trackItems.every((ti) =>
+            currSel.some((ci) => ci.track === ti.track && ci.id === ti.id)
+          );
+
+        if (allActiveAlreadySelected) {
+          const allItems: TimelineSelectionItem[] = [];
+          if (vis.footage) allItems.push(...getTrackItems('footage'));
+          allItems.push(...getTrackItems('segment'));
+          if (vis.caption) allItems.push(...getTrackItems('caption'));
+          if (vis.motion) allItems.push(...getTrackItems('motion'));
+          if (vis.broll) allItems.push(...getTrackItems('broll'));
+          if (vis.sfx) allItems.push(...getTrackItems('sfx'));
+          if (vis.bgm) allItems.push(...getTrackItems('bgm'));
+          setSelectedTimelineItems(allItems);
+        } else {
+          setSelectedTimelineItems(trackItems);
+        }
+        return;
+      }
+
+      if (
         (e.key === 'Delete' || e.key === 'Backspace') &&
         brollModalSegmentIdRef.current === null &&
         currentTab !== 'json' &&
         currentPlan
       ) {
+        if (selectedTimelineItemsRef.current.length > 0) {
+          e.preventDefault();
+          handleDeleteSelectedItems(selectedTimelineItemsRef.current);
+          return;
+        }
         if (activeTrackRef.current === 'footage' && selectedClipIdRef.current !== null) {
           e.preventDefault();
           handleDeleteVideoClip(selectedClipIdRef.current);
@@ -2251,6 +2460,8 @@ export default function App() {
     saveDraftNow,
     handleClearTrackItem,
     handleDeleteVideoClip,
+    handleDeleteSelectedItems,
+    bgmFile,
   ]);
 
   const handleAttachBroll = (segmentId: number, file: File | null) => {
@@ -2482,6 +2693,9 @@ export default function App() {
         isExtractingCaptions={isExtractingCaptions}
         onExtractCaptionsToTimeline={() => handleExtractCaptionsFromFootage('timeline')}
         onClearTrackItem={handleClearTrackItem}
+        selectedItems={selectedTimelineItems}
+        onSelectedItemsChange={setSelectedTimelineItems}
+        onDeleteSelectedItems={handleDeleteSelectedItems}
         trackVisibility={trackVisibility}
         onToggleTrackVisibility={handleToggleTrackVisibility}
         onApplyThemePack={handleApplyThemePack}

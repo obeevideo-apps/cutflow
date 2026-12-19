@@ -29,6 +29,8 @@ import {
   EyeOff,
   Video,
   VolumeX,
+  BoxSelect,
+  CheckSquare,
 } from 'lucide-react';
 import {
   CAPTION_COLOR_PALETTES,
@@ -95,6 +97,15 @@ export type TimelineTrackType =
   | 'broll'
   | 'sfx'
   | 'bgm';
+
+export interface TimelineSelectionItem {
+  track: TimelineTrackType;
+  id: number;
+}
+
+export function makeSelectionKey(track: TimelineTrackType, id: number): string {
+  return `${track}:${id}`;
+}
 
 interface TimelineWorkbenchProps {
   plan: EditingPlan;
@@ -173,6 +184,9 @@ interface TimelineWorkbenchProps {
   isExtractingCaptions?: boolean;
   onExtractCaptionsToTimeline?: () => void;
   onClearTrackItem?: (segmentId: number, track: TimelineTrackType) => void;
+  selectedItems?: TimelineSelectionItem[];
+  onSelectedItemsChange?: (items: TimelineSelectionItem[]) => void;
+  onDeleteSelectedItems?: (items: TimelineSelectionItem[]) => void;
   trackVisibility?: TrackVisibilityMap;
   onToggleTrackVisibility?: (track: ToggleableTrackKey) => void;
   onShowAllTracks?: () => void;
@@ -288,6 +302,9 @@ export function TimelineWorkbench({
   isExtractingCaptions = false,
   onExtractCaptionsToTimeline,
   onClearTrackItem,
+  selectedItems,
+  onSelectedItemsChange,
+  onDeleteSelectedItems,
   trackVisibility,
   onToggleTrackVisibility,
   onShowAllTracks,
@@ -305,6 +322,59 @@ export function TimelineWorkbench({
   const [detailSubTab, setDetailSubTab] = useState<'footage' | 'caption' | 'motion' | 'broll' | 'sfx'>('caption');
   const [dragOverSegId, setDragOverSegId] = useState<number | null>(null);
   const [autoSyncSfx, setAutoSyncSfx] = useState<boolean>(true);
+  const [internalSelectedItems, setInternalSelectedItems] = useState<TimelineSelectionItem[]>([]);
+  const [boxSelectMode, setBoxSelectMode] = useState<boolean>(false);
+  const [selectMenuOpen, setSelectMenuOpen] = useState<boolean>(false);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const selectMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastClickedItemRef = useRef<TimelineSelectionItem | null>(null);
+  const currentSelectedItems = selectedItems ?? internalSelectedItems;
+  const selectedItemsRef = useRef<TimelineSelectionItem[]>(currentSelectedItems);
+  selectedItemsRef.current = currentSelectedItems;
+  const setSelectedItems = useCallback(
+    (next: TimelineSelectionItem[]) => {
+      if (onSelectedItemsChange) {
+        onSelectedItemsChange(next);
+      } else {
+        setInternalSelectedItems(next);
+      }
+    },
+    [onSelectedItemsChange]
+  );
+  const selectedKeySet = new Set(currentSelectedItems.map((it) => makeSelectionKey(it.track, it.id)));
+  const hasMultiSelection = currentSelectedItems.length > 0;
+  const isItemMultiSelected = (track: TimelineTrackType, id: number) =>
+    selectedKeySet.has(makeSelectionKey(track, id));
+
+  useEffect(() => {
+    if (!selectMenuOpen) return;
+    const onDocClick = (ev: MouseEvent) => {
+      if (selectMenuRef.current && !selectMenuRef.current.contains(ev.target as Node)) {
+        setSelectMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDocClick);
+    return () => window.removeEventListener('mousedown', onDocClick);
+  }, [selectMenuOpen]);
+
+  useEffect(() => {
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSelectMenuOpen(false);
+        if (boxSelectMode) setBoxSelectMode(false);
+        if (selectedItemsRef.current.length > 0) {
+          setSelectedItems([]);
+        }
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [boxSelectMode, setSelectedItems]);
   const showStudioExtras =
     typeof controlledExtras === 'boolean' ? controlledExtras : internalShowExtras;
   const setExtrasOpen = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -459,12 +529,205 @@ export function TimelineWorkbench({
     onSelectSegment(seg.segment_id, range.start + 0.01);
   };
 
+  const getOrderedTrackIds = (track: TimelineTrackType): number[] => {
+    if (track === 'footage') return effectiveVideoClips.map((c) => c.clip_id);
+    if (track === 'bgm') return bgmName ? [0] : [];
+    if (track === 'caption') {
+      return plan.segments
+        .filter((s) => s.caption.text.trim().length > 0)
+        .map((s) => s.segment_id);
+    }
+    if (track === 'broll') {
+      return plan.segments.filter((s) => s.b_roll.needed).map((s) => s.segment_id);
+    }
+    if (track === 'sfx') {
+      return plan.segments.filter((s) => s.sfx.type !== 'none').map((s) => s.segment_id);
+    }
+    if (track === 'motion') {
+      return plan.segments
+        .filter((s) => s.camera_motion.type !== 'static')
+        .map((s) => s.segment_id);
+    }
+    return plan.segments.map((s) => s.segment_id);
+  };
+
+  const selectAllOnTrack = (track: TimelineTrackType) => {
+    const ids = getOrderedTrackIds(track);
+    const items = ids.map((id) => ({ track, id }));
+    setSelectedItems(items);
+    onActiveTrackChange(track);
+    setSelectMenuOpen(false);
+  };
+
+  const selectAllOnTimeline = () => {
+    const items: TimelineSelectionItem[] = [];
+    if (vis.footage) {
+      effectiveVideoClips.forEach((c) => items.push({ track: 'footage', id: c.clip_id }));
+    }
+    plan.segments.forEach((s) => {
+      items.push({ track: 'segment', id: s.segment_id });
+      if (vis.caption && s.caption.text.trim().length > 0) {
+        items.push({ track: 'caption', id: s.segment_id });
+      }
+      if (vis.motion && s.camera_motion.type !== 'static') {
+        items.push({ track: 'motion', id: s.segment_id });
+      }
+      if (vis.broll && s.b_roll.needed) {
+        items.push({ track: 'broll', id: s.segment_id });
+      }
+      if (vis.sfx && s.sfx.type !== 'none') {
+        items.push({ track: 'sfx', id: s.segment_id });
+      }
+    });
+    if (vis.bgm && bgmName) {
+      items.push({ track: 'bgm', id: 0 });
+    }
+    setSelectedItems(items);
+    setSelectMenuOpen(false);
+  };
+
+  const handleMultiSelectItemClick = (
+    track: TimelineTrackType,
+    id: number,
+    e: React.MouseEvent
+  ): boolean => {
+    if (e.metaKey || e.ctrlKey) {
+      const key = makeSelectionKey(track, id);
+      const exists = selectedItemsRef.current.some(
+        (it) => makeSelectionKey(it.track, it.id) === key
+      );
+      if (exists) {
+        setSelectedItems(
+          selectedItemsRef.current.filter((it) => makeSelectionKey(it.track, it.id) !== key)
+        );
+      } else {
+        setSelectedItems([...selectedItemsRef.current, { track, id }]);
+      }
+      lastClickedItemRef.current = { track, id };
+      return true;
+    }
+    if (e.shiftKey) {
+      const ordered = getOrderedTrackIds(track);
+      const anchor =
+        lastClickedItemRef.current && lastClickedItemRef.current.track === track
+          ? lastClickedItemRef.current.id
+          : id;
+      const aIdx = ordered.indexOf(anchor);
+      const bIdx = ordered.indexOf(id);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const startIdx = Math.min(aIdx, bIdx);
+        const endIdx = Math.max(aIdx, bIdx);
+        const rangeItems = ordered
+          .slice(startIdx, endIdx + 1)
+          .map((rid) => ({ track, id: rid }));
+        const merged = new Map<string, TimelineSelectionItem>();
+        selectedItemsRef.current.forEach((it) =>
+          merged.set(makeSelectionKey(it.track, it.id), it)
+        );
+        rangeItems.forEach((it) => merged.set(makeSelectionKey(it.track, it.id), it));
+        setSelectedItems(Array.from(merged.values()));
+      } else {
+        setSelectedItems([{ track, id }]);
+      }
+      lastClickedItemRef.current = { track, id };
+      return true;
+    }
+    if (selectedItemsRef.current.length > 0) {
+      setSelectedItems([]);
+    }
+    lastClickedItemRef.current = { track, id };
+    return false;
+  };
+
+  const startMarqueeSelection = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const laneEl = tracksLaneRef.current;
+    if (!laneEl) return;
+
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button, input, select, textarea')) return;
+
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    const baseItems = additive ? [...selectedItemsRef.current] : [];
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+
+    const prevSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+
+    const computeIntersecting = (cx: number, cy: number): TimelineSelectionItem[] => {
+      const boxLeft = Math.min(startX, cx);
+      const boxRight = Math.max(startX, cx);
+      const boxTop = Math.min(startY, cy);
+      const boxBottom = Math.max(startY, cy);
+
+      const laneRect = laneEl.getBoundingClientRect();
+      setMarqueeBox({
+        left: boxLeft - laneRect.left,
+        top: boxTop - laneRect.top,
+        width: Math.max(1, boxRight - boxLeft),
+        height: Math.max(1, boxBottom - boxTop),
+      });
+
+      const merged = new Map<string, TimelineSelectionItem>();
+      baseItems.forEach((it) => merged.set(makeSelectionKey(it.track, it.id), it));
+
+      const nodes = laneEl.querySelectorAll<HTMLElement>('[data-tl-item="true"]');
+      nodes.forEach((node) => {
+        const r = node.getBoundingClientRect();
+        const intersects =
+          r.right >= boxLeft && r.left <= boxRight && r.bottom >= boxTop && r.top <= boxBottom;
+        if (!intersects) return;
+        const tr = node.dataset.tlTrack as TimelineTrackType | undefined;
+        const idNum = Number(node.dataset.tlId);
+        if (!tr || !Number.isFinite(idNum)) return;
+        merged.set(makeSelectionKey(tr, idNum), { track: tr, id: idNum });
+      });
+      return Array.from(merged.values());
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < 4) return;
+        dragging = true;
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'crosshair';
+      }
+      const next = computeIntersecting(moveEvent.clientX, moveEvent.clientY);
+      setSelectedItems(next);
+    };
+
+    const onUp = () => {
+      setMarqueeBox(null);
+      document.body.style.userSelect = prevSelect;
+      document.body.style.cursor = prevCursor;
+      if (dragging) {
+        suppressClickUntilRef.current = performance.now() + 120;
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   const startVideoClipDrag = (
     clip: VideoClip,
     mode: 'left' | 'right' | 'move',
     e: React.PointerEvent<HTMLElement>
   ) => {
     if (e.button !== 0) return;
+    if (boxSelectMode || e.shiftKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     onActiveTrackChange('footage');
     onSelectClip?.(clip.clip_id);
@@ -579,6 +842,11 @@ export function TimelineWorkbench({
 
   const startSegmentMoveDrag = (seg: EditSegment, e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
+    if (boxSelectMode || e.shiftKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     onActiveTrackChange('segment');
 
@@ -628,6 +896,11 @@ export function TimelineWorkbench({
     e: React.PointerEvent<HTMLElement>
   ) => {
     if (e.button !== 0) return;
+    if (boxSelectMode || e.shiftKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     e.preventDefault();
     onActiveTrackChange('segment');
@@ -698,6 +971,11 @@ export function TimelineWorkbench({
     e: React.PointerEvent<HTMLElement>
   ) => {
     if (e.button !== 0) return;
+    if (boxSelectMode || e.shiftKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     onActiveTrackChange(track);
 
@@ -785,6 +1063,11 @@ export function TimelineWorkbench({
 
   const startBgmDrag = (mode: 'left' | 'right' | 'move', e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
+    if (boxSelectMode || e.shiftKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      e.stopPropagation();
+      return;
+    }
     e.stopPropagation();
     onActiveTrackChange('bgm');
 
@@ -922,70 +1205,163 @@ export function TimelineWorkbench({
               <Scissors className="w-3 h-3" />
               {TRACK_SPLIT_LABELS[activeTrack]}
             </button>
-            {(() => {
-              if (activeTrack === 'footage') {
-                const canClearClip = Boolean(selectedVideoClip && onDeleteVideoClip);
-                return (
-                  <button
-                    type="button"
-                    disabled={!canClearClip}
-                    onClick={() => {
-                      if (selectedVideoClip && onDeleteVideoClip) {
-                        onDeleteVideoClip(selectedVideoClip.clip_id);
-                      }
-                    }}
-                    title="Potong / Hapus klip footage video terpilih (Delete / Backspace)"
-                    className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Hapus Klip
-                  </button>
-                );
-              }
-              if (activeTrack === 'bgm') {
-                return (
-                  <button
-                    type="button"
-                    disabled={!bgmName}
-                    onClick={() => onSelectBgm(null)}
-                    title="Hapus musik latar (BGM)"
-                    className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Hapus BGM
-                  </button>
-                );
-              }
-              if (!selectedSegment || !onClearTrackItem) return null;
-              const canClear =
-                (activeTrack === 'segment' && plan.segments.length > 1) ||
-                (activeTrack === 'caption' && selectedSegment.caption.text.trim().length > 0) ||
-                (activeTrack === 'motion' && selectedSegment.camera_motion.type !== 'static') ||
-                (activeTrack === 'broll' && selectedSegment.b_roll.needed) ||
-                (activeTrack === 'sfx' && selectedSegment.sfx.type !== 'none');
-              const clearLabel =
-                activeTrack === 'segment'
-                  ? 'Hapus Segmen'
-                  : activeTrack === 'caption'
-                  ? 'Hapus Caption'
-                  : activeTrack === 'motion'
-                  ? 'Reset Motion'
-                  : activeTrack === 'broll'
-                  ? 'Hapus B-Roll'
-                  : 'Hapus SFX';
-              return (
+            <div className="relative" ref={selectMenuRef}>
+              <div className="flex items-center">
                 <button
                   type="button"
-                  disabled={!canClear}
-                  onClick={() => onClearTrackItem(selectedSegment.segment_id, activeTrack)}
-                  title={`${clearLabel} pada blok terpilih (Delete / Backspace)`}
-                  className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                  onClick={() => setBoxSelectMode((prev) => !prev)}
+                  title="Mode Blok/Seleksi Area (drag di mana saja di timeline untuk memilih banyak item sekaligus, atau tahan Shift+Drag)"
+                  className={`flex items-center gap-1 px-2 py-1 rounded-l border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    boxSelectMode
+                      ? 'border-[#EA580C] bg-[#EA580C]/20 text-[#FDBA74]'
+                      : 'border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-[#CBD5E1]'
+                  }`}
+                >
+                  <BoxSelect className="w-3 h-3" />
+                  Blok
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectMenuOpen((prev) => !prev)}
+                  title="Pilih semua item di baris aktif atau seluruh timeline (Ctrl+A)"
+                  className="flex items-center gap-1 px-2 py-1 rounded-r border border-l-0 border-[#242E3F] bg-[#11161F] hover:border-[#475569] text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CheckSquare className="w-3 h-3" />
+                  Pilih Semua
+                </button>
+              </div>
+              {selectMenuOpen && (
+                <div className="absolute left-0 top-full mt-1 z-50 w-52 rounded-md border border-[#242E3F] bg-[#11161F] shadow-xl py-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => selectAllOnTrack(activeTrack)}
+                    className="w-full px-3 py-1.5 text-left text-[#E2E8F0] hover:bg-[#1D2534] hover:text-white cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <span>Semua di baris {activeTrack}</span>
+                    <span className="font-mono text-[10px] text-[#94A3B8]">
+                      {getOrderedTrackIds(activeTrack).length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={selectAllOnTimeline}
+                    className="w-full px-3 py-1.5 text-left text-[#E2E8F0] hover:bg-[#1D2534] hover:text-white cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <span>Semua elemen timeline</span>
+                    <span className="font-mono text-[10px] text-[#94A3B8]">Ctrl+A</span>
+                  </button>
+                  {hasMultiSelection && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedItems([]);
+                        setSelectMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-[#FDBA74] border-t border-[#1F2735] mt-1 hover:bg-[#1D2534] cursor-pointer"
+                    >
+                      Batalkan pilihan ({currentSelectedItems.length})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {hasMultiSelection ? (
+              <div className="flex items-center gap-1 rounded border border-[#EA580C]/70 bg-[#EA580C]/15 px-1.5 py-0.5">
+                <span className="text-[11px] font-mono tabular-nums text-[#FDBA74] px-1 whitespace-nowrap">
+                  {currentSelectedItems.length} dipilih
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onDeleteSelectedItems) {
+                      onDeleteSelectedItems(currentSelectedItems);
+                    } else if (onClearTrackItem) {
+                      currentSelectedItems.forEach((it) => onClearTrackItem(it.id, it.track));
+                      setSelectedItems([]);
+                    }
+                  }}
+                  title="Hapus semua item yang diblok (Delete / Backspace)"
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#991B1B] hover:bg-[#B91C1C] text-[11px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Trash2 className="w-3 h-3" />
-                  {clearLabel}
+                  Hapus ({currentSelectedItems.length})
                 </button>
-              );
-            })()}
+                <button
+                  type="button"
+                  onClick={() => setSelectedItems([])}
+                  title="Batalkan pilihan (Esc)"
+                  className="p-0.5 rounded text-[#FDBA74] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ) : (
+              (() => {
+                if (activeTrack === 'footage') {
+                  const canClearClip = Boolean(selectedVideoClip && onDeleteVideoClip);
+                  return (
+                    <button
+                      type="button"
+                      disabled={!canClearClip}
+                      onClick={() => {
+                        if (selectedVideoClip && onDeleteVideoClip) {
+                          onDeleteVideoClip(selectedVideoClip.clip_id);
+                        }
+                      }}
+                      title="Potong / Hapus klip footage video terpilih (Delete / Backspace)"
+                      className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Hapus Klip
+                    </button>
+                  );
+                }
+                if (activeTrack === 'bgm') {
+                  return (
+                    <button
+                      type="button"
+                      disabled={!bgmName}
+                      onClick={() => onSelectBgm(null)}
+                      title="Hapus musik latar (BGM)"
+                      className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Hapus BGM
+                    </button>
+                  );
+                }
+                if (!selectedSegment || !onClearTrackItem) return null;
+                const canClear =
+                  (activeTrack === 'segment' && plan.segments.length > 1) ||
+                  (activeTrack === 'caption' && selectedSegment.caption.text.trim().length > 0) ||
+                  (activeTrack === 'motion' && selectedSegment.camera_motion.type !== 'static') ||
+                  (activeTrack === 'broll' && selectedSegment.b_roll.needed) ||
+                  (activeTrack === 'sfx' && selectedSegment.sfx.type !== 'none');
+                const clearLabel =
+                  activeTrack === 'segment'
+                    ? 'Hapus Segmen'
+                    : activeTrack === 'caption'
+                    ? 'Hapus Caption'
+                    : activeTrack === 'motion'
+                    ? 'Reset Motion'
+                    : activeTrack === 'broll'
+                    ? 'Hapus B-Roll'
+                    : 'Hapus SFX';
+                return (
+                  <button
+                    type="button"
+                    disabled={!canClear}
+                    onClick={() => onClearTrackItem(selectedSegment.segment_id, activeTrack)}
+                    title={`${clearLabel} pada blok terpilih (Delete / Backspace)`}
+                    className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#7F1D1D] hover:text-[#FCA5A5] disabled:opacity-35 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    {clearLabel}
+                  </button>
+                );
+              })()
+            )}
             <div className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
               <ZoomIn className="w-3 h-3 text-[#64748B]" />
               <select
@@ -1173,8 +1549,24 @@ export function TimelineWorkbench({
               </div>
             </div>
 
-            {/* Proportional Multi-Track Lanes (All tracks independently movable & scrubbable) */}
-            <div ref={tracksLaneRef} className="relative">
+            {/* Proportional Multi-Track Lanes (All tracks independently movable, scrubbable & box-selectable) */}
+            <div
+              ref={tracksLaneRef}
+              onPointerDown={startMarqueeSelection}
+              className={`relative pb-6 ${boxSelectMode ? 'cursor-crosshair' : ''}`}
+            >
+              {/* Marquee / Rubber-Band Selection Box */}
+              {marqueeBox && (
+                <div
+                  style={{
+                    left: `${marqueeBox.left}px`,
+                    top: `${marqueeBox.top}px`,
+                    width: `${marqueeBox.width}px`,
+                    height: `${marqueeBox.height}px`,
+                  }}
+                  className="pointer-events-none absolute z-40 rounded-sm border border-[#F97316] bg-[#EA580C]/20 shadow-[0_0_0_1px_rgba(249,115,22,0.35)]"
+                />
+              )}
               {/* Interactive Time Ruler — click or drag anywhere to move orange playhead freely */}
               <div
                 onPointerDown={startPlayheadScrub}
@@ -1251,22 +1643,31 @@ export function TimelineWorkbench({
                       const isSelectedClip = selectedVideoClip?.clip_id === clip.clip_id;
                       const isFocused = isSelectedClip && activeTrack === 'footage';
                       const rate = clip.playback_rate ?? 1;
+                      const isMultiSelected = isItemMultiSelected('footage', clip.clip_id);
                       return (
                         <div
                           key={`tf-${clip.clip_id}`}
+                          data-tl-item="true"
+                          data-tl-track="footage"
+                          data-tl-id={clip.clip_id}
                           onPointerDown={(e) => startVideoClipDrag(clip, 'move', e)}
                           onClick={(e) => {
                             e.stopPropagation();
                             if (performance.now() < suppressClickUntilRef.current) return;
                             onActiveTrackChange('footage');
+                            if (handleMultiSelectItemClick('footage', clip.clip_id, e)) return;
                             onSelectClip?.(clip.clip_id, clientXToTimelineTime(e.clientX));
                           }}
                           title={`${clip.label || `Footage #${clip.clip_id}`} · Sumber ${formatTimecode(
                             clip.source_start
                           )}–${formatTimecode(clip.source_end)} · Seret geser posisi atau ujung untuk trim/cut`}
                           style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                          className={`group absolute inset-y-0 px-2 py-0.5 rounded border text-left overflow-hidden flex flex-col justify-center transition-colors cursor-grab active:cursor-grabbing select-none ${
-                            isFocused
+                          className={`group absolute inset-y-0 px-2 py-0.5 rounded border text-left overflow-hidden flex flex-col justify-center transition-colors select-none ${
+                            boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                          } ${
+                            isMultiSelected
+                              ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/25 text-white z-[4]'
+                              : isFocused
                               ? 'border-[#EA580C] bg-[#0E2B42] text-white z-[2]'
                               : isSelectedClip
                               ? 'border-[#38BDF8]/80 bg-[#0B2235] text-[#E0F2FE] z-[1]'
@@ -1337,9 +1738,13 @@ export function TimelineWorkbench({
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'segment';
                   const isDropTarget = dragOverSegId === seg.segment_id;
+                  const isMultiSelected = isItemMultiSelected('segment', seg.segment_id);
                   return (
                     <div
                       key={`t1-${seg.segment_id}`}
+                      data-tl-item="true"
+                      data-tl-track="segment"
+                      data-tl-id={seg.segment_id}
                       onPointerDown={(e) => startSegmentMoveDrag(seg, e)}
                       onDragOver={(e) => handleDragOverBrollTarget(seg.segment_id, e)}
                       onDragLeave={() => {
@@ -1350,15 +1755,20 @@ export function TimelineWorkbench({
                         e.stopPropagation();
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('segment');
+                        if (handleMultiSelectItemClick('segment', seg.segment_id, e)) return;
                         onSelectSegment(seg.segment_id, clientXToTimelineTime(e.clientX));
                       }}
                       title={`Segmen #${seg.segment_id} (${formatTimecode(seg.start_time)}–${formatTimecode(
                         seg.end_time
                       )}) · Seret blok ke kiri/kanan secara bebas`}
                       style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                      className={`group absolute inset-y-0 px-2 py-0.5 rounded border text-left overflow-hidden transition-colors cursor-grab active:cursor-grabbing select-none ${
+                      className={`group absolute inset-y-0 px-2 py-0.5 rounded border text-left overflow-hidden transition-colors select-none ${
+                        boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                      } ${
                         isDropTarget
                           ? 'ring-2 ring-[#EA580C] border-[#EA580C] bg-[#EA580C]/25 z-[3]'
+                          : isMultiSelected
+                          ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/30 z-[4]'
                           : isFocused
                           ? 'border-[#EA580C] bg-[#EA580C]/20 z-[2]'
                           : isSelected
@@ -1435,9 +1845,13 @@ export function TimelineWorkbench({
                   const itemWidthPct = (win.duration / totalDuration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'caption';
+                  const isMultiSelected = isItemMultiSelected('caption', seg.segment_id);
                   return (
                     <div
                       key={`t2-${seg.segment_id}`}
+                      data-tl-item="true"
+                      data-tl-track="caption"
+                      data-tl-id={seg.segment_id}
                       onPointerDown={(e) =>
                         startSubTrackDrag('caption', seg, 'move', seg.caption.timing, e)
                       }
@@ -1445,14 +1859,19 @@ export function TimelineWorkbench({
                         e.stopPropagation();
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('caption');
+                        if (handleMultiSelectItemClick('caption', seg.segment_id, e)) return;
                         onSelectSegment(seg.segment_id, clientXToTimelineTime(e.clientX));
                       }}
                       title={`${seg.caption.text} (${formatTimecode(win.start)}–${formatTimecode(
                         win.end
                       )}) · Seret bebas ke kiri/kanan atau geser ujung untuk trim`}
                       style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
-                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
-                        isFocused
+                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors select-none ${
+                        boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                      } ${
+                        isMultiSelected
+                          ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/30 z-[4]'
+                          : isFocused
                           ? 'border-[#EA580C] bg-[#1F293B] z-[2]'
                           : isSelected
                           ? 'border-[#EA580C]/70 bg-[#1B2230] z-[1]'
@@ -1533,9 +1952,13 @@ export function TimelineWorkbench({
                   const itemWidthPct = (win.duration / totalDuration) * 100;
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'motion';
+                  const isMultiSelected = isItemMultiSelected('motion', seg.segment_id);
                   return (
                     <div
                       key={`t3-${seg.segment_id}`}
+                      data-tl-item="true"
+                      data-tl-track="motion"
+                      data-tl-id={seg.segment_id}
                       onPointerDown={(e) =>
                         startSubTrackDrag('motion', seg, 'move', seg.camera_motion.timing, e)
                       }
@@ -1543,14 +1966,19 @@ export function TimelineWorkbench({
                         e.stopPropagation();
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('motion');
+                        if (handleMultiSelectItemClick('motion', seg.segment_id, e)) return;
                         onSelectSegment(seg.segment_id, clientXToTimelineTime(e.clientX));
                       }}
                       title={`Motion ${seg.camera_motion.type} (${formatTimecode(
                         win.start
                       )}–${formatTimecode(win.end)}) · Seret bebas ke kiri/kanan atau geser ujung untuk trim`}
                       style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
-                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
-                        isFocused
+                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors select-none ${
+                        boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                      } ${
+                        isMultiSelected
+                          ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/30 z-[4]'
+                          : isFocused
                           ? 'border-[#EA580C] bg-[#1B2436] z-[2]'
                           : isSelected
                           ? 'border-[#EA580C]/70 bg-[#161E2B] z-[1]'
@@ -1657,9 +2085,13 @@ export function TimelineWorkbench({
                   const isFocused = isSelected && activeTrack === 'broll';
                   const isDropTarget = dragOverSegId === seg.segment_id;
 
+                  const isMultiSelected = isItemMultiSelected('broll', seg.segment_id);
                   return (
                     <div
                       key={`t4-${seg.segment_id}`}
+                      data-tl-item="true"
+                      data-tl-track="broll"
+                      data-tl-id={seg.segment_id}
                       onDragOver={(e) => handleDragOverBrollTarget(seg.segment_id, e)}
                       onDragLeave={() => {
                         if (dragOverSegId === seg.segment_id) setDragOverSegId(null);
@@ -1672,6 +2104,7 @@ export function TimelineWorkbench({
                         e.stopPropagation();
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('broll');
+                        if (handleMultiSelectItemClick('broll', seg.segment_id, e)) return;
                         onSelectSegment(seg.segment_id, clientXToTimelineTime(e.clientX));
                       }}
                       onDoubleClick={(e) => {
@@ -1684,16 +2117,22 @@ export function TimelineWorkbench({
                         win.start
                       )}–${formatTimecode(win.end)})`}
                       style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
-                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
+                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors select-none ${
+                        boxSelectMode ? 'cursor-crosshair ' : 'cursor-grab active:cursor-grabbing '
+                      }${
                         isDropTarget
                           ? 'ring-2 ring-[#EA580C] z-[3] '
+                          : isMultiSelected
+                          ? 'ring-2 ring-[#F97316] ring-inset z-[4] '
                           : isFocused
                           ? 'ring-1 ring-[#EA580C] z-[2] '
                           : isSelected
                           ? 'z-[1] '
                           : ''
                       }${
-                        attached
+                        isMultiSelected
+                          ? 'border-[#F97316] bg-[#EA580C]/30 text-white'
+                          : attached
                           ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC] hover:border-[#22C55E]'
                           : hasMg
                           ? 'border-[#854D0E] bg-[#241B08] text-[#FDE047] hover:border-[#EAB308]'
@@ -1785,9 +2224,13 @@ export function TimelineWorkbench({
                   const isSelected = selectedSegment?.segment_id === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'sfx';
 
+                  const isMultiSelected = isItemMultiSelected('sfx', seg.segment_id);
                   return (
                     <div
                       key={`t5-${seg.segment_id}`}
+                      data-tl-item="true"
+                      data-tl-track="sfx"
+                      data-tl-id={seg.segment_id}
                       onPointerDown={(e) =>
                         startSubTrackDrag('sfx', seg, 'move', seg.sfx.timing, e)
                       }
@@ -1795,6 +2238,7 @@ export function TimelineWorkbench({
                         e.stopPropagation();
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('sfx');
+                        if (handleMultiSelectItemClick('sfx', seg.segment_id, e)) return;
                         onSelectSegment(seg.segment_id, clientXToTimelineTime(e.clientX));
                         playSfxCue(seg.sfx.type, seg.sfx.volume_db, audioMix.sfxVolume);
                       }}
@@ -1802,8 +2246,12 @@ export function TimelineWorkbench({
                         win.end
                       )}) · Seret bebas ke kiri/kanan atau geser ujung untuk trim`}
                       style={{ left: `${leftPct}%`, width: `${itemWidthPct}%` }}
-                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors cursor-grab active:cursor-grabbing select-none ${
-                        isFocused
+                      className={`group absolute inset-y-0 px-2 rounded border text-left overflow-hidden flex items-center justify-between gap-1 transition-colors select-none ${
+                        boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                      } ${
+                        isMultiSelected
+                          ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/35 text-white z-[4]'
+                          : isFocused
                           ? 'border-[#EA580C] bg-[#301E0D] text-[#FDE68A] z-[2]'
                           : isSelected
                           ? 'border-[#D97706] bg-[#28190C] text-[#FDE68A] z-[1]'
@@ -1904,11 +2352,15 @@ export function TimelineWorkbench({
                     className="relative h-7 rounded bg-[#080B10]/70 overflow-hidden cursor-pointer"
                   >
                     <div
+                      data-tl-item="true"
+                      data-tl-track="bgm"
+                      data-tl-id={0}
                       onPointerDown={(e) => startBgmDrag('move', e)}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (performance.now() < suppressClickUntilRef.current) return;
                         onActiveTrackChange('bgm');
+                        if (handleMultiSelectItemClick('bgm', 0, e)) return;
                         onScrubTime?.(clientXToTimelineTime(e.clientX));
                       }}
                       onDoubleClick={(e) => {
@@ -1919,8 +2371,12 @@ export function TimelineWorkbench({
                         bgmWin.start_sec + bgmWin.duration_sec
                       )}) · Seret bebas ke kiri/kanan, geser ujung untuk trim, atau klik ganda buka Mixer`}
                       style={{ left: `${bgmLeftPct}%`, width: `${bgmWidthPct}%` }}
-                      className={`group absolute inset-y-0 px-2.5 rounded border text-left overflow-hidden flex items-center justify-between gap-2 transition-colors cursor-grab active:cursor-grabbing select-none ${
-                        isBgmFocused
+                      className={`group absolute inset-y-0 px-2.5 rounded border text-left overflow-hidden flex items-center justify-between gap-2 transition-colors select-none ${
+                        boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                      } ${
+                        isItemMultiSelected('bgm', 0)
+                          ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/30 text-white z-[4]'
+                          : isBgmFocused
                           ? 'border-[#EA580C] bg-[#0F331E] text-[#BBF7D0]'
                           : 'border-[#166534] bg-[#0B2416] text-[#86EFAC] hover:border-[#22C55E]'
                       }`}
