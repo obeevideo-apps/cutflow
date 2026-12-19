@@ -2199,13 +2199,16 @@ export default function App() {
           targetClip = clips.find((c) => c.clip_id === selClipId) || clips[0];
         }
         if (!targetClip) return;
-        if (targetClip.duration < 0.5) {
-          setErrorMsg('Durasi klip footage minimal 0.5 detik untuk di-Split.');
+        if (targetClip.duration < 0.4) {
+          setCloudBanner({
+            tone: 'warning',
+            text: 'Durasi klip footage minimal 0.4 detik untuk dipotong (Split).',
+          });
           return;
         }
         const rawOffset = cursorTime - targetClip.timeline_start;
         const splitOffset =
-          rawOffset >= 0.25 && rawOffset <= targetClip.duration - 0.25
+          rawOffset >= 0.2 && rawOffset <= targetClip.duration - 0.2
             ? rawOffset
             : targetClip.duration / 2;
         const durA = Number(splitOffset.toFixed(2));
@@ -2261,16 +2264,19 @@ export default function App() {
       const targetSeg = currentPlan.segments[idx];
       if (!targetSeg) return;
 
-      if (targetSeg.duration < 1.0) {
-        setErrorMsg('Durasi segmen minimal 1.0 detik agar bisa dipotong (Split).');
+      if (targetSeg.duration < 0.4) {
+        setCloudBanner({
+          tone: 'warning',
+          text: 'Durasi segmen minimal 0.4 detik agar bisa dipotong (Split).',
+        });
         return;
       }
 
       const rawOffset = cursorTime - targetSeg.start_time;
       // If playhead sits right on segment start/end edge, split cleanly in the middle
       const splitOffset =
-        rawOffset >= 0.25 && rawOffset <= targetSeg.duration - 0.25
-          ? Math.min(targetSeg.duration - 0.5, Math.max(0.5, rawOffset))
+        rawOffset >= 0.2 && rawOffset <= targetSeg.duration - 0.2
+          ? Math.min(targetSeg.duration - 0.2, Math.max(0.2, rawOffset))
           : targetSeg.duration / 2;
 
       const durA = Number(splitOffset.toFixed(2));
@@ -2314,7 +2320,7 @@ export default function App() {
         const win = clampTrackTiming(rawTiming, targetSeg.duration);
         const aEnd = Math.min(durA, win.end);
         const aTiming =
-          win.offset < durA && aEnd - win.offset >= 0.3
+          win.offset < durA && aEnd - win.offset >= 0.15
             ? normalizeTrackTiming(
                 { offset_sec: win.offset, duration_sec: aEnd - win.offset },
                 durA
@@ -2323,7 +2329,7 @@ export default function App() {
         const bStart = Math.max(0, win.offset - durA);
         const bEnd = Math.max(0, win.end - durA);
         const bTiming =
-          bEnd - bStart >= 0.3
+          bEnd - bStart >= 0.15
             ? normalizeTrackTiming({ offset_sec: bStart, duration_sec: bEnd - bStart }, durB)
             : undefined;
         return { a: aTiming, b: bTiming };
@@ -3634,26 +3640,28 @@ export default function App() {
                 : 'Cloud'}
             </span>
           </button>
+          {plan && activeTab !== 'json' && activeTab !== 'projects' && (
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              title="Ekspor JSON (juga tersedia di tab Output JSON)"
+              aria-label="Ekspor JSON"
+              className="inline-flex items-center justify-center p-1.5 rounded-md border border-[#1F2735] bg-transparent hover:bg-[#11161F] hover:border-[#334155] text-[#64748B] hover:text-[#CBD5E1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={handleResetDraft}
             title="Buat proyek baru tanpa menimpa proyek sebelumnya"
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#CBD5E1] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Baru</span>
           </button>
           <PWAInstallButton />
-          {plan ? (
-            <button
-              type="button"
-              onClick={handleDownloadJson}
-              className="flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Ekspor JSON
-            </button>
-          ) : (
+          {!plan && (
             <button
               type="button"
               onClick={() => {

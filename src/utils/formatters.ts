@@ -365,7 +365,7 @@ export function recalculateSegmentTimeline(
     let maxEnd = 0;
     const segments = sorted.map((seg, index) => {
       const safeDuration = Number(
-        Math.min(12, Math.max(0.5, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
+        Math.min(12, Math.max(0.2, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
       );
       const startTime = Number(Math.max(0, Number.isFinite(seg.start_time) ? seg.start_time : 0).toFixed(2));
       const endTime = Number((startTime + safeDuration).toFixed(2));
@@ -403,7 +403,7 @@ export function recalculateSegmentTimeline(
   let cursor = 0;
   const segments = rawSegments.map((seg, index) => {
     const safeDuration = Number(
-      Math.min(12, Math.max(0.5, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
+      Math.min(12, Math.max(0.2, Number.isFinite(seg.duration) ? seg.duration : 3)).toFixed(2)
     );
     const startTime = Number(cursor.toFixed(2));
     const endTime = Number((startTime + safeDuration).toFixed(2));
