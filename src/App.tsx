@@ -6,12 +6,12 @@ import {
   Sliders,
   FileCode2,
   ArrowRight,
-  RotateCcw,
   Columns3,
   PanelRight,
   Save,
   Check,
   Cloud,
+  Plus,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
@@ -43,10 +43,14 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
 import { CloudWorkspaceModal } from './components/CloudWorkspaceModal';
+import { ProjectsGallery, type CloudGalleryItem } from './components/ProjectsGallery';
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import {
   CloudVersionConflictError,
   ensureUserProfile,
+  listProjects,
+  listUserMemberships,
+  loadCloudProject,
   saveCloudProjectUpdate,
   type ActiveCloudRef,
   type CloudProjectLoaded,
@@ -75,18 +79,41 @@ import {
   generatePremiereXml,
 } from './utils/projectExporter';
 import {
-  BGM_AUDIO_KEY,
-  brollMediaKey,
-  clearAllMediaFiles,
   deleteMediaFile,
-  loadAllBrollFiles,
+  getAllProjectMediaSizes,
+  getProjectMediaSizeBytes,
   loadMediaFile,
-  MAIN_VIDEO_KEY,
-  replaceAllBrollFiles,
+  loadProjectBrollFiles,
+  projectBgmKey,
+  projectBrollKey,
+  projectMainVideoKey,
+  replaceProjectBrollFiles,
   saveMediaFile,
 } from './utils/mediaStorage';
+import {
+  createLibraryProject,
+  duplicateLibraryProject,
+  emptyTrashProjects,
+  ensureLibraryMigrated,
+  listLibraryProjects,
+  loadProjectSnapshot,
+  moveProjectToTrash,
+  permanentlyDeleteProject,
+  renameLibraryProject,
+  restoreProjectFromTrash,
+  saveProjectSnapshot,
+  setActiveProjectId as persistActiveProjectId,
+  syncAllProjectMediaSizes,
+  updateProjectCloudRef,
+  updateProjectMediaSize,
+  updateProjectThumbnail,
+  waitForLegacyMigration,
+  type LocalProjectMeta,
+  type StoredProjectSnapshot,
+} from './utils/projectLibrary';
+import { captureVideoThumbnail } from './utils/thumbnailGenerator';
 
-type WorkspaceTab = 'studio' | 'timeline' | 'json';
+type WorkspaceTab = 'projects' | 'studio' | 'timeline' | 'json';
 type WorkspaceLayoutPreset = 'default' | 'vertical';
 
 interface PaneSizes {
@@ -96,7 +123,6 @@ interface PaneSizes {
   verticalPreviewWidth: number;
 }
 
-const DRAFT_STORAGE_KEY = 'cutflow_studio_draft_v1';
 const LAYOUT_PRESET_STORAGE_KEY = 'cutflow_workspace_layout_v1';
 const PANE_SIZES_STORAGE_KEY = 'cutflow_workspace_pane_sizes_v1';
 
@@ -107,22 +133,7 @@ const DEFAULT_PANE_SIZES: PaneSizes = {
   verticalPreviewWidth: 390,
 };
 
-interface StoredDraft {
-  plan?: EditingPlan | null;
-  activeTab?: WorkspaceTab;
-  aspectMode?: '16:9' | '9:16';
-  videoRotation?: VideoRotation;
-  selectedStyle?: string;
-  transcript?: string;
-  visualContext?: string;
-  targetDuration?: number;
-  directorNotes?: string;
-  selectedSegmentId?: number | null;
-  selectedClipId?: number | null;
-  audioMix?: AudioMixConfig;
-  trackVisibility?: Partial<TrackVisibilityMap>;
-  savedAt?: string;
-}
+type StoredDraft = StoredProjectSnapshot;
 
 function formatClockTime(date: Date): string {
   return date.toLocaleTimeString('id-ID', {
@@ -147,22 +158,26 @@ const DEFAULT_AUDIO_MIX: AudioMixConfig = {
 const MAX_HISTORY = 40;
 const NOOP_ACTIVE_SEGMENT_CHANGE = (_segmentId: number) => {};
 
-function loadSavedDraft(): StoredDraft {
-  try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as StoredDraft;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 export default function App() {
-  const initialDraft = useMemo(() => loadSavedDraft(), []);
+  const initialLibrary = useMemo(() => ensureLibraryMigrated(), []);
+  const initialDraft = useMemo(
+    () => loadProjectSnapshot(initialLibrary.activeProjectId),
+    [initialLibrary.activeProjectId]
+  );
+  const initialActiveMeta = useMemo(
+    () => initialLibrary.projects.find((p) => p.id === initialLibrary.activeProjectId) ?? null,
+    [initialLibrary]
+  );
+
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialLibrary.activeProjectId);
+  const activeProjectIdRef = useRef<string>(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+  const [libraryProjects, setLibraryProjects] = useState<LocalProjectMeta[]>(initialLibrary.projects);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
-    initialDraft.activeTab === 'timeline' || initialDraft.activeTab === 'json'
+    initialDraft.activeTab === 'projects' ||
+    initialDraft.activeTab === 'timeline' ||
+    initialDraft.activeTab === 'json'
       ? initialDraft.activeTab
       : 'studio'
   );
@@ -235,7 +250,13 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [cloudModalOpen, setCloudModalOpen] = useState<boolean>(false);
-  const [activeCloudRef, setActiveCloudRef] = useState<ActiveCloudRef | null>(null);
+  const [activeCloudRef, setActiveCloudRef] = useState<ActiveCloudRef | null>(
+    () => initialActiveMeta?.cloudRef ?? null
+  );
+  const [galleryCloudProjects, setGalleryCloudProjects] = useState<CloudGalleryItem[]>([]);
+  const [galleryCloudLoading, setGalleryCloudLoading] = useState<boolean>(false);
+  const [galleryCloudError, setGalleryCloudError] = useState<string | null>(null);
+  const [galleryBusyId, setGalleryBusyId] = useState<string | null>(null);
   const [cloudBanner, setCloudBanner] = useState<{
     tone: 'success' | 'warning' | 'error' | 'info';
     text: string;
@@ -476,6 +497,7 @@ export default function App() {
     selectedClipId,
     audioMix,
     trackVisibility,
+    sourceVideoName: videoFile?.name || initialActiveMeta?.sourceVideoName || '',
   });
   latestDraftRef.current = {
     plan,
@@ -498,11 +520,17 @@ export default function App() {
       bgmName: audioMix.bgmName,
     },
     trackVisibility,
+    sourceVideoName:
+      videoFile?.name ||
+      libraryProjects.find((p) => p.id === activeProjectId)?.sourceVideoName ||
+      '',
   };
 
   const writeDraftSnapshotSync = useCallback((): Date | null => {
     try {
       const now = new Date();
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return null;
       const snap = latestDraftRef.current;
       const payload: StoredDraft = {
         ...snap,
@@ -510,7 +538,10 @@ export default function App() {
         selectedClipId: selectedClipIdRef.current,
         savedAt: now.toISOString(),
       };
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      const updated = saveProjectSnapshot(targetId, payload);
+      if (updated) {
+        setLibraryProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      }
       return now;
     } catch {
       return null;
@@ -584,11 +615,166 @@ export default function App() {
     try {
       await signOut(auth);
       setActiveCloudRef(null);
-      setCloudBanner({ tone: 'info', text: 'Anda keluar dari akun cloud. Draf lokal tetap aman.' });
+      setGalleryCloudProjects([]);
+      setGalleryCloudError(null);
+      setCloudBanner({ tone: 'info', text: 'Anda keluar dari akun cloud. Semua proyek lokal tetap aman.' });
     } catch {
       // Ignore sign-out errors
     }
   }, []);
+
+  const refreshGalleryCloud = useCallback(async () => {
+    if (!cloudUser) {
+      setGalleryCloudProjects([]);
+      setGalleryCloudError(null);
+      return;
+    }
+    setGalleryCloudLoading(true);
+    setGalleryCloudError(null);
+    try {
+      const [personal, memberships] = await Promise.all([
+        listProjects(cloudUser.uid, 'personal'),
+        listUserMemberships(cloudUser.uid),
+      ]);
+      const items: CloudGalleryItem[] = personal.map((p) => ({ ...p }));
+      if (memberships.length > 0) {
+        const teamLists = await Promise.all(
+          memberships.map(async (m) => {
+            try {
+              const projs = await listProjects(cloudUser.uid, 'team', m.teamId);
+              return projs.map((p) => ({ ...p, teamName: m.teamName }));
+            } catch {
+              return [] as CloudGalleryItem[];
+            }
+          })
+        );
+        for (const list of teamLists) {
+          items.push(...list);
+        }
+      }
+      setGalleryCloudProjects(items);
+    } catch (err) {
+      setGalleryCloudError(
+        err instanceof Error ? err.message : 'Tidak dapat memuat daftar proyek cloud.'
+      );
+    } finally {
+      setGalleryCloudLoading(false);
+    }
+  }, [cloudUser]);
+
+  useEffect(() => {
+    if (cloudUser && activeTab === 'projects') {
+      void refreshGalleryCloud();
+    }
+  }, [cloudUser, activeTab, refreshGalleryCloud]);
+
+  const loadProjectMediaIntoState = useCallback(async (projectId: string) => {
+    await waitForLegacyMigration();
+    const [restoredVideo, restoredBgm, restoredBrolls] = await Promise.all([
+      loadMediaFile(projectMainVideoKey(projectId)),
+      loadMediaFile(projectBgmKey(projectId)),
+      loadProjectBrollFiles(projectId),
+    ]);
+    if (activeProjectIdRef.current !== projectId) return;
+
+    setVideoFile(restoredVideo ?? null);
+    setBgmFile(restoredBgm ?? null);
+    if (restoredBgm) {
+      setAudioMix((prev) =>
+        prev.bgmName ? prev : { ...prev, bgmName: restoredBgm.name }
+      );
+    }
+    setBrollAssets((prev) => {
+      Object.values(prev).forEach((asset) => URL.revokeObjectURL(asset.url));
+      const next: Record<number, BRollAsset> = {};
+      Object.entries(restoredBrolls).forEach(([segIdStr, file]) => {
+        const segId = Number(segIdStr);
+        const kind = file.type.startsWith('image/') ? 'image' : 'video';
+        next[segId] = {
+          file,
+          url: URL.createObjectURL(file),
+          kind,
+        };
+      });
+      return next;
+    });
+
+    // Ensure thumbnail exists for local video if missing
+    if (restoredVideo) {
+      const currentMeta = listLibraryProjects().find((p) => p.id === projectId);
+      if (currentMeta && !currentMeta.thumbnailDataUrl) {
+        void captureVideoThumbnail(restoredVideo).then((thumb) => {
+          if (thumb) {
+            setLibraryProjects(updateProjectThumbnail(projectId, thumb));
+          }
+        });
+      }
+      void getProjectMediaSizeBytes(projectId).then((bytes) => {
+        setLibraryProjects(updateProjectMediaSize(projectId, bytes));
+      });
+    }
+  }, []);
+
+  const resetInMemoryMedia = useCallback(() => {
+    setBrollAssets((prev) => {
+      Object.values(prev).forEach((asset) => URL.revokeObjectURL(asset.url));
+      return {};
+    });
+    setBgmFile(null);
+    setVideoFile(null);
+    setVideoDuration(null);
+    setExtractedFootageCaptions(null);
+  }, []);
+
+  const applySnapshotToState = useCallback(
+    (snap: StoredDraft, fallbackCloudRef: ActiveCloudRef | null) => {
+      setIsPlaying(false);
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setHistoryCounts({ undo: 0, redo: 0 });
+      setPlan(snap.plan ?? null);
+      setAspectMode(snap.aspectMode ?? snap.plan?.aspect_mode ?? '16:9');
+      setHasExplicitAspectMode(Boolean(snap.aspectMode || snap.plan?.aspect_mode));
+      setVideoRotation(snap.videoRotation ?? snap.plan?.video_rotation ?? 0);
+      setSelectedStyle(snap.selectedStyle || 'viral_retention');
+      setTranscript(snap.transcript || SAMPLE_BRIEFS[0].transcript);
+      setVisualContext(snap.visualContext || SAMPLE_BRIEFS[0].visualContext);
+      setDirectorNotes(snap.directorNotes || '');
+      setTargetDuration(
+        typeof snap.targetDuration === 'number'
+          ? snap.targetDuration
+          : SAMPLE_BRIEFS[0].durationSec
+      );
+      setAudioMix({
+        voiceVolume: snap.audioMix?.voiceVolume ?? DEFAULT_AUDIO_MIX.voiceVolume,
+        bgmVolume: snap.audioMix?.bgmVolume ?? DEFAULT_AUDIO_MIX.bgmVolume,
+        sfxVolume: snap.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
+        autoDucking: snap.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
+        bgmTiming: snap.audioMix?.bgmTiming,
+        bgmName: snap.audioMix?.bgmName,
+      });
+      setTrackVisibility({
+        ...DEFAULT_TRACK_VISIBILITY,
+        ...(snap.trackVisibility ?? {}),
+      });
+      setSelectedSegmentId(
+        snap.selectedSegmentId ?? snap.plan?.segments?.[0]?.segment_id ?? null
+      );
+      setSelectedClipId(
+        snap.selectedClipId ?? snap.plan?.video_clips?.[0]?.clip_id ?? 1
+      );
+      setSelectedTimelineItems([]);
+      setErrorMsg(null);
+      setActiveCloudRef(fallbackCloudRef);
+      if (snap.savedAt) {
+        const d = new Date(snap.savedAt);
+        setLastSavedAt(Number.isNaN(d.getTime()) ? null : formatClockTime(d));
+      } else {
+        setLastSavedAt(null);
+      }
+    },
+    []
+  );
 
   const getCurrentCloudSnapshot = useCallback((): CloudProjectSnapshot => {
     const snap = latestDraftRef.current;
@@ -603,50 +789,97 @@ export default function App() {
       targetDuration: snap.targetDuration || 45,
       audioMix: snap.audioMix || DEFAULT_AUDIO_MIX,
       trackVisibility: { ...DEFAULT_TRACK_VISIBILITY, ...(snap.trackVisibility ?? {}) },
-      sourceVideoName: videoFile?.name || '',
+      sourceVideoName: videoFile?.name || snap.sourceVideoName || '',
       bgmName: bgmFile?.name || snap.audioMix?.bgmName || '',
     };
   }, [videoFile?.name, bgmFile?.name]);
 
+  const handleLinkActiveCloudRef = useCallback((next: ActiveCloudRef | null) => {
+    setActiveCloudRef(next);
+    const id = activeProjectIdRef.current;
+    if (id) {
+      setLibraryProjects(updateProjectCloudRef(id, next));
+    }
+  }, []);
+
   const handleCloudProjectLoaded = useCallback(
     (loaded: CloudProjectLoaded, teamName?: string) => {
       const { meta, snapshot } = loaded;
-      setIsPlaying(false);
-      undoStackRef.current = [];
-      redoStackRef.current = [];
-      setHistoryCounts({ undo: 0, redo: 0 });
-      setPlan(snapshot.plan);
-      setAspectMode(snapshot.aspectMode);
-      setHasExplicitAspectMode(true);
-      setVideoRotation(snapshot.videoRotation);
-      setSelectedStyle(snapshot.selectedStyle);
-      setTranscript(snapshot.transcript);
-      setVisualContext(snapshot.visualContext);
-      setDirectorNotes(snapshot.directorNotes);
-      setTargetDuration(snapshot.targetDuration);
-      setAudioMix(snapshot.audioMix);
-      setTrackVisibility(snapshot.trackVisibility);
-      setSelectedSegmentId(snapshot.plan?.segments?.[0]?.segment_id ?? null);
-      setSelectedClipId(snapshot.plan?.video_clips?.[0]?.clip_id ?? 1);
-      setActiveCloudRef({
+      // Save current local project before switching
+      writeDraftSnapshotSync();
+
+      const cloudRef: ActiveCloudRef = {
         scope: meta.scope,
         projectId: meta.projectId,
         teamId: meta.teamId,
         teamName,
         title: meta.title,
         version: meta.version,
-      });
+      };
 
-      const needsFootage =
-        snapshot.sourceVideoName && snapshot.sourceVideoName !== (videoFile?.name || '');
+      // Reuse existing linked local project if present; otherwise create a brand-new local project
+      // so loading from Cloud NEVER overwrites an unrelated local project.
+      const existingLinked = listLibraryProjects().find(
+        (p) =>
+          !p.trashedAt &&
+          p.cloudRef &&
+          p.cloudRef.scope === meta.scope &&
+          p.cloudRef.projectId === meta.projectId &&
+          (p.cloudRef.teamId || '') === (meta.teamId || '')
+      );
+
+      const snapshotPayload: StoredDraft = {
+        plan: snapshot.plan,
+        aspectMode: snapshot.aspectMode,
+        videoRotation: snapshot.videoRotation,
+        selectedStyle: snapshot.selectedStyle,
+        transcript: snapshot.transcript,
+        visualContext: snapshot.visualContext,
+        directorNotes: snapshot.directorNotes,
+        targetDuration: snapshot.targetDuration,
+        audioMix: snapshot.audioMix,
+        trackVisibility: snapshot.trackVisibility,
+        sourceVideoName: snapshot.sourceVideoName,
+        selectedSegmentId: snapshot.plan?.segments?.[0]?.segment_id ?? null,
+        selectedClipId: snapshot.plan?.video_clips?.[0]?.clip_id ?? 1,
+        activeTab: snapshot.plan ? 'timeline' : 'studio',
+      };
+
+      let targetProjectId: string;
+      if (existingLinked) {
+        targetProjectId = existingLinked.id;
+        persistActiveProjectId(targetProjectId);
+        saveProjectSnapshot(targetProjectId, snapshotPayload, {
+          title: meta.title,
+          cloudRef,
+          sourceVideoName: snapshot.sourceVideoName,
+        });
+        setLibraryProjects(listLibraryProjects());
+      } else {
+        const created = createLibraryProject(meta.title, snapshotPayload, cloudRef);
+        targetProjectId = created.meta.id;
+        setLibraryProjects(created.projects);
+      }
+
+      activeProjectIdRef.current = targetProjectId;
+      setActiveProjectId(targetProjectId);
+      applySnapshotToState(snapshotPayload, cloudRef);
+      setActiveTab(snapshot.plan ? 'timeline' : 'studio');
+      void loadProjectMediaIntoState(targetProjectId);
+
+      const localMeta = listLibraryProjects().find((p) => p.id === targetProjectId);
+      const needsFootage = Boolean(
+        snapshot.sourceVideoName &&
+          (!localMeta || localMeta.mediaSizeBytes === 0 || localMeta.sourceVideoName !== snapshot.sourceVideoName)
+      );
       setCloudBanner({
         tone: needsFootage ? 'info' : 'success',
         text: needsFootage
-          ? `Proyek "${meta.title}" (v${meta.version}) dimuat. Hubungkan file footage lokal "${snapshot.sourceVideoName}" untuk pratinjau/render.`
+          ? `Proyek "${meta.title}" (v${meta.version}) dibuka di slot proyek terpisah. Hubungkan file footage lokal "${snapshot.sourceVideoName}" untuk pratinjau/render.`
           : `Proyek "${meta.title}" (v${meta.version}) berhasil dimuat dari cloud.`,
       });
     },
-    [videoFile?.name]
+    [writeDraftSnapshotSync, applySnapshotToState, loadProjectMediaIntoState]
   );
 
   const handleSyncActiveCloud = useCallback(async () => {
@@ -658,9 +891,15 @@ export default function App() {
         activeCloudRef,
         getCurrentCloudSnapshot()
       );
-      setActiveCloudRef((prev) =>
-        prev ? { ...prev, title: updated.title, version: updated.version } : prev
-      );
+      const nextRef: ActiveCloudRef = {
+        ...activeCloudRef,
+        title: updated.title,
+        version: updated.version,
+      };
+      setActiveCloudRef(nextRef);
+      if (activeProjectIdRef.current) {
+        setLibraryProjects(updateProjectCloudRef(activeProjectIdRef.current, nextRef));
+      }
       setCloudBanner({
         tone: 'success',
         text: `Tersinkron ke cloud: "${updated.title}" (v${updated.version}).`,
@@ -694,6 +933,7 @@ export default function App() {
     }, 120);
     return () => window.clearTimeout(timer);
   }, [
+    activeProjectId,
     plan,
     activeTab,
     aspectMode,
@@ -728,48 +968,14 @@ export default function App() {
     };
   }, [writeDraftSnapshotSync]);
 
-  // Restore persisted video footage, BGM, and attached B-Roll files from IndexedDB after hard refresh
+  // Restore persisted video footage, BGM, B-Roll files & media sizes for active project on boot
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const [restoredVideo, restoredBgm, restoredBrolls] = await Promise.all([
-        loadMediaFile(MAIN_VIDEO_KEY),
-        loadMediaFile(BGM_AUDIO_KEY),
-        loadAllBrollFiles(),
-      ]);
-      if (cancelled) return;
-      if (restoredVideo) {
-        setVideoFile((prev) => prev ?? restoredVideo);
-      }
-      if (restoredBgm) {
-        setBgmFile((prev) => prev ?? restoredBgm);
-        setAudioMix((prev) =>
-          prev.bgmName ? prev : { ...prev, bgmName: restoredBgm.name }
-        );
-      }
-      const brollEntries = Object.entries(restoredBrolls);
-      if (brollEntries.length > 0) {
-        setBrollAssets((prev) => {
-          const next = { ...prev };
-          brollEntries.forEach(([segIdStr, file]) => {
-            const segId = Number(segIdStr);
-            if (!next[segId]) {
-              const kind = file.type.startsWith('image/') ? 'image' : 'video';
-              next[segId] = {
-                file,
-                url: URL.createObjectURL(file),
-                kind,
-              };
-            }
-          });
-          return next;
-        });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const bootProjectId = activeProjectIdRef.current;
+    void loadProjectMediaIntoState(bootProjectId);
+    void getAllProjectMediaSizes().then((sizes) => {
+      setLibraryProjects(syncAllProjectMediaSizes(sizes));
+    });
+  }, [loadProjectMediaIntoState]);
 
   useEffect(() => {
     return () => {
@@ -1547,7 +1753,7 @@ export default function App() {
           URL.revokeObjectURL(asset.url);
         }
       });
-      void replaceAllBrollFiles(nextFiles);
+      void replaceProjectBrollFiles(activeProjectIdRef.current, nextFiles);
       return next;
     });
   };
@@ -2273,10 +2479,19 @@ export default function App() {
       ...prev,
       bgmName: file ? file.name : undefined,
     }));
+    const projId = activeProjectIdRef.current;
     if (file) {
-      void saveMediaFile(BGM_AUDIO_KEY, file);
+      void saveMediaFile(projectBgmKey(projId), file).then(() => {
+        void getProjectMediaSizeBytes(projId).then((bytes) => {
+          setLibraryProjects(updateProjectMediaSize(projId, bytes));
+        });
+      });
     } else {
-      void deleteMediaFile(BGM_AUDIO_KEY);
+      void deleteMediaFile(projectBgmKey(projId)).then(() => {
+        void getProjectMediaSizeBytes(projId).then((bytes) => {
+          setLibraryProjects(updateProjectMediaSize(projId, bytes));
+        });
+      });
     }
   }, []);
 
@@ -2629,7 +2844,7 @@ export default function App() {
     if (typeof importedPlan.video_rotation === 'number') {
       setVideoRotation(importedPlan.video_rotation);
     }
-    void replaceAllBrollFiles({});
+    void replaceProjectBrollFiles(activeProjectIdRef.current, {});
     setAudioMix((prev) => ({
       ...prev,
       bgmTiming: importedPlan.audio_mix?.bgmTiming,
@@ -2650,33 +2865,190 @@ export default function App() {
     setTrackVisibility(DEFAULT_TRACK_VISIBILITY);
   }, []);
 
-  const handleResetDraft = () => {
-    setIsPlaying(false);
-    Object.values(brollAssetsRef.current).forEach((asset) => {
-      URL.revokeObjectURL(asset.url);
+  const handleCreateNewProject = useCallback(() => {
+    // Always flush the current project safely BEFORE switching to a new project ID
+    writeDraftSnapshotSync();
+    const { meta, projects } = createLibraryProject('Proyek Baru', {
+      aspectMode: '16:9',
+      videoRotation: 0,
+      selectedStyle: 'viral_retention',
+      transcript: '',
+      visualContext: '',
+      directorNotes: '',
+      targetDuration: 45,
+      plan: null,
+      audioMix: { ...DEFAULT_AUDIO_MIX },
+      trackVisibility: DEFAULT_TRACK_VISIBILITY,
+      sourceVideoName: '',
     });
-    setBrollAssets({});
-    setBgmFile(null);
-    setVideoFile(null);
-    setVideoRotation(0);
-    setAspectMode('16:9');
-    setHasExplicitAspectMode(false);
-    setAudioMix((prev) => ({ ...prev, bgmName: undefined, bgmTiming: undefined }));
-    clearHistory();
-    setPlan(null);
-    setSelectedSegmentId(null);
-    setSelectedClipId(1);
-    setSelectedTimelineItems([]);
-    setTrackVisibility(DEFAULT_TRACK_VISIBILITY);
-    setErrorMsg(null);
+    activeProjectIdRef.current = meta.id;
+    setActiveProjectId(meta.id);
+    setLibraryProjects(projects);
+    resetInMemoryMedia();
+    applySnapshotToState(
+      {
+        aspectMode: '16:9',
+        selectedStyle: 'viral_retention',
+        transcript: '',
+        visualContext: '',
+        directorNotes: '',
+        targetDuration: 45,
+        plan: null,
+        audioMix: { ...DEFAULT_AUDIO_MIX },
+        trackVisibility: DEFAULT_TRACK_VISIBILITY,
+      },
+      null
+    );
     setActiveTab('studio');
-    try {
-      window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-      // ignore
+    setCloudBanner({
+      tone: 'success',
+      text: 'Proyek baru dibuat. Proyek sebelumnya tetap tersimpan aman di galeri Projects.',
+    });
+  }, [writeDraftSnapshotSync, resetInMemoryMedia, applySnapshotToState]);
+
+  const handleOpenLocalProject = useCallback(
+    (targetProjectId: string) => {
+      if (targetProjectId === activeProjectIdRef.current) {
+        const currentMeta = listLibraryProjects().find((p) => p.id === targetProjectId);
+        setActiveTab(currentMeta?.hasPlan ? 'timeline' : 'studio');
+        return;
+      }
+      writeDraftSnapshotSync();
+      const targetMeta = listLibraryProjects().find((p) => p.id === targetProjectId);
+      if (!targetMeta || targetMeta.trashedAt) return;
+      const snap = loadProjectSnapshot(targetProjectId);
+      persistActiveProjectId(targetProjectId);
+      activeProjectIdRef.current = targetProjectId;
+      setActiveProjectId(targetProjectId);
+      resetInMemoryMedia();
+      applySnapshotToState(snap, targetMeta.cloudRef ?? null);
+      setActiveTab(snap.plan ? 'timeline' : 'studio');
+      void loadProjectMediaIntoState(targetProjectId);
+      if (targetMeta.sourceVideoName && targetMeta.mediaSizeBytes === 0) {
+        setCloudBanner({
+          tone: 'info',
+          text: `Proyek "${targetMeta.title}" dibuka. Hubungkan file footage lokal "${targetMeta.sourceVideoName}" untuk pratinjau/render.`,
+        });
+      }
+    },
+    [writeDraftSnapshotSync, resetInMemoryMedia, applySnapshotToState, loadProjectMediaIntoState]
+  );
+
+  const handleDuplicateLocalProject = useCallback(
+    async (sourceId: string) => {
+      if (sourceId === activeProjectIdRef.current) {
+        writeDraftSnapshotSync();
+      }
+      setGalleryBusyId(sourceId);
+      try {
+        const result = await duplicateLibraryProject(sourceId);
+        if (result) {
+          setLibraryProjects(result.projects);
+          setCloudBanner({
+            tone: 'success',
+            text: `Salinan "${result.copyMeta.title}" berhasil dibuat tanpa mengubah proyek asli.`,
+          });
+        }
+      } finally {
+        setGalleryBusyId(null);
+      }
+    },
+    [writeDraftSnapshotSync]
+  );
+
+  const handleRenameLocalProject = useCallback((projectId: string, nextTitle: string) => {
+    const updated = renameLibraryProject(projectId, nextTitle);
+    setLibraryProjects(updated);
+    if (projectId === activeProjectIdRef.current) {
+      setActiveCloudRef((prev) => (prev ? { ...prev, title: nextTitle.trim() } : prev));
     }
-    void clearAllMediaFiles();
-  };
+  }, []);
+
+  const handleMoveProjectToTrash = useCallback(
+    (projectId: string) => {
+      if (projectId === activeProjectIdRef.current) {
+        writeDraftSnapshotSync();
+      }
+      const nextList = moveProjectToTrash(projectId);
+      setLibraryProjects(nextList);
+
+      if (projectId === activeProjectIdRef.current) {
+        const fallback = nextList.find((p) => !p.trashedAt);
+        if (fallback) {
+          persistActiveProjectId(fallback.id);
+          activeProjectIdRef.current = fallback.id;
+          setActiveProjectId(fallback.id);
+          const snap = loadProjectSnapshot(fallback.id);
+          resetInMemoryMedia();
+          applySnapshotToState(snap, fallback.cloudRef ?? null);
+          void loadProjectMediaIntoState(fallback.id);
+        } else {
+          const { meta, projects } = createLibraryProject('Proyek Baru');
+          activeProjectIdRef.current = meta.id;
+          setActiveProjectId(meta.id);
+          setLibraryProjects(projects);
+          resetInMemoryMedia();
+          applySnapshotToState({ aspectMode: '16:9', selectedStyle: 'viral_retention' }, null);
+        }
+      }
+      setCloudBanner({
+        tone: 'info',
+        text: 'Proyek dipindahkan ke Trash. Anda dapat memulihkannya kapan saja dari menu Trash.',
+      });
+    },
+    [writeDraftSnapshotSync, resetInMemoryMedia, applySnapshotToState, loadProjectMediaIntoState]
+  );
+
+  const handleRestoreProjectFromTrash = useCallback((projectId: string) => {
+    const nextList = restoreProjectFromTrash(projectId);
+    setLibraryProjects(nextList);
+    setCloudBanner({ tone: 'success', text: 'Proyek berhasil dipulihkan dari Trash.' });
+  }, []);
+
+  const handlePermanentDeleteProject = useCallback(async (projectId: string) => {
+    const nextList = await permanentlyDeleteProject(projectId);
+    setLibraryProjects(nextList);
+    setCloudBanner({
+      tone: 'info',
+      text: 'Proyek dan media lokal terkait telah dihapus permanen dari perangkat ini.',
+    });
+  }, []);
+
+  const handleEmptyTrash = useCallback(async () => {
+    const nextList = await emptyTrashProjects();
+    setLibraryProjects(nextList);
+    setCloudBanner({
+      tone: 'info',
+      text: 'Trash telah dikosongkan dan ruang media lokal telah dibersihkan.',
+    });
+  }, []);
+
+  const handleOpenCloudFromGallery = useCallback(
+    async (item: CloudGalleryItem) => {
+      if (!cloudUser) return;
+      const busyKey = `${item.scope}:${item.teamId || ''}:${item.projectId}`;
+      setGalleryBusyId(busyKey);
+      try {
+        const loaded = await loadCloudProject(
+          cloudUser.uid,
+          item.scope,
+          item.projectId,
+          item.teamId
+        );
+        handleCloudProjectLoaded(loaded, item.teamName);
+      } catch (err) {
+        setCloudBanner({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Gagal membuka proyek dari cloud.',
+        });
+      } finally {
+        setGalleryBusyId(null);
+      }
+    },
+    [cloudUser, handleCloudProjectLoaded]
+  );
+
+  const handleResetDraft = handleCreateNewProject;
 
   // Studio keyboard shortcuts: Ctrl/Cmd+S (Save), Space (Play/Pause), ArrowLeft/Right (Step), Ctrl/Cmd+Z/Y (Undo/Redo)
   useEffect(() => {
@@ -2851,9 +3223,19 @@ export default function App() {
           url: URL.createObjectURL(file),
           kind,
         };
-        void saveMediaFile(brollMediaKey(segmentId), file);
+        const projId = activeProjectIdRef.current;
+        void saveMediaFile(projectBrollKey(projId, segmentId), file).then(() => {
+          void getProjectMediaSizeBytes(projId).then((bytes) => {
+            setLibraryProjects(updateProjectMediaSize(projId, bytes));
+          });
+        });
       } else {
-        void deleteMediaFile(brollMediaKey(segmentId));
+        const projId = activeProjectIdRef.current;
+        void deleteMediaFile(projectBrollKey(projId, segmentId)).then(() => {
+          void getProjectMediaSizeBytes(projId).then((bytes) => {
+            setLibraryProjects(updateProjectMediaSize(projId, bytes));
+          });
+        });
       }
       return next;
     });
@@ -2941,12 +3323,28 @@ export default function App() {
         setExtractedFootageCaptions(null);
         setErrorMsg(null);
         setIsPlaying(false);
+        const projId = activeProjectIdRef.current;
         if (file) {
           setVideoRotation(0);
           setHasExplicitAspectMode(false);
-          void saveMediaFile(MAIN_VIDEO_KEY, file);
+          saveProjectSnapshot(projId, { ...latestDraftRef.current, sourceVideoName: file.name }, { sourceVideoName: file.name });
+          void saveMediaFile(projectMainVideoKey(projId), file).then(() => {
+            void getProjectMediaSizeBytes(projId).then((bytes) => {
+              setLibraryProjects(updateProjectMediaSize(projId, bytes));
+            });
+          });
+          void captureVideoThumbnail(file).then((thumb) => {
+            if (thumb) {
+              setLibraryProjects(updateProjectThumbnail(projId, thumb));
+            }
+          });
         } else {
-          void deleteMediaFile(MAIN_VIDEO_KEY);
+          saveProjectSnapshot(projId, { ...latestDraftRef.current, sourceVideoName: '' }, { sourceVideoName: '' });
+          void deleteMediaFile(projectMainVideoKey(projId)).then(() => {
+            void getProjectMediaSizeBytes(projId).then((bytes) => {
+              setLibraryProjects(updateProjectMediaSize(projId, bytes));
+            });
+          });
         }
         handleRequestSeek(0);
       }}
@@ -3110,15 +3508,15 @@ export default function App() {
             href="#top"
             onClick={(e) => {
               e.preventDefault();
-              setActiveTab('studio');
+              setActiveTab('projects');
             }}
-            title={plan ? `${plan.video_summary} (${validation?.totalSegments ?? 0} segmen · ${validation?.avgDuration ?? 0}s)` : 'CutFlow Studio'}
+            title="CutFlow Studio — Buka Galeri Projects"
             className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
           >
             CutFlow Studio
           </a>
 
-          {!isAnalyzing && plan && activeTab !== 'json' && (
+          {!isAnalyzing && plan && activeTab !== 'json' && activeTab !== 'projects' && (
             <div
               className="hidden lg:flex items-center p-0.5 rounded-md bg-[#11161F] border border-[#1F2735]"
               aria-label="Pilih tata letak studio"
@@ -3154,9 +3552,10 @@ export default function App() {
         </div>
 
         {/* Zone 2: Clean single-line text navigation links */}
-        <nav className="order-3 sm:order-none w-full sm:w-auto border-t border-[#1F2735] sm:border-t-0 grid grid-cols-3 sm:flex items-center sm:gap-6 text-xs sm:text-sm font-medium">
+        <nav className="order-3 sm:order-none w-full sm:w-auto border-t border-[#1F2735] sm:border-t-0 grid grid-cols-4 sm:flex items-center sm:gap-6 text-xs sm:text-sm font-medium">
           {(
             [
+              { id: 'projects', label: 'Projects' },
               { id: 'studio', label: 'Studio' },
               { id: 'timeline', label: 'Timeline' },
               { id: 'json', label: 'Output JSON' },
@@ -3235,17 +3634,15 @@ export default function App() {
                 : 'Cloud'}
             </span>
           </button>
-          {plan && (
-            <button
-              type="button"
-              onClick={handleResetDraft}
-              title="Reset draf proyek saat ini"
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span className="hidden md:inline">Reset</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleResetDraft}
+            title="Buat proyek baru tanpa menimpa proyek sebelumnya"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#94A3B8] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3" />
+            <span className="hidden md:inline">Baru</span>
+          </button>
           <PWAInstallButton />
           {plan ? (
             <button
@@ -3277,7 +3674,29 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Studio Workspace */}
+      {/* Main Studio Workspace OR Full-Width Projects Gallery */}
+      {activeTab === 'projects' ? (
+        <ProjectsGallery
+          localProjects={libraryProjects}
+          activeProjectId={activeProjectId}
+          cloudUser={cloudUser}
+          cloudProjects={galleryCloudProjects}
+          cloudLoading={galleryCloudLoading}
+          cloudError={galleryCloudError}
+          onRefreshCloud={refreshGalleryCloud}
+          onOpenCloudModal={() => setCloudModalOpen(true)}
+          onCreateNewProject={handleCreateNewProject}
+          onOpenLocalProject={handleOpenLocalProject}
+          onDuplicateLocalProject={handleDuplicateLocalProject}
+          onRenameLocalProject={handleRenameLocalProject}
+          onMoveToTrash={handleMoveProjectToTrash}
+          onRestoreFromTrash={handleRestoreProjectFromTrash}
+          onPermanentDelete={handlePermanentDeleteProject}
+          onEmptyTrash={handleEmptyTrash}
+          onOpenCloudProject={handleOpenCloudFromGallery}
+          busyProjectId={galleryBusyId}
+        />
+      ) : (
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full min-w-0">
         {!isSplitDesktopWorkspace && sidebarElement(false)}
 
@@ -3731,6 +4150,8 @@ export default function App() {
         </main>
       </div>
 
+      )}
+
       {/* Double-Click B-Roll Quick Pop-up Editor Modal */}
       <BRollEditModal
         segment={brollModalSegment}
@@ -3757,7 +4178,7 @@ export default function App() {
         activeCloudRef={activeCloudRef}
         getCurrentSnapshot={getCurrentCloudSnapshot}
         onProjectLoaded={handleCloudProjectLoaded}
-        onActiveRefChange={setActiveCloudRef}
+        onActiveRefChange={handleLinkActiveCloudRef}
         defaultProjectTitle={
           plan?.video_summary?.slice(0, 60) ||
           videoFile?.name?.replace(/\.[^/.]+$/, '') ||
