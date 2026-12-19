@@ -67,6 +67,7 @@ import {
 import {
   computePlanTotalDuration,
   countWords,
+  findActiveTrackSegmentAtTime,
   formatTimecode,
   getEffectiveVideoClips,
   MIN_TRACK_ITEM_DURATION,
@@ -178,6 +179,7 @@ interface TimelineWorkbenchProps {
       'position' | 'box_style' | 'animation' | 'font_scale' | 'text_color' | 'highlight_color'
     >
   ) => void;
+  onAlignAllCaptions?: () => void;
   onApplyTransitionToAll?: (transition: TransitionType, syncSfx?: boolean) => void;
   onApplyBrollModeToAll?: (mode: 'fullscreen' | 'overlay') => void;
   brollAssets: Record<number, BRollAsset>;
@@ -296,6 +298,7 @@ export function TimelineWorkbench({
   onRedo,
   onApplyCaptionPositionToAll,
   onApplyCaptionStyleToAll,
+  onAlignAllCaptions,
   onApplyTransitionToAll,
   onApplyBrollModeToAll,
   brollAssets,
@@ -569,12 +572,47 @@ export function TimelineWorkbench({
     saturate: 100,
   };
 
-  // Smooth 60fps playhead needle via direct DOM update — zero React re-renders!
+  const planRef = useRef<EditingPlan>(plan);
+  planRef.current = plan;
+  const [playheadCaptionSegId, setPlayheadCaptionSegId] = useState<number | null>(() => {
+    const match = findActiveTrackSegmentAtTime(plan, 'caption', playbackBus.getTime());
+    return match?.seg.segment_id ?? null;
+  });
+  const playheadCaptionSegIdRef = useRef<number | null>(playheadCaptionSegId);
+  playheadCaptionSegIdRef.current = playheadCaptionSegId;
+
+  // Keep active playhead caption synced instantly when plan changes (e.g., drag or align)
+  useEffect(() => {
+    const match = findActiveTrackSegmentAtTime(plan, 'caption', playbackBus.getTime());
+    const nextCapId = match?.seg.segment_id ?? null;
+    if (nextCapId !== playheadCaptionSegIdRef.current) {
+      playheadCaptionSegIdRef.current = nextCapId;
+      setPlayheadCaptionSegId(nextCapId);
+    }
+  }, [plan]);
+
+  const captionEditorSeg =
+    (playheadCaptionSegId !== null
+      ? plan.segments.find((s) => s.segment_id === playheadCaptionSegId)
+      : null) || selectedSegment;
+  const isCaptionShiftedFromSegment = Boolean(
+    captionEditorSeg && selectedSegment && captionEditorSeg.segment_id !== selectedSegment.segment_id
+  );
+  const hasDetachedCaptions = plan.segments.some((s) => Boolean(s.caption.timing));
+
+  // Smooth 60fps playhead needle via direct DOM update — only re-render React when active caption ID changes!
   useEffect(() => {
     return playbackBus.subscribe((t) => {
-      if (!playheadRef.current) return;
-      const pct = Math.min(100, Math.max(0, (t / totalDuration) * 100));
-      playheadRef.current.style.left = `${pct}%`;
+      if (playheadRef.current) {
+        const pct = Math.min(100, Math.max(0, (t / totalDuration) * 100));
+        playheadRef.current.style.left = `${pct}%`;
+      }
+      const capMatch = findActiveTrackSegmentAtTime(planRef.current, 'caption', t);
+      const nextCapId = capMatch?.seg.segment_id ?? null;
+      if (nextCapId !== playheadCaptionSegIdRef.current) {
+        playheadCaptionSegIdRef.current = nextCapId;
+        setPlayheadCaptionSegId(nextCapId);
+      }
     });
   }, [totalDuration]);
 
@@ -1994,7 +2032,8 @@ export function TimelineWorkbench({
                   const win = resolveGlobalTrackRange(seg, seg.caption.timing);
                   const leftPct = (win.start / totalDuration) * 100;
                   const itemWidthPct = (win.duration / totalDuration) * 100;
-                  const isSelected = selectedSegment?.segment_id === seg.segment_id;
+                  const isSelected =
+                    (captionEditorSeg?.segment_id ?? selectedSegment?.segment_id) === seg.segment_id;
                   const isFocused = isSelected && activeTrack === 'caption';
                   const isMultiSelected = isItemMultiSelected('caption', seg.segment_id);
                   return (
@@ -3560,8 +3599,18 @@ export function TimelineWorkbench({
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-white">Efek Teks (Caption)</span>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs font-semibold text-white">Efek Teks (Caption)</span>
+                  {isCaptionShiftedFromSegment && captionEditorSeg && (
+                    <span
+                      title="Caption yang sedang tampil di video pada posisi garis waktu ini berasal dari segmen yang tergeser"
+                      className="text-[10px] font-mono text-[#FDBA74] truncate"
+                    >
+                      · Segmen #{captionEditorSeg.segment_id}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   {onExtractCaptionsToTimeline && (
                     <button
                       type="button"
@@ -3582,16 +3631,27 @@ export function TimelineWorkbench({
                       {isExtractingCaptions ? 'Mengekstrak...' : 'Extract Caption'}
                     </button>
                   )}
-                  {selectedSegment.caption.timing && (
+                  {hasDetachedCaptions && onAlignAllCaptions && (
+                    <button
+                      type="button"
+                      onClick={onAlignAllCaptions}
+                      title="Sejajarkan kembali semua caption yang tergeser agar tepat berada di bawah segmen aslinya"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#EA580C]/45 bg-[#EA580C]/10 hover:bg-[#EA580C] text-[10px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Sejajarkan Semua
+                    </button>
+                  )}
+                  {captionEditorSeg.caption.timing && (
                     <button
                       type="button"
                       onClick={() =>
-                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                           ...seg,
                           caption: { ...seg.caption, timing: undefined },
                         }))
                       }
-                      title="Kembalikan durasi Caption ke penuh segmen"
+                      title="Kembalikan posisi & durasi Caption ini tepat ke segmen aslinya"
                       className="inline-flex items-center gap-1 text-[10px] font-mono text-[#FDBA74] hover:text-white cursor-pointer"
                     >
                       <RotateCcw className="w-2.5 h-2.5" />
@@ -3600,12 +3660,12 @@ export function TimelineWorkbench({
                   )}
                   <span
                     className={`text-[11px] font-mono tabular-nums ${
-                      countWords(selectedSegment.caption.text) > 4
+                      countWords(captionEditorSeg.caption.text) > 4
                         ? 'text-[#EF4444]'
                         : 'text-[#94A3B8]'
                     }`}
                   >
-                    {countWords(selectedSegment.caption.text)}/4 kata
+                    {countWords(captionEditorSeg.caption.text)}/4 kata
                   </span>
                 </div>
               </div>
@@ -3621,9 +3681,9 @@ export function TimelineWorkbench({
                   <label className="block text-[11px] text-[#94A3B8] mb-1">Teks Layar</label>
                   <input
                     type="text"
-                    value={selectedSegment.caption.text}
+                    value={captionEditorSeg.caption.text}
                     onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                      onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                         ...seg,
                         caption: { ...seg.caption, text: e.target.value },
                       }))
@@ -3639,11 +3699,11 @@ export function TimelineWorkbench({
                   </div>
                   <input
                     type="text"
-                    value={selectedSegment.caption.highlight_word}
+                    value={captionEditorSeg.caption.highlight_word}
                     placeholder="contoh: POIN PENTING atau kata1, kata2"
                     title="Mendukung satu kata, beberapa kata/frasa, atau dipisahkan koma (misal: POIN, INI)"
                     onChange={(e) =>
-                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                      onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                         ...seg,
                         caption: { ...seg.caption, highlight_word: e.target.value },
                       }))
@@ -3660,9 +3720,9 @@ export function TimelineWorkbench({
                   <div>
                     <label className="block text-[11px] text-[#94A3B8] mb-1">Animasi</label>
                     <select
-                      value={selectedSegment.caption.animation}
+                      value={captionEditorSeg.caption.animation}
                       onChange={(e) =>
-                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                           ...seg,
                           caption: { ...seg.caption, animation: e.target.value as CaptionAnimation },
                         }))
@@ -3679,9 +3739,9 @@ export function TimelineWorkbench({
                   <div>
                     <label className="block text-[11px] text-[#94A3B8] mb-1">Posisi</label>
                     <select
-                      value={selectedSegment.caption.position}
+                      value={captionEditorSeg.caption.position}
                       onChange={(e) =>
-                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                           ...seg,
                           caption: { ...seg.caption, position: e.target.value as CaptionPosition },
                         }))
@@ -3705,9 +3765,9 @@ export function TimelineWorkbench({
                   <div>
                     <label className="block text-[11px] text-[#94A3B8] mb-1">Gaya Latar</label>
                     <select
-                      value={selectedSegment.caption.box_style || 'none'}
+                      value={captionEditorSeg.caption.box_style || 'none'}
                       onChange={(e) =>
-                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                           ...seg,
                           caption: { ...seg.caption, box_style: e.target.value as CaptionBoxStyle },
                         }))
@@ -3725,7 +3785,7 @@ export function TimelineWorkbench({
                     <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
                       <span>Ukuran</span>
                       <span className="font-mono tabular-nums text-white">
-                        {(selectedSegment.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE).toFixed(2)}x
+                        {(captionEditorSeg.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE).toFixed(2)}x
                       </span>
                     </div>
                     <input
@@ -3733,9 +3793,9 @@ export function TimelineWorkbench({
                       min={DEFAULT_CAPTION_FONT_SCALE}
                       max={1.45}
                       step={0.05}
-                      value={selectedSegment.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE}
+                      value={captionEditorSeg.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE}
                       onChange={(e) =>
-                        onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                           ...seg,
                           caption: { ...seg.caption, font_scale: Number(e.target.value) },
                         }))
@@ -3796,12 +3856,12 @@ export function TimelineWorkbench({
                       <input
                         type="color"
                         value={
-                          selectedSegment.caption.text_color ||
+                          captionEditorSeg.caption.text_color ||
                           plan.style_profile?.primary_color ||
                           '#FFFFFF'
                         }
                         onChange={(e) =>
-                          onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                             ...seg,
                             caption: { ...seg.caption, text_color: e.target.value },
                           }))
@@ -3814,12 +3874,12 @@ export function TimelineWorkbench({
                       <input
                         type="color"
                         value={
-                          selectedSegment.caption.highlight_color ||
+                          captionEditorSeg.caption.highlight_color ||
                           plan.style_profile?.highlight_color ||
                           '#FACC15'
                         }
                         onChange={(e) =>
-                          onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                             ...seg,
                             caption: { ...seg.caption, highlight_color: e.target.value },
                           }))
@@ -3832,12 +3892,12 @@ export function TimelineWorkbench({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {CAPTION_COLOR_PALETTES.map((pal) => {
                     const currentText = (
-                      selectedSegment.caption.text_color ||
+                      captionEditorSeg.caption.text_color ||
                       plan.style_profile?.primary_color ||
                       '#FFFFFF'
                     ).toLowerCase();
                     const currentHl = (
-                      selectedSegment.caption.highlight_color ||
+                      captionEditorSeg.caption.highlight_color ||
                       plan.style_profile?.highlight_color ||
                       '#FACC15'
                     ).toLowerCase();
@@ -3849,7 +3909,7 @@ export function TimelineWorkbench({
                         key={pal.id}
                         type="button"
                         onClick={() =>
-                          onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                          onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
                             ...seg,
                             caption: {
                               ...seg.caption,
@@ -3883,22 +3943,22 @@ export function TimelineWorkbench({
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pt-2 border-t border-[#1F2735]">
                 <button
                   type="button"
-                  onClick={() => onApplyCaptionPositionToAll(selectedSegment.caption.position)}
+                  onClick={() => onApplyCaptionPositionToAll(captionEditorSeg.caption.position)}
                   className="text-left text-[11px] font-medium text-[#94A3B8] hover:text-[#EA580C] transition-colors cursor-pointer"
                 >
-                  Terapkan posisi ({selectedSegment.caption.position}) ke semua
+                  Terapkan posisi ({captionEditorSeg.caption.position}) ke semua
                 </button>
                 {onApplyCaptionStyleToAll && (
                   <button
                     type="button"
                     onClick={() =>
                       onApplyCaptionStyleToAll({
-                        position: selectedSegment.caption.position,
-                        box_style: selectedSegment.caption.box_style,
-                        animation: selectedSegment.caption.animation,
-                        font_scale: selectedSegment.caption.font_scale,
-                        text_color: selectedSegment.caption.text_color,
-                        highlight_color: selectedSegment.caption.highlight_color,
+                        position: captionEditorSeg.caption.position,
+                        box_style: captionEditorSeg.caption.box_style,
+                        animation: captionEditorSeg.caption.animation,
+                        font_scale: captionEditorSeg.caption.font_scale,
+                        text_color: captionEditorSeg.caption.text_color,
+                        highlight_color: captionEditorSeg.caption.highlight_color,
                       })
                     }
                     className="text-left text-[11px] font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer"

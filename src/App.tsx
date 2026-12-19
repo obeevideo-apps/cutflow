@@ -1762,18 +1762,39 @@ export default function App() {
     commitPlan((prev) => {
       const updated = prev.segments.map((seg) => {
         if (seg.segment_id !== segmentId) return seg;
-        const dur = Number(Math.max(0.5, Math.min(12, nextDuration)).toFixed(2));
+        const dur = Number(Math.max(0.2, Math.min(12, nextDuration)).toFixed(2));
         return {
           ...seg,
           duration: dur,
           end_time: Number((seg.start_time + dur).toFixed(2)),
-          caption: { ...seg.caption, timing: freezeSubTrackGlobalTiming(seg, seg.caption.timing) },
+          caption: {
+            ...seg.caption,
+            timing:
+              typeof seg.caption.timing?.timeline_start_sec === 'number'
+                ? freezeSubTrackGlobalTiming(seg, seg.caption.timing)
+                : seg.caption.timing,
+          },
           camera_motion: {
             ...seg.camera_motion,
-            timing: freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing),
+            timing:
+              typeof seg.camera_motion.timing?.timeline_start_sec === 'number'
+                ? freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing)
+                : seg.camera_motion.timing,
           },
-          b_roll: { ...seg.b_roll, timing: freezeSubTrackGlobalTiming(seg, seg.b_roll.timing) },
-          sfx: { ...seg.sfx, timing: freezeSubTrackGlobalTiming(seg, seg.sfx.timing) },
+          b_roll: {
+            ...seg.b_roll,
+            timing:
+              typeof seg.b_roll.timing?.timeline_start_sec === 'number'
+                ? freezeSubTrackGlobalTiming(seg, seg.b_roll.timing)
+                : seg.b_roll.timing,
+          },
+          sfx: {
+            ...seg.sfx,
+            timing:
+              typeof seg.sfx.timing?.timeline_start_sec === 'number'
+                ? freezeSubTrackGlobalTiming(seg, seg.sfx.timing)
+                : seg.sfx.timing,
+          },
         };
       });
       return {
@@ -1796,19 +1817,31 @@ export default function App() {
             end_time: Number((clampedStart + seg.duration).toFixed(2)),
             caption: {
               ...seg.caption,
-              timing: freezeSubTrackGlobalTiming(seg, seg.caption.timing),
+              timing:
+                typeof seg.caption.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.caption.timing)
+                  : seg.caption.timing,
             },
             camera_motion: {
               ...seg.camera_motion,
-              timing: freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing),
+              timing:
+                typeof seg.camera_motion.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing)
+                  : seg.camera_motion.timing,
             },
             b_roll: {
               ...seg.b_roll,
-              timing: freezeSubTrackGlobalTiming(seg, seg.b_roll.timing),
+              timing:
+                typeof seg.b_roll.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.b_roll.timing)
+                  : seg.b_roll.timing,
             },
             sfx: {
               ...seg.sfx,
-              timing: freezeSubTrackGlobalTiming(seg, seg.sfx.timing),
+              timing:
+                typeof seg.sfx.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.sfx.timing)
+                  : seg.sfx.timing,
             },
           };
         });
@@ -1832,7 +1865,7 @@ export default function App() {
     ) => {
       commitPlan((prev) => {
         const start = Number(Math.max(0, nextStart).toFixed(2));
-        const dur = Number(Math.min(12, Math.max(0.5, nextDuration)).toFixed(2));
+        const dur = Number(Math.min(12, Math.max(0.2, nextDuration)).toFixed(2));
         const segments = prev.segments.map((seg) => {
           if (seg.segment_id !== segmentId) return seg;
           return {
@@ -1842,19 +1875,31 @@ export default function App() {
             end_time: Number((start + dur).toFixed(2)),
             caption: {
               ...seg.caption,
-              timing: freezeSubTrackGlobalTiming(seg, seg.caption.timing),
+              timing:
+                typeof seg.caption.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.caption.timing)
+                  : seg.caption.timing,
             },
             camera_motion: {
               ...seg.camera_motion,
-              timing: freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing),
+              timing:
+                typeof seg.camera_motion.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.camera_motion.timing)
+                  : seg.camera_motion.timing,
             },
             b_roll: {
               ...seg.b_roll,
-              timing: freezeSubTrackGlobalTiming(seg, seg.b_roll.timing),
+              timing:
+                typeof seg.b_roll.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.b_roll.timing)
+                  : seg.b_roll.timing,
             },
             sfx: {
               ...seg.sfx,
-              timing: freezeSubTrackGlobalTiming(seg, seg.sfx.timing),
+              timing:
+                typeof seg.sfx.timing?.timeline_start_sec === 'number'
+                  ? freezeSubTrackGlobalTiming(seg, seg.sfx.timing)
+                  : seg.sfx.timing,
             },
           };
         });
@@ -3465,6 +3510,22 @@ export default function App() {
         onRedo={handleRedo}
         onApplyCaptionPositionToAll={handleApplyCaptionPositionToAll}
         onApplyCaptionStyleToAll={handleApplyCaptionStyleToAll}
+        onAlignAllCaptions={() => {
+          commitPlan(
+            (prev) => ({
+              ...prev,
+              segments: prev.segments.map((seg) => ({
+                ...seg,
+                caption: { ...seg.caption, timing: undefined },
+              })),
+            }),
+            true
+          );
+          setCloudBanner({
+            tone: 'success',
+            text: 'Semua caption disejajarkan kembali ke segmen masing-masing.',
+          });
+        }}
         onApplyTransitionToAll={handleApplyTransitionToAll}
         onApplyBrollModeToAll={handleApplyBrollModeToAll}
         brollAssets={brollAssets}
