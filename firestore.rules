@@ -1,0 +1,432 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitive Helpers
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidJoinCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 20 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isTeamMember(teamId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid));
+    }
+
+    function isTeamOwner(teamId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/teams/$(teamId)) &&
+        get(/databases/$(database)/documents/teams/$(teamId)).data.ownerId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        isValidId(data.uid) &&
+        isValidString(data.displayName, 1, 80) &&
+        isValidString(data.email, 3, 160) &&
+        (!('photoUrl' in data) || isValidString(data.photoUrl, 0, 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserMembership(data, teamId) {
+      return data.keys().hasAll(['teamId', 'teamName', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['teamId', 'teamName', 'role', 'joinedAt']) &&
+        isValidId(data.teamId) &&
+        data.teamId == teamId &&
+        isValidString(data.teamName, 1, 80) &&
+        data.role in ['owner', 'editor'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'joinCode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'ownerId', 'joinCode', 'createdAt', 'updatedAt']) &&
+        isValidString(data.name, 1, 80) &&
+        isValidId(data.ownerId) &&
+        isValidJoinCode(data.joinCode) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTeamMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'joinCodeUsed', 'joinedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == memberId &&
+        isValidString(data.displayName, 1, 80) &&
+        data.role in ['owner', 'editor'] &&
+        (!('joinCodeUsed' in data) || isValidJoinCode(data.joinCodeUsed)) &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidTeamCode(data) {
+      return data.keys().hasAll(['teamId', 'teamName', 'ownerId', 'createdAt']) &&
+        data.keys().hasOnly(['teamId', 'teamName', 'ownerId', 'createdAt']) &&
+        isValidId(data.teamId) &&
+        isValidString(data.teamName, 1, 80) &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProjectMeta(data) {
+      return data.keys().hasAll([
+          'title', 'ownerId', 'ownerName', 'aspectMode', 'videoRotation',
+          'selectedStyle', 'segmentCount', 'totalDurationSec', 'sourceVideoName',
+          'bgmName', 'version', 'lastEditedByUid', 'lastEditedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'ownerId', 'ownerName', 'aspectMode', 'videoRotation',
+          'selectedStyle', 'segmentCount', 'totalDurationSec', 'sourceVideoName',
+          'bgmName', 'version', 'lastEditedByUid', 'lastEditedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.title, 1, 120) &&
+        isValidId(data.ownerId) &&
+        isValidString(data.ownerName, 1, 80) &&
+        data.aspectMode in ['16:9', '9:16'] &&
+        data.videoRotation in [0, 90, 180, 270] &&
+        isValidString(data.selectedStyle, 1, 60) &&
+        data.segmentCount is int &&
+        data.segmentCount >= 0 &&
+        data.segmentCount <= 500 &&
+        (data.totalDurationSec is int || data.totalDurationSec is float) &&
+        data.totalDurationSec >= 0 &&
+        data.totalDurationSec <= 36000 &&
+        isValidString(data.sourceVideoName, 0, 200) &&
+        isValidString(data.bgmName, 0, 200) &&
+        data.version is int &&
+        data.version >= 1 &&
+        data.version <= 1000000 &&
+        isValidId(data.lastEditedByUid) &&
+        data.lastEditedByUid == request.auth.uid &&
+        isValidString(data.lastEditedByName, 1, 80) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProjectState(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'transcript', 'visualContext', 'directorNotes',
+          'targetDuration', 'audioMix', 'trackVisibility', 'version',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'projectId', 'plan', 'transcript', 'visualContext', 'directorNotes',
+          'targetDuration', 'audioMix', 'trackVisibility', 'version',
+          'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidId(data.projectId) &&
+        data.projectId == projectId &&
+        (!('plan' in data) || data.plan == null || (data.plan is map && data.plan.keys().size() <= 40)) &&
+        isValidString(data.transcript, 0, 120000) &&
+        isValidString(data.visualContext, 0, 12000) &&
+        isValidString(data.directorNotes, 0, 12000) &&
+        data.targetDuration is int &&
+        data.targetDuration >= 5 &&
+        data.targetDuration <= 3600 &&
+        data.audioMix is map &&
+        data.audioMix.keys().size() <= 20 &&
+        data.trackVisibility is map &&
+        data.trackVisibility.keys().size() <= 20 &&
+        data.version is int &&
+        data.version >= 1 &&
+        data.version <= 1000000 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // /users/{userId} (Private PII strictly owner-only)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+
+      // Owner-scoped team membership index
+      match /memberships/{teamId} {
+        allow get: if isValidId(userId) && isValidId(teamId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) &&
+          isValidId(teamId) &&
+          isOwner(userId) &&
+          isValidUserMembership(incoming(), teamId) &&
+          incoming().joinedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/teams/$(teamId)/members/$(userId)) &&
+          getAfter(/databases/$(database)/documents/teams/$(teamId)/members/$(userId)).data.role == incoming().role;
+        allow update: if isValidId(userId) &&
+          isValidId(teamId) &&
+          isOwner(userId) &&
+          isValidUserMembership(incoming(), teamId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['teamName']) &&
+          incoming().teamId == existing().teamId &&
+          incoming().role == existing().role &&
+          incoming().joinedAt == existing().joinedAt;
+        allow delete: if isValidId(userId) && isValidId(teamId) && isOwner(userId);
+      }
+
+      // Personal cloud projects (strictly owner-only)
+      match /projects/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) &&
+          isValidId(projectId) &&
+          isOwner(userId) &&
+          isValidProjectMeta(incoming()) &&
+          incoming().ownerId == userId &&
+          incoming().version == 1 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) &&
+          isValidId(projectId) &&
+          isOwner(userId) &&
+          isValidProjectMeta(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'aspectMode', 'videoRotation', 'selectedStyle',
+            'segmentCount', 'totalDurationSec', 'sourceVideoName', 'bgmName',
+            'version', 'lastEditedByUid', 'lastEditedByName', 'updatedAt'
+          ]) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().ownerName == existing().ownerName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().version == existing().version + 1 &&
+          incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+
+        match /data/state {
+          allow get: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+          allow list: if false;
+          allow create: if isValidId(userId) &&
+            isValidId(projectId) &&
+            isOwner(userId) &&
+            isValidProjectState(incoming(), projectId) &&
+            incoming().version == 1 &&
+            incoming().updatedAt == request.time &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+          allow update: if isValidId(userId) &&
+            isValidId(projectId) &&
+            isOwner(userId) &&
+            isValidProjectState(incoming(), projectId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'plan', 'transcript', 'visualContext', 'directorNotes',
+              'targetDuration', 'audioMix', 'trackVisibility', 'version',
+              'updatedByUid', 'updatedAt'
+            ]) &&
+            incoming().projectId == existing().projectId &&
+            incoming().version == existing().version + 1 &&
+            incoming().updatedAt == request.time;
+          allow delete: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+        }
+      }
+    }
+
+    // ---------------------------------------------------------
+    // /teamCodes/{joinCode} (Exact lookup only, listing forbidden)
+    // ---------------------------------------------------------
+    match /teamCodes/{joinCode} {
+      allow get: if isVerifiedUser() && isValidJoinCode(joinCode);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidJoinCode(joinCode) &&
+        isValidTeamCode(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        getAfter(/databases/$(database)/documents/teams/$(incoming().teamId)).data.ownerId == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/teams/$(incoming().teamId)).data.joinCode == joinCode;
+      allow update: if false;
+      allow delete: if isVerifiedUser() &&
+        isValidJoinCode(joinCode) &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // /teams/{teamId} (Shared Team Workspaces)
+    // ---------------------------------------------------------
+    match /teams/{teamId} {
+      allow get: if isValidId(teamId) && isTeamMember(teamId);
+      allow list: if false;
+      allow create: if isValidId(teamId) &&
+        isVerifiedUser() &&
+        isValidTeam(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)) &&
+        existsAfter(/databases/$(database)/documents/teamCodes/$(incoming().joinCode));
+      allow update: if isValidId(teamId) &&
+        isVerifiedUser() &&
+        isValidTeam(incoming()) &&
+        isTeamOwner(teamId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinCode', 'updatedAt']) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(teamId) && isTeamOwner(teamId);
+
+      // Master Gate membership subcollection (NO emails/PII stored)
+      match /members/{memberId} {
+        allow get: if isValidId(teamId) && isValidId(memberId) && isTeamMember(teamId);
+        allow list: if isValidId(teamId) && isTeamMember(teamId);
+        allow create: if isValidId(teamId) &&
+          isValidId(memberId) &&
+          isVerifiedUser() &&
+          isValidTeamMember(incoming(), memberId) &&
+          memberId == request.auth.uid &&
+          incoming().joinedAt == request.time &&
+          (
+            // Action A: Owner creates their own membership atomically with the new team
+            (
+              incoming().role == 'owner' &&
+              !('joinCodeUsed' in incoming()) &&
+              getAfter(/databases/$(database)/documents/teams/$(teamId)).data.ownerId == request.auth.uid
+            ) ||
+            // Action B: Member joins using a valid existing invite code (always as editor)
+            (
+              incoming().role == 'editor' &&
+              ('joinCodeUsed' in incoming()) &&
+              isValidJoinCode(incoming().joinCodeUsed) &&
+              exists(/databases/$(database)/documents/teamCodes/$(incoming().joinCodeUsed)) &&
+              get(/databases/$(database)/documents/teamCodes/$(incoming().joinCodeUsed)).data.teamId == teamId &&
+              existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/memberships/$(teamId))
+            )
+          );
+        allow update: if isValidId(teamId) &&
+          isValidId(memberId) &&
+          isVerifiedUser() &&
+          isValidTeamMember(incoming(), memberId) &&
+          isTeamMember(teamId) &&
+          memberId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName']) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().joinedAt == existing().joinedAt;
+        allow delete: if isValidId(teamId) &&
+          isValidId(memberId) &&
+          isVerifiedUser() &&
+          existing().role != 'owner' &&
+          (memberId == request.auth.uid || isTeamOwner(teamId));
+      }
+
+      // Shared team projects (accessible to current members only)
+      match /projects/{projectId} {
+        allow get: if isValidId(teamId) && isValidId(projectId) && isTeamMember(teamId);
+        allow list: if isValidId(teamId) && isTeamMember(teamId);
+        allow create: if isValidId(teamId) &&
+          isValidId(projectId) &&
+          isVerifiedUser() &&
+          isValidProjectMeta(incoming()) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().version == 1 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isTeamMember(teamId);
+        allow update: if isValidId(teamId) &&
+          isValidId(projectId) &&
+          isVerifiedUser() &&
+          isValidProjectMeta(incoming()) &&
+          isTeamMember(teamId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'aspectMode', 'videoRotation', 'selectedStyle',
+            'segmentCount', 'totalDurationSec', 'sourceVideoName', 'bgmName',
+            'version', 'lastEditedByUid', 'lastEditedByName', 'updatedAt'
+          ]) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().ownerName == existing().ownerName &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().version == existing().version + 1 &&
+          incoming().updatedAt == request.time;
+        allow delete: if isValidId(teamId) &&
+          isValidId(projectId) &&
+          isTeamMember(teamId) &&
+          (existing().ownerId == request.auth.uid || isTeamOwner(teamId));
+
+        match /data/state {
+          allow get: if isValidId(teamId) && isValidId(projectId) && isTeamMember(teamId);
+          allow list: if false;
+          allow create: if isValidId(teamId) &&
+            isValidId(projectId) &&
+            isVerifiedUser() &&
+            isValidProjectState(incoming(), projectId) &&
+            incoming().version == 1 &&
+            incoming().updatedAt == request.time &&
+            isTeamMember(teamId) &&
+            existsAfter(/databases/$(database)/documents/teams/$(teamId)/projects/$(projectId));
+          allow update: if isValidId(teamId) &&
+            isValidId(projectId) &&
+            isVerifiedUser() &&
+            isValidProjectState(incoming(), projectId) &&
+            isTeamMember(teamId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'plan', 'transcript', 'visualContext', 'directorNotes',
+              'targetDuration', 'audioMix', 'trackVisibility', 'version',
+              'updatedByUid', 'updatedAt'
+            ]) &&
+            incoming().projectId == existing().projectId &&
+            incoming().version == existing().version + 1 &&
+            incoming().updatedAt == request.time;
+          allow delete: if isValidId(teamId) &&
+            isValidId(projectId) &&
+            isTeamMember(teamId) &&
+            (
+              get(/databases/$(database)/documents/teams/$(teamId)/projects/$(projectId)).data.ownerId == request.auth.uid ||
+              isTeamOwner(teamId)
+            );
+        }
+      }
+    }
+  }
+}

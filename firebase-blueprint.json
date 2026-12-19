@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile (PII isolated to owner only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "UserMembership": {
+      "title": "UserMembership",
+      "description": "Owner-scoped index of teams a user belongs to.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teamName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["owner", "editor"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "teamName", "role", "joinedAt"]
+    },
+    "Team": {
+      "title": "Team",
+      "description": "Shared team workspace metadata.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "joinCode": { "type": "string", "minLength": 6, "maxLength": 20, "pattern": "^[A-Z0-9\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerId", "joinCode", "createdAt", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Authoritative team membership record (no email/PII stored).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["owner", "editor"] },
+        "joinCodeUsed": { "type": "string", "minLength": 6, "maxLength": 20, "pattern": "^[A-Z0-9\\-]+$" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "joinedAt"]
+    },
+    "TeamCode": {
+      "title": "TeamCode",
+      "description": "Non-listable exact-match invite code lookup for joining a team.",
+      "type": "object",
+      "properties": {
+        "teamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teamName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teamId", "teamName", "ownerId", "createdAt"]
+    },
+    "ProjectMeta": {
+      "title": "ProjectMeta",
+      "description": "Compact CutFlow project summary with optimistic version tracking.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "aspectMode": { "type": "string", "enum": ["16:9", "9:16"] },
+        "videoRotation": { "type": "integer", "enum": [0, 90, 180, 270] },
+        "selectedStyle": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "segmentCount": { "type": "integer" },
+        "totalDurationSec": { "type": "number" },
+        "sourceVideoName": { "type": "string", "maxLength": 200 },
+        "bgmName": { "type": "string", "maxLength": 200 },
+        "version": { "type": "integer" },
+        "lastEditedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastEditedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "ownerId",
+        "ownerName",
+        "aspectMode",
+        "videoRotation",
+        "selectedStyle",
+        "segmentCount",
+        "totalDurationSec",
+        "sourceVideoName",
+        "bgmName",
+        "version",
+        "lastEditedByUid",
+        "lastEditedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectState": {
+      "title": "ProjectState",
+      "description": "Full CutFlow editing plan and brief snapshot stored as native maps/lists.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "plan": { "type": "object" },
+        "transcript": { "type": "string", "maxLength": 120000 },
+        "visualContext": { "type": "string", "maxLength": 12000 },
+        "directorNotes": { "type": "string", "maxLength": 12000 },
+        "targetDuration": { "type": "integer" },
+        "audioMix": { "type": "object" },
+        "trackVisibility": { "type": "object" },
+        "version": { "type": "integer" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "projectId",
+        "transcript",
+        "visualContext",
+        "directorNotes",
+        "targetDuration",
+        "audioMix",
+        "trackVisibility",
+        "version",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only private user profile."
+    },
+    "/users/{userId}/memberships/{teamId}": {
+      "schema": { "$ref": "#/entities/UserMembership" },
+      "description": "User's joined team workspace index."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectMeta" },
+      "description": "Personal cloud project metadata."
+    },
+    "/users/{userId}/projects/{projectId}/data/state": {
+      "schema": { "$ref": "#/entities/ProjectState" },
+      "description": "Personal cloud project full timeline state."
+    },
+    "/teamCodes/{joinCode}": {
+      "schema": { "$ref": "#/entities/TeamCode" },
+      "description": "Exact-match invite code lookup (listing disabled)."
+    },
+    "/teams/{teamId}": {
+      "schema": { "$ref": "#/entities/Team" },
+      "description": "Shared team workspace metadata."
+    },
+    "/teams/{teamId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Authoritative team membership gate (owner and editors)."
+    },
+    "/teams/{teamId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectMeta" },
+      "description": "Shared team project metadata."
+    },
+    "/teams/{teamId}/projects/{projectId}/data/state": {
+      "schema": { "$ref": "#/entities/ProjectState" },
+      "description": "Shared team project full timeline state."
+    }
+  }
+}

@@ -11,7 +11,9 @@ import {
   PanelRight,
   Save,
   Check,
+  Cloud,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   DEFAULT_TRACK_VISIBILITY,
   getAutoSyncSfxForTransition,
@@ -40,6 +42,16 @@ import { BRollEditModal } from './components/BRollEditModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
+import { CloudWorkspaceModal } from './components/CloudWorkspaceModal';
+import { auth, googleProvider, testConnection } from './lib/firebase';
+import {
+  CloudVersionConflictError,
+  ensureUserProfile,
+  saveCloudProjectUpdate,
+  type ActiveCloudRef,
+  type CloudProjectLoaded,
+  type CloudProjectSnapshot,
+} from './services/cloudWorkspaceService';
 import {
   applyStylePresetToPlan,
   applyStyleThemePackToPlan,
@@ -216,6 +228,19 @@ export default function App() {
   const saveFeedbackTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [plan, setPlan] = useState<EditingPlan | null>(initialDraft.plan ?? null);
+
+  // Cloud & Team Workspace state
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudModalOpen, setCloudModalOpen] = useState<boolean>(false);
+  const [activeCloudRef, setActiveCloudRef] = useState<ActiveCloudRef | null>(null);
+  const [cloudBanner, setCloudBanner] = useState<{
+    tone: 'success' | 'warning' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [selectedSegmentId, setSelectedSegmentId] = useState<number | null>(
@@ -510,6 +535,148 @@ export default function App() {
     },
     [writeDraftSnapshotSync]
   );
+
+  // Boot Firebase connectivity check & auth listener
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCloudUser(u);
+      setAuthReady(true);
+      if (u && u.emailVerified) {
+        ensureUserProfile(u).catch(() => {});
+      }
+    });
+    return unsub;
+  }, []);
+
+  const handleCloudSignIn = useCallback(async () => {
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Popup login diblokir oleh browser. Izinkan popup untuk situs ini atau buka CutFlow di tab browser sendiri.'
+        );
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleCloudSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+      setActiveCloudRef(null);
+      setCloudBanner({ tone: 'info', text: 'Anda keluar dari akun cloud. Draf lokal tetap aman.' });
+    } catch {
+      // Ignore sign-out errors
+    }
+  }, []);
+
+  const getCurrentCloudSnapshot = useCallback((): CloudProjectSnapshot => {
+    const snap = latestDraftRef.current;
+    return {
+      plan: snap.plan ?? null,
+      aspectMode: snap.aspectMode ?? '9:16',
+      videoRotation: snap.videoRotation ?? 0,
+      selectedStyle: snap.selectedStyle || 'viral_retention',
+      transcript: snap.transcript || '',
+      visualContext: snap.visualContext || '',
+      directorNotes: snap.directorNotes || '',
+      targetDuration: snap.targetDuration || 45,
+      audioMix: snap.audioMix || DEFAULT_AUDIO_MIX,
+      trackVisibility: { ...DEFAULT_TRACK_VISIBILITY, ...(snap.trackVisibility ?? {}) },
+      sourceVideoName: videoFile?.name || '',
+      bgmName: bgmFile?.name || snap.audioMix?.bgmName || '',
+    };
+  }, [videoFile?.name, bgmFile?.name]);
+
+  const handleCloudProjectLoaded = useCallback(
+    (loaded: CloudProjectLoaded, teamName?: string) => {
+      const { meta, snapshot } = loaded;
+      setIsPlaying(false);
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setHistoryCounts({ undo: 0, redo: 0 });
+      setPlan(snapshot.plan);
+      setAspectMode(snapshot.aspectMode);
+      setHasExplicitAspectMode(true);
+      setVideoRotation(snapshot.videoRotation);
+      setSelectedStyle(snapshot.selectedStyle);
+      setTranscript(snapshot.transcript);
+      setVisualContext(snapshot.visualContext);
+      setDirectorNotes(snapshot.directorNotes);
+      setTargetDuration(snapshot.targetDuration);
+      setAudioMix(snapshot.audioMix);
+      setTrackVisibility(snapshot.trackVisibility);
+      setSelectedSegmentId(snapshot.plan?.segments?.[0]?.segment_id ?? null);
+      setSelectedClipId(snapshot.plan?.video_clips?.[0]?.clip_id ?? 1);
+      setActiveCloudRef({
+        scope: meta.scope,
+        projectId: meta.projectId,
+        teamId: meta.teamId,
+        teamName,
+        title: meta.title,
+        version: meta.version,
+      });
+
+      const needsFootage =
+        snapshot.sourceVideoName && snapshot.sourceVideoName !== (videoFile?.name || '');
+      setCloudBanner({
+        tone: needsFootage ? 'info' : 'success',
+        text: needsFootage
+          ? `Proyek "${meta.title}" (v${meta.version}) dimuat. Hubungkan file footage lokal "${snapshot.sourceVideoName}" untuk pratinjau/render.`
+          : `Proyek "${meta.title}" (v${meta.version}) berhasil dimuat dari cloud.`,
+      });
+    },
+    [videoFile?.name]
+  );
+
+  const handleSyncActiveCloud = useCallback(async () => {
+    if (!cloudUser || !activeCloudRef) return;
+    setCloudSyncing(true);
+    try {
+      const updated = await saveCloudProjectUpdate(
+        cloudUser,
+        activeCloudRef,
+        getCurrentCloudSnapshot()
+      );
+      setActiveCloudRef((prev) =>
+        prev ? { ...prev, title: updated.title, version: updated.version } : prev
+      );
+      setCloudBanner({
+        tone: 'success',
+        text: `Tersinkron ke cloud: "${updated.title}" (v${updated.version}).`,
+      });
+    } catch (err) {
+      if (err instanceof CloudVersionConflictError) {
+        setCloudBanner({ tone: 'warning', text: err.message });
+        setCloudModalOpen(true);
+      } else {
+        setCloudBanner({
+          tone: 'error',
+          text: err instanceof Error ? err.message : 'Gagal menyinkronkan ke cloud.',
+        });
+      }
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [cloudUser, activeCloudRef, getCurrentCloudSnapshot]);
+
+  const handleSaveLocalAndCloud = useCallback(() => {
+    saveDraftNow(true);
+    if (cloudUser && activeCloudRef) {
+      handleSyncActiveCloud();
+    }
+  }, [saveDraftNow, cloudUser, activeCloudRef, handleSyncActiveCloud]);
 
   // Persist editing plan and brief draft locally (fast debounce so rapid edits are captured immediately)
   useEffect(() => {
@@ -2507,7 +2674,7 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        saveDraftNow(true);
+        handleSaveLocalAndCloud();
         return;
       }
 
@@ -2654,7 +2821,7 @@ export default function App() {
     handleRequestSeek,
     handleUndo,
     handleRedo,
-    saveDraftNow,
+    handleSaveLocalAndCloud,
     handleClearTrackItem,
     handleDeleteVideoClip,
     handleDeleteSelectedItems,
@@ -3008,9 +3175,11 @@ export default function App() {
         <div className="shrink-0 flex items-center gap-2">
           <button
             type="button"
-            onClick={() => saveDraftNow(true)}
+            onClick={handleSaveLocalAndCloud}
             title={
-              lastSavedAt
+              activeCloudRef
+                ? `Simpan lokal & sinkronkan "${activeCloudRef.title}" (v${activeCloudRef.version})`
+                : lastSavedAt
                 ? `Auto-save aktif · Terakhir disimpan ${lastSavedAt} · Klik atau Ctrl+S`
                 : 'Simpan draf proyek di browser (Ctrl+S)'
             }
@@ -3021,12 +3190,41 @@ export default function App() {
             }`}
           >
             {justSaved ? <Check className="w-3.5 h-3.5 text-[#4ADE80]" /> : <Save className="w-3.5 h-3.5" />}
-            <span>{justSaved ? 'Tersimpan' : 'Simpan'}</span>
-            {!justSaved && lastSavedAt && (
+            <span>{cloudSyncing ? 'Sync...' : justSaved ? 'Tersimpan' : 'Simpan'}</span>
+            {!justSaved && !cloudSyncing && lastSavedAt && (
               <span className="hidden xl:inline text-[10px] font-mono text-[#64748B]">
                 {lastSavedAt}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCloudModalOpen(true)}
+            title={
+              cloudUser
+                ? activeCloudRef
+                  ? `Cloud aktif: ${activeCloudRef.title} (v${activeCloudRef.version})`
+                  : 'Kelola proyek cloud & ruang tim'
+                : 'Masuk untuk sinkronisasi cloud & ruang tim'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              cloudUser
+                ? activeCloudRef
+                  ? 'border-[#EA580C]/60 bg-[#EA580C]/10 text-[#FDBA74] hover:bg-[#EA580C]/20'
+                  : 'border-[#166534]/70 bg-[#0B2416]/60 text-[#86EFAC] hover:border-[#22C55E]'
+                : 'border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-[#CBD5E1] hover:text-white'
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline max-w-[100px] truncate">
+              {activeCloudRef
+                ? activeCloudRef.scope === 'team'
+                  ? activeCloudRef.teamName || 'Tim'
+                  : 'Cloud'
+                : cloudUser
+                ? 'Cloud & Tim'
+                : 'Cloud'}
+            </span>
           </button>
           {plan && (
             <button
@@ -3536,6 +3734,50 @@ export default function App() {
         onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}
         onAttachBroll={handleAttachBroll}
       />
+
+      {/* Cloud & Team Workspace Modal */}
+      <CloudWorkspaceModal
+        open={cloudModalOpen}
+        onClose={() => setCloudModalOpen(false)}
+        user={cloudUser}
+        authReady={authReady}
+        authBusy={authBusy}
+        authError={authError}
+        onSignIn={handleCloudSignIn}
+        onSignOut={handleCloudSignOut}
+        activeCloudRef={activeCloudRef}
+        getCurrentSnapshot={getCurrentCloudSnapshot}
+        onProjectLoaded={handleCloudProjectLoaded}
+        onActiveRefChange={setActiveCloudRef}
+        defaultProjectTitle={
+          plan?.video_summary?.slice(0, 60) ||
+          videoFile?.name?.replace(/\.[^/.]+$/, '') ||
+          'Proyek CutFlow'
+        }
+      />
+
+      {cloudBanner && (
+        <div
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-lg w-[calc(100%-24px)] rounded-lg border px-3.5 py-2.5 shadow-2xl flex items-center justify-between gap-3 text-xs ${
+            cloudBanner.tone === 'success'
+              ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC]'
+              : cloudBanner.tone === 'warning'
+              ? 'border-[#B45309] bg-[#2D1B06] text-[#FCD34D]'
+              : cloudBanner.tone === 'error'
+              ? 'border-[#7F1D1D] bg-[#2A0E0E] text-[#FCA5A5]'
+              : 'border-[#334155] bg-[#11161F] text-[#E2E8F0]'
+          }`}
+        >
+          <span>{cloudBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setCloudBanner(null)}
+            className="text-current/80 hover:text-current font-semibold shrink-0 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       <OfflineIndicator />
     </div>
