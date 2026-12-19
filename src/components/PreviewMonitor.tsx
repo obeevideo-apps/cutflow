@@ -283,6 +283,15 @@ export function PreviewMonitor({
   const isScrubbingRef = useRef(false);
   const virtualTimeRef = useRef(0);
   const lastPlayAttemptRef = useRef(0);
+  const lastSeekAttemptRef = useRef(0);
+  const playInFlightRef = useRef(false);
+  const pendingRecoverRef = useRef<{ sourceTime: number; resumePlay: boolean } | null>(null);
+  const lastObservedVideoTimeRef = useRef(-1);
+  const lastVideoAdvanceAtRef = useRef(0);
+  const seekingStartedAtRef = useRef(0);
+  const stallRecoveryAttemptsRef = useRef(0);
+  const tabResumedAtRef = useRef(0);
+  const isRenderingRef = useRef(false);
 
   const abortRenderRef = useRef<AbortController | null>(null);
   const abortProxyRef = useRef<AbortController | null>(null);
@@ -343,6 +352,7 @@ export function PreviewMonitor({
 
   // Render pipeline state
   const [isRendering, setIsRendering] = useState(false);
+  isRenderingRef.current = isRendering;
   const [renderProgress, setRenderProgress] = useState(0);
   const [renderTimeSec, setRenderTimeSec] = useState(0);
   const [renderError, setRenderError] = useState<string | null>(null);
@@ -373,6 +383,9 @@ export function PreviewMonitor({
     setVideoRes(null);
     onProxyFileReady?.(null, null);
     virtualTimeRef.current = 0;
+    pendingRecoverRef.current = null;
+    playInFlightRef.current = false;
+    stallRecoveryAttemptsRef.current = 0;
     playbackBus.emit(0);
   }, [videoUrl, onProxyFileReady]);
 
@@ -611,6 +624,176 @@ export function PreviewMonitor({
     }
   }, [activeSegment?.segment_id, isPlaying]);
 
+  const getClipSourceTarget = (t: number) => {
+    const currentPlan = planRef.current;
+    const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
+    const clip = findFootageClipAtTime(clips, t);
+    if (!clip) return null;
+    const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
+    const sourceTime = clip.source_start + Math.max(0, t - clip.timeline_start) * rate;
+    return { clip, rate, sourceTime };
+  };
+
+  const safePlayVideo = (video: HTMLVideoElement, opts?: { stopOnDenied?: boolean }) => {
+    if (playInFlightRef.current || video.ended || video.seeking) return;
+    if (!isPlayingRef.current) return;
+    playInFlightRef.current = true;
+    lastPlayAttemptRef.current = performance.now();
+    try {
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            playInFlightRef.current = false;
+            lastVideoAdvanceAtRef.current = performance.now();
+            lastObservedVideoTimeRef.current = video.currentTime;
+          })
+          .catch((err: unknown) => {
+            playInFlightRef.current = false;
+            const errName = err instanceof DOMException ? err.name : '';
+            if (errName === 'AbortError' || !isPlayingRef.current) return;
+            if (errName === 'NotAllowedError' && opts?.stopOnDenied) {
+              onPlayStateChangeRef.current(false);
+            }
+          });
+      } else {
+        playInFlightRef.current = false;
+      }
+    } catch {
+      playInFlightRef.current = false;
+    }
+  };
+
+  const recoverVideoElement = (targetSourceTime: number, resumePlay: boolean, forceReload: boolean) => {
+    const video = videoRef.current;
+    if (!video || !playbackVideoUrlRef.current) return;
+    const now = performance.now();
+    lastSeekAttemptRef.current = now;
+    lastVideoAdvanceAtRef.current = now;
+    seekingStartedAtRef.current = 0;
+    playInFlightRef.current = false;
+
+    const maxSrc =
+      Number.isFinite(video.duration) && video.duration > 0
+        ? Math.max(0, video.duration - 0.02)
+        : Math.max(0, targetSourceTime);
+    const clampedSrc = Math.max(0, Math.min(maxSrc, targetSourceTime));
+    pendingRecoverRef.current = { sourceTime: clampedSrc, resumePlay };
+
+    if (forceReload || video.error || video.readyState === 0) {
+      try {
+        video.pause();
+      } catch {
+        // Ignore
+      }
+      try {
+        video.load();
+      } catch {
+        pendingRecoverRef.current = null;
+      }
+      return;
+    }
+
+    try {
+      video.currentTime = clampedSrc;
+      seekingStartedAtRef.current = now;
+    } catch {
+      // Wait for metadata/canplay handler
+    }
+  };
+
+  // Handle browser tab switching & bfcache restore so decoder never stays stuck in a slideshow/seek-loop
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      const video = videoRef.current;
+      const bgmEl = bgmAudioRef.current;
+      const bVid = brollVideoRef.current;
+
+      if (document.visibilityState === 'hidden') {
+        if (isRenderingRef.current) return;
+        // Snap virtualTimeRef from active video clock before browser throttles rAF/decoder
+        if (video && playbackVideoUrlRef.current && video.readyState >= 2 && !video.seeking) {
+          const target = getClipSourceTarget(virtualTimeRef.current);
+          if (target) {
+            const derivedT =
+              target.clip.timeline_start + (video.currentTime - target.clip.source_start) / target.rate;
+            if (Number.isFinite(derivedT) && derivedT >= 0) {
+              virtualTimeRef.current = Math.min(totalDurationRef.current, derivedT);
+              updateTimeDom(virtualTimeRef.current);
+            }
+          }
+        }
+        // Pause preview cleanly while hidden so audio/clock never drifts or triggers decoder eviction loops
+        if (isPlayingRef.current) {
+          if (video && !video.paused) video.pause();
+          if (bgmEl && !bgmEl.paused) bgmEl.pause();
+          if (bVid && !bVid.paused) bVid.pause();
+          playInFlightRef.current = false;
+          onPlayStateChangeRef.current(false);
+        }
+        return;
+      }
+
+      // Returned to visible tab: check decoder health and re-sync current frame
+      tabResumedAtRef.current = performance.now();
+      playInFlightRef.current = false;
+      stallRecoveryAttemptsRef.current = 0;
+      seekingStartedAtRef.current = 0;
+      lastVideoAdvanceAtRef.current = performance.now();
+
+      if (video && playbackVideoUrlRef.current && trackVisibilityRef.current.footage) {
+        const target = getClipSourceTarget(virtualTimeRef.current);
+        if (target) {
+          if (video.error || video.readyState === 0) {
+            recoverVideoElement(target.sourceTime, isPlayingRef.current, true);
+          } else {
+            const maxSrc =
+              Number.isFinite(video.duration) && video.duration > 0
+                ? Math.max(0, video.duration - 0.02)
+                : target.sourceTime;
+            const clampedSrc = Math.max(0, Math.min(maxSrc, target.sourceTime));
+            if (Math.abs(video.currentTime - clampedSrc) > 0.05) {
+              try {
+                video.currentTime = clampedSrc;
+                lastSeekAttemptRef.current = performance.now();
+              } catch {
+                recoverVideoElement(clampedSrc, isPlayingRef.current, true);
+              }
+            }
+          }
+        }
+      }
+
+      if (bVid && bVid.error) {
+        try {
+          bVid.load();
+        } catch {
+          // Ignore
+        }
+      }
+      if (bgmEl && bgmEl.error) {
+        try {
+          bgmEl.load();
+        } catch {
+          // Ignore
+        }
+      }
+    };
+
+    const onPageShow = () => {
+      if (document.visibilityState === 'visible') {
+        onVisibilityChange();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, []);
+
   // Explicit imperative seek (runs when user scrubs timeline ruler, playhead, or clicks segment)
   useEffect(() => {
     if (!seekRequest) return;
@@ -628,11 +811,22 @@ export function PreviewMonitor({
     if (video && playbackVideoUrl) {
       if (clip && trackVisibilityRef.current.footage) {
         const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
-        const targetSourceTime = clip.source_start + Math.max(0, clamped - clip.timeline_start) * rate;
-        try {
-          video.currentTime = targetSourceTime;
-        } catch {
-          // Ignore if metadata not yet loaded
+        const rawSrc = clip.source_start + Math.max(0, clamped - clip.timeline_start) * rate;
+        const maxSrc =
+          Number.isFinite(video.duration) && video.duration > 0
+            ? Math.max(0, video.duration - 0.02)
+            : rawSrc;
+        const targetSourceTime = Math.max(0, Math.min(maxSrc, rawSrc));
+        if (video.error || video.readyState === 0) {
+          recoverVideoElement(targetSourceTime, isPlayingRef.current, true);
+        } else {
+          try {
+            video.currentTime = targetSourceTime;
+            lastSeekAttemptRef.current = performance.now();
+            seekingStartedAtRef.current = performance.now();
+          } catch {
+            // Ignore if metadata not yet loaded
+          }
         }
         video.muted = Boolean(clip.muted);
         if (video.readyState >= 1 && Math.abs(video.playbackRate - rate) > 0.01) {
@@ -642,8 +836,8 @@ export function PreviewMonitor({
             // Ignore unsupported playbackRate
           }
         }
-        if (isPlayingRef.current && video.paused && !video.ended) {
-          video.play().catch(() => {});
+        if (isPlayingRef.current && video.paused && !video.ended && !video.seeking) {
+          safePlayVideo(video);
         }
       } else if (!video.paused) {
         video.pause();
@@ -687,19 +881,49 @@ export function PreviewMonitor({
     const video = videoRef.current;
     if (!video || !playbackVideoUrl) return;
     if (isPlaying) {
-      const currentPlan = planRef.current;
-      const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
-      const clip = findFootageClipAtTime(clips, virtualTimeRef.current);
-      if (clip && tv.footage) {
-        lastPlayAttemptRef.current = performance.now();
+      const target = getClipSourceTarget(virtualTimeRef.current);
+      if (target && tv.footage) {
+        const { clip, rate, sourceTime } = target;
+        activeFootageClipIdRef.current = clip.clip_id;
         video.muted = Boolean(clip.muted);
-        video.play().catch((err: unknown) => {
-          const errName = err instanceof DOMException ? err.name : '';
-          if (errName === 'AbortError' || !isPlayingRef.current) return;
-          onPlayStateChangeRef.current(false);
-        });
+        video.volume = Math.max(0, Math.min(1, audioMixRef.current?.voiceVolume ?? 1));
+        stallRecoveryAttemptsRef.current = 0;
+        lastObservedVideoTimeRef.current = video.currentTime;
+        lastVideoAdvanceAtRef.current = performance.now();
+        seekingStartedAtRef.current = video.seeking ? performance.now() : 0;
+
+        if (video.error || video.readyState === 0) {
+          recoverVideoElement(sourceTime, true, true);
+          return;
+        }
+
+        if (video.readyState >= 1 && Math.abs(video.playbackRate - rate) > 0.01) {
+          try {
+            video.playbackRate = rate;
+          } catch {
+            // Ignore unsupported playbackRate
+          }
+        }
+
+        const maxSrc =
+          Number.isFinite(video.duration) && video.duration > 0
+            ? Math.max(0, video.duration - 0.02)
+            : sourceTime;
+        const clampedSrc = Math.max(0, Math.min(maxSrc, sourceTime));
+        if (Math.abs(video.currentTime - clampedSrc) > 0.25 && !video.seeking) {
+          try {
+            video.currentTime = clampedSrc;
+            lastSeekAttemptRef.current = performance.now();
+            seekingStartedAtRef.current = performance.now();
+          } catch {
+            // Ignore
+          }
+        }
+        safePlayVideo(video, { stopOnDenied: true });
       }
     } else {
+      pendingRecoverRef.current = null;
+      playInFlightRef.current = false;
       video.pause();
       triggeredSfxSegIdsRef.current.clear();
     }
@@ -779,7 +1003,11 @@ export function PreviewMonitor({
         const clip = findFootageClipAtTime(clips, t);
         if (clip) {
           const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
-          const expectedSrc = clip.source_start + Math.max(0, t - clip.timeline_start) * rate;
+          const rawExpectedSrc = clip.source_start + Math.max(0, t - clip.timeline_start) * rate;
+          const hasDuration = Number.isFinite(video.duration) && video.duration > 0;
+          const maxSrc = hasDuration ? Math.max(0, video.duration - 0.02) : rawExpectedSrc;
+          const expectedSrc = Math.max(0, Math.min(maxSrc, rawExpectedSrc));
+          const pastSourceEnd = hasDuration && rawExpectedSrc >= maxSrc;
           const switchedClip = activeFootageClipIdRef.current !== clip.clip_id;
           activeFootageClipIdRef.current = clip.clip_id;
 
@@ -794,24 +1022,84 @@ export function PreviewMonitor({
             }
           }
 
-          if (switchedClip || Math.abs(video.currentTime - expectedSrc) > 0.35) {
-            try {
-              video.currentTime = expectedSrc;
-            } catch {
-              // Ignore
+          if (video.seeking) {
+            if (seekingStartedAtRef.current === 0) {
+              seekingStartedAtRef.current = now;
+            } else if (now - seekingStartedAtRef.current > 1200 && stallRecoveryAttemptsRef.current < 2) {
+              stallRecoveryAttemptsRef.current += 1;
+              recoverVideoElement(expectedSrc, true, true);
             }
-          }
-
-          if (video.paused && !video.ended && video.readyState >= 2 && now - lastPlayAttemptRef.current > 180) {
-            lastPlayAttemptRef.current = now;
-            video.play().catch(() => {});
-          }
-
-          if (video.readyState >= 2 && !video.paused && !video.seeking && !switchedClip) {
-            const derivedT = clip.timeline_start + (video.currentTime - clip.source_start) / rate;
-            t = Math.abs(derivedT - t) < 0.3 ? derivedT : t + dt;
           } else {
+            seekingStartedAtRef.current = 0;
+          }
+
+          if (video.error) {
+            if (stallRecoveryAttemptsRef.current < 2 && now - lastSeekAttemptRef.current > 400) {
+              stallRecoveryAttemptsRef.current += 1;
+              recoverVideoElement(expectedSrc, true, true);
+            }
+          } else if (pastSourceEnd) {
+            // Reached end of underlying source file for this clip: continue timeline cleanly
             t += dt;
+          } else if (pendingRecoverRef.current) {
+            // Wait for recovery reload/seek to settle without re-triggering seek loops
+            if (now - lastSeekAttemptRef.current > 2000 && stallRecoveryAttemptsRef.current < 2) {
+              stallRecoveryAttemptsRef.current += 1;
+              recoverVideoElement(expectedSrc, true, true);
+            }
+          } else {
+            if (
+              !video.seeking &&
+              (switchedClip ||
+                (Math.abs(video.currentTime - expectedSrc) > 0.6 &&
+                  now - lastSeekAttemptRef.current > 450))
+            ) {
+              try {
+                lastSeekAttemptRef.current = now;
+                seekingStartedAtRef.current = now;
+                video.currentTime = expectedSrc;
+              } catch {
+                // Ignore
+              }
+            }
+
+            if (
+              video.paused &&
+              !video.ended &&
+              !video.seeking &&
+              video.readyState >= 1 &&
+              now - lastPlayAttemptRef.current > 500
+            ) {
+              safePlayVideo(video);
+            }
+
+            if (video.readyState >= 2 && !video.paused && !video.seeking && !switchedClip) {
+              // Track real decoder frame progress to catch Chromium silent background-tab stalls
+              if (Math.abs(video.currentTime - lastObservedVideoTimeRef.current) > 0.002) {
+                lastObservedVideoTimeRef.current = video.currentTime;
+                lastVideoAdvanceAtRef.current = now;
+                stallRecoveryAttemptsRef.current = 0;
+              } else {
+                const justResumed = now - tabResumedAtRef.current < 4000;
+                const stallThreshold = justResumed ? 650 : 1000;
+                if (
+                  lastVideoAdvanceAtRef.current > 0 &&
+                  now - lastVideoAdvanceAtRef.current > stallThreshold &&
+                  stallRecoveryAttemptsRef.current < 2
+                ) {
+                  stallRecoveryAttemptsRef.current += 1;
+                  recoverVideoElement(expectedSrc, true, true);
+                }
+              }
+
+              // Always follow the real hardware video clock so video & captions never fight/seek-loop
+              const derivedT = clip.timeline_start + (video.currentTime - clip.source_start) / rate;
+              if (Number.isFinite(derivedT) && Math.abs(derivedT - t) < 0.75) {
+                t = derivedT;
+              }
+            }
+            // Do NOT blindly run t += dt while video is seeking/buffering/stalled —
+            // that caused the infinite seek-loop / slideshow effect after tab switching!
           }
         } else {
           activeFootageClipIdRef.current = null;
@@ -1559,6 +1847,65 @@ export function PreviewMonitor({
                     if (!hasExplicitAspectMode && videoRotation === 0) {
                       setAspectMode(vid.videoHeight > vid.videoWidth ? '9:16' : '16:9');
                     }
+                  }
+                  vid.volume = Math.max(0, Math.min(1, audioMixRef.current?.voiceVolume ?? 1));
+                  const rec = pendingRecoverRef.current;
+                  if (rec) {
+                    const maxSrc =
+                      Number.isFinite(vid.duration) && vid.duration > 0
+                        ? Math.max(0, vid.duration - 0.02)
+                        : rec.sourceTime;
+                    const clampedSrc = Math.max(0, Math.min(maxSrc, rec.sourceTime));
+                    try {
+                      vid.currentTime = clampedSrc;
+                      lastSeekAttemptRef.current = performance.now();
+                      seekingStartedAtRef.current = performance.now();
+                    } catch {
+                      // Ignore
+                    }
+                  }
+                }}
+                onSeeked={(e) => {
+                  const vid = e.currentTarget;
+                  seekingStartedAtRef.current = 0;
+                  lastObservedVideoTimeRef.current = vid.currentTime;
+                  lastVideoAdvanceAtRef.current = performance.now();
+                  const rec = pendingRecoverRef.current;
+                  if (rec && Math.abs(vid.currentTime - rec.sourceTime) <= 0.5) {
+                    pendingRecoverRef.current = null;
+                    if (rec.resumePlay && isPlayingRef.current) {
+                      safePlayVideo(vid);
+                    }
+                  }
+                }}
+                onCanPlay={(e) => {
+                  const vid = e.currentTarget;
+                  const rec = pendingRecoverRef.current;
+                  if (rec) {
+                    if (vid.seeking) return;
+                    if (Math.abs(vid.currentTime - rec.sourceTime) > 0.35) {
+                      try {
+                        vid.currentTime = rec.sourceTime;
+                        lastSeekAttemptRef.current = performance.now();
+                        seekingStartedAtRef.current = performance.now();
+                        return;
+                      } catch {
+                        // Ignore
+                      }
+                    }
+                    pendingRecoverRef.current = null;
+                    if (rec.resumePlay && isPlayingRef.current) {
+                      safePlayVideo(vid);
+                    }
+                  } else if (isPlayingRef.current && vid.paused && !vid.ended && !vid.seeking) {
+                    safePlayVideo(vid);
+                  }
+                }}
+                onError={() => {
+                  const target = getClipSourceTarget(virtualTimeRef.current);
+                  if (target && stallRecoveryAttemptsRef.current < 2) {
+                    stallRecoveryAttemptsRef.current += 1;
+                    recoverVideoElement(target.sourceTime, isPlayingRef.current, true);
                   }
                 }}
                 onEnded={() => onPlayStateChangeRef.current(false)}
