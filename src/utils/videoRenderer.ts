@@ -1,4 +1,10 @@
-import type { AudioMixConfig, EditingPlan, EditSegment, TrackVisibilityMap } from '../types/editor';
+import type {
+  AudioMixConfig,
+  EditingPlan,
+  EditSegment,
+  TrackVisibilityMap,
+  VideoRotation,
+} from '../types/editor';
 import { DEFAULT_CAPTION_FONT_SCALE, DEFAULT_TRACK_VISIBILITY, STYLE_PRESETS } from '../types/editor';
 import { drawMotionGraphicBRoll, hasActiveMotionGraphic } from './brollMotionGraphics';
 import {
@@ -24,6 +30,7 @@ export interface RenderOptions {
   bgmUrl?: string | null;
   audioMix?: AudioMixConfig;
   aspectMode: '16:9' | '9:16';
+  videoRotation?: VideoRotation;
   sfxEnabled: boolean;
   trackVisibility?: TrackVisibilityMap;
   brollAssets: Record<number, BRollAsset>;
@@ -105,31 +112,41 @@ function drawCover(
   ctx: CanvasRenderingContext2D,
   source: HTMLVideoElement | HTMLImageElement,
   canvasW: number,
-  canvasH: number
+  canvasH: number,
+  rotationDeg: VideoRotation = 0
 ) {
   const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
   const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
   if (!srcW || !srcH) return;
 
-  const srcRatio = srcW / srcH;
-  const dstRatio = canvasW / canvasH;
+  const isQuarterTurn = rotationDeg === 90 || rotationDeg === 270;
+  const targetW = isQuarterTurn ? canvasH : canvasW;
+  const targetH = isQuarterTurn ? canvasW : canvasH;
 
-  let drawW = canvasW;
-  let drawH = canvasH;
-  let offsetX = 0;
-  let offsetY = 0;
+  const srcRatio = srcW / srcH;
+  const dstRatio = targetW / targetH;
+
+  let drawW = targetW;
+  let drawH = targetH;
 
   if (srcRatio > dstRatio) {
-    drawH = canvasH;
-    drawW = canvasH * srcRatio;
-    offsetX = (canvasW - drawW) / 2;
+    drawH = targetH;
+    drawW = targetH * srcRatio;
   } else {
-    drawW = canvasW;
-    drawH = canvasW / srcRatio;
-    offsetY = (canvasH - drawH) / 2;
+    drawW = targetW;
+    drawH = targetW / srcRatio;
   }
 
-  ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
+  if (rotationDeg === 0) {
+    ctx.drawImage(source, (canvasW - drawW) / 2, (canvasH - drawH) / 2, drawW, drawH);
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(canvasW / 2, canvasH / 2);
+  ctx.rotate((rotationDeg * Math.PI) / 180);
+  ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
 }
 
 function computeCameraTransform(
@@ -453,6 +470,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     bgmUrl,
     audioMix,
     aspectMode,
+    videoRotation,
     sfxEnabled,
     trackVisibility,
     brollAssets,
@@ -887,7 +905,9 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               if (cssColorFilter !== 'none') {
                 ctx.filter = cssColorFilter;
               }
-              drawCover(ctx, baseVisual, width, height);
+              const activeRotation: VideoRotation =
+                baseVisual === mainVideo ? videoRotation ?? plan.video_rotation ?? 0 : 0;
+              drawCover(ctx, baseVisual, width, height, activeRotation);
               ctx.filter = 'none';
             }
 

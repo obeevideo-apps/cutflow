@@ -18,8 +18,15 @@ import {
   X,
   Subtitles,
   Frame,
+  RotateCw,
 } from 'lucide-react';
-import type { AudioMixConfig, EditingPlan, EditSegment, TrackVisibilityMap } from '../types/editor';
+import type {
+  AudioMixConfig,
+  EditingPlan,
+  EditSegment,
+  TrackVisibilityMap,
+  VideoRotation,
+} from '../types/editor';
 import { DEFAULT_CAPTION_FONT_SCALE, DEFAULT_TRACK_VISIBILITY, STYLE_PRESETS } from '../types/editor';
 import {
   buildCssFilterString,
@@ -72,6 +79,11 @@ interface PreviewMonitorProps {
   onDownloadSrt: () => void;
   onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
   onDoubleClickBroll?: (segmentId: number) => void;
+  aspectMode?: '16:9' | '9:16';
+  onAspectModeChange?: (mode: '16:9' | '9:16') => void;
+  hasExplicitAspectMode?: boolean;
+  videoRotation?: VideoRotation;
+  onRotateVideo?: (nextRotation: VideoRotation, autoSwapAspect?: boolean) => void;
   compact?: boolean;
   fillHeight?: boolean;
 }
@@ -223,6 +235,11 @@ export function PreviewMonitor({
   onDownloadSrt,
   onProxyFileReady,
   onDoubleClickBroll,
+  aspectMode: controlledAspectMode,
+  onAspectModeChange,
+  hasExplicitAspectMode = false,
+  videoRotation: controlledVideoRotation,
+  onRotateVideo,
   compact = false,
   fillHeight = false,
 }: PreviewMonitorProps) {
@@ -269,9 +286,35 @@ export function PreviewMonitor({
   const abortRenderRef = useRef<AbortController | null>(null);
   const abortProxyRef = useRef<AbortController | null>(null);
 
-  const [aspectMode, setAspectMode] = useState<'16:9' | '9:16'>('16:9');
+  const [internalAspectMode, setInternalAspectMode] = useState<'16:9' | '9:16'>('16:9');
+  const aspectMode = controlledAspectMode ?? internalAspectMode;
+  const setAspectMode = (next: '16:9' | '9:16') => {
+    if (onAspectModeChange) {
+      onAspectModeChange(next);
+    } else {
+      setInternalAspectMode(next);
+    }
+  };
   const aspectModeRef = useRef<'16:9' | '9:16'>(aspectMode);
   aspectModeRef.current = aspectMode;
+
+  const [internalRotation, setInternalRotation] = useState<VideoRotation>(0);
+  const videoRotation: VideoRotation =
+    controlledVideoRotation ?? plan?.video_rotation ?? internalRotation;
+  const isQuarterTurn = videoRotation === 90 || videoRotation === 270;
+  const handleRotate90 = () => {
+    const nextRotation = (((videoRotation + 90) % 360) as VideoRotation);
+    if (onRotateVideo) {
+      onRotateVideo(nextRotation, true);
+    } else {
+      setInternalRotation(nextRotation);
+      const prevQuarter = videoRotation === 90 || videoRotation === 270;
+      const nextQuarter = nextRotation === 90 || nextRotation === 270;
+      if (prevQuarter !== nextQuarter) {
+        setAspectMode(aspectMode === '16:9' ? '9:16' : '16:9');
+      }
+    }
+  };
   const [sfxEnabled, setSfxEnabled] = useState(true);
   sfxEnabledRef.current = sfxEnabled;
   const [showBrollPreview, setShowBrollPreview] = useState(true);
@@ -977,6 +1020,7 @@ export function PreviewMonitor({
         bgmUrl,
         audioMix,
         aspectMode,
+        videoRotation,
         sfxEnabled,
         trackVisibility: tv,
         brollAssets,
@@ -1199,6 +1243,22 @@ export function PreviewMonitor({
               <span>9:16</span>
             </button>
           </div>
+
+          {/* Rotate Footage Button (0° -> 90° -> 180° -> 270°) */}
+          <button
+            type="button"
+            onClick={handleRotate90}
+            disabled={isRendering}
+            title={`Putar video 90° searah jarum jam (saat ini ${videoRotation}°) — otomatis menyesuaikan rasio 16:9 ↔ 9:16`}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-45 ${
+              videoRotation !== 0
+                ? 'border-[#EA580C]/70 bg-[#EA580C]/15 text-[#FDBA74] hover:bg-[#EA580C]/25'
+                : 'border-[#1F2735] bg-[#0B0E14] text-[#94A3B8] hover:border-[#475569] hover:text-white'
+            }`}
+          >
+            <RotateCw className="w-3 h-3" />
+            <span>{videoRotation === 0 ? 'Rotate' : `${videoRotation}°`}</span>
+          </button>
 
           {/* Compact Preview Quality Dropdown (Asli | 360p Ringan | 540p) */}
           {videoUrl && (
@@ -1479,7 +1539,7 @@ export function PreviewMonitor({
           }`}
         >
           {/* Stable GPU-accelerated Motion Layer — NEVER keyed by segment_id so <video> never remounts! */}
-          <div ref={motionLayerRef} className="w-full h-full gpu-video-layer">
+          <div ref={motionLayerRef} className="relative w-full h-full gpu-video-layer [container-type:size]">
             {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" />}
             {playbackVideoUrl && (
               <video
@@ -1496,11 +1556,31 @@ export function PreviewMonitor({
                   }
                   if (vid.videoWidth && vid.videoHeight && !useProxy) {
                     setVideoRes({ w: vid.videoWidth, h: vid.videoHeight });
-                    setAspectMode(vid.videoHeight > vid.videoWidth ? '9:16' : '16:9');
+                    if (!hasExplicitAspectMode && videoRotation === 0) {
+                      setAspectMode(vid.videoHeight > vid.videoWidth ? '9:16' : '16:9');
+                    }
                   }
                 }}
                 onEnded={() => onPlayStateChangeRef.current(false)}
-                style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
+                style={{
+                  ...(cssColorFilter !== 'none' ? { filter: cssColorFilter } : {}),
+                  ...(videoRotation === 0
+                    ? {}
+                    : isQuarterTurn
+                    ? {
+                        position: 'absolute',
+                        left: '50%',
+                        top: '50%',
+                        width: '100cqh',
+                        height: '100cqw',
+                        maxWidth: 'none',
+                        maxHeight: 'none',
+                        transform: `translate(-50%, -50%) rotate(${videoRotation}deg)`,
+                      }
+                    : {
+                        transform: `rotate(${videoRotation}deg)`,
+                      }),
+                }}
                 className="w-full h-full object-cover"
               />
             )}

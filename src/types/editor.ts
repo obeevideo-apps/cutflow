@@ -398,6 +398,8 @@ export const STYLE_THEME_PACKS: StyleThemePack[] = [
   },
 ];
 
+export type VideoRotation = 0 | 90 | 180 | 270;
+
 export interface EditingPlan {
   selected_style: string;
   video_summary: string;
@@ -407,6 +409,8 @@ export interface EditingPlan {
   video_clips?: VideoClip[];
   color_filter?: ColorFilterConfig;
   audio_mix?: AudioMixConfig;
+  video_rotation?: VideoRotation;
+  aspect_mode?: '16:9' | '9:16';
 }
 
 export interface StylePreset {

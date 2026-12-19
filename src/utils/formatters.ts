@@ -678,6 +678,16 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
     video_clips: normalizedClips,
     color_filter: parsed.color_filter,
     audio_mix: parsed.audio_mix,
+    video_rotation:
+      parsed.video_rotation === 90 ||
+      parsed.video_rotation === 180 ||
+      parsed.video_rotation === 270
+        ? parsed.video_rotation
+        : 0,
+    aspect_mode:
+      parsed.aspect_mode === '16:9' || parsed.aspect_mode === '9:16'
+        ? parsed.aspect_mode
+        : undefined,
   };
 
   return {

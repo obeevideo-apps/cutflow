@@ -27,6 +27,7 @@ import {
   type TrackVisibilityMap,
   type TransitionType,
   type VideoClip,
+  type VideoRotation,
 } from './types/editor';
 import { StudioSidebar, type InputMode } from './components/StudioSidebar';
 import { PreviewMonitor, type SeekRequest } from './components/PreviewMonitor';
@@ -61,6 +62,17 @@ import {
   generateMarkerJson,
   generatePremiereXml,
 } from './utils/projectExporter';
+import {
+  BGM_AUDIO_KEY,
+  brollMediaKey,
+  clearAllMediaFiles,
+  deleteMediaFile,
+  loadAllBrollFiles,
+  loadMediaFile,
+  MAIN_VIDEO_KEY,
+  replaceAllBrollFiles,
+  saveMediaFile,
+} from './utils/mediaStorage';
 
 type WorkspaceTab = 'studio' | 'timeline' | 'json';
 type WorkspaceLayoutPreset = 'default' | 'vertical';
@@ -85,6 +97,9 @@ const DEFAULT_PANE_SIZES: PaneSizes = {
 
 interface StoredDraft {
   plan?: EditingPlan | null;
+  activeTab?: WorkspaceTab;
+  aspectMode?: '16:9' | '9:16';
+  videoRotation?: VideoRotation;
   selectedStyle?: string;
   transcript?: string;
   visualContext?: string;
@@ -134,8 +149,21 @@ function loadSavedDraft(): StoredDraft {
 export default function App() {
   const initialDraft = useMemo(() => loadSavedDraft(), []);
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('studio');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
+    initialDraft.activeTab === 'timeline' || initialDraft.activeTab === 'json'
+      ? initialDraft.activeTab
+      : 'studio'
+  );
   const [inputMode, setInputMode] = useState<InputMode>('video');
+  const [aspectMode, setAspectMode] = useState<'16:9' | '9:16'>(
+    () => initialDraft.aspectMode ?? initialDraft.plan?.aspect_mode ?? '16:9'
+  );
+  const [hasExplicitAspectMode, setHasExplicitAspectMode] = useState<boolean>(
+    () => Boolean(initialDraft.aspectMode || initialDraft.plan?.aspect_mode)
+  );
+  const [videoRotation, setVideoRotation] = useState<VideoRotation>(
+    () => initialDraft.videoRotation ?? initialDraft.plan?.video_rotation ?? 0
+  );
 
   // Video upload state
   const [videoFile, setVideoFile] = useState<File | null>(null);
@@ -409,55 +437,163 @@ export default function App() {
     [syncHistoryCounts]
   );
 
+  const latestDraftRef = useRef<Omit<StoredDraft, 'savedAt'>>({
+    plan,
+    activeTab,
+    aspectMode,
+    videoRotation,
+    selectedStyle,
+    transcript,
+    visualContext,
+    targetDuration,
+    directorNotes,
+    selectedSegmentId,
+    selectedClipId,
+    audioMix,
+    trackVisibility,
+  });
+  latestDraftRef.current = {
+    plan,
+    activeTab,
+    aspectMode,
+    videoRotation,
+    selectedStyle,
+    transcript,
+    visualContext,
+    targetDuration,
+    directorNotes,
+    selectedSegmentId,
+    selectedClipId,
+    audioMix: {
+      voiceVolume: audioMix.voiceVolume,
+      bgmVolume: audioMix.bgmVolume,
+      sfxVolume: audioMix.sfxVolume,
+      autoDucking: audioMix.autoDucking,
+      bgmTiming: audioMix.bgmTiming,
+      bgmName: audioMix.bgmName,
+    },
+    trackVisibility,
+  };
+
+  const writeDraftSnapshotSync = useCallback((): Date | null => {
+    try {
+      const now = new Date();
+      const snap = latestDraftRef.current;
+      const payload: StoredDraft = {
+        ...snap,
+        selectedSegmentId: selectedSegmentIdRef.current,
+        selectedClipId: selectedClipIdRef.current,
+        savedAt: now.toISOString(),
+      };
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      return now;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const saveDraftNow = useCallback(
     (showFeedback = false) => {
-      try {
-        const now = new Date();
-        const payload: StoredDraft = {
-          plan,
-          selectedStyle,
-          transcript,
-          visualContext,
-          targetDuration,
-          directorNotes,
-          selectedSegmentId: selectedSegmentIdRef.current,
-          selectedClipId: selectedClipIdRef.current,
-          audioMix: {
-            voiceVolume: audioMix.voiceVolume,
-            bgmVolume: audioMix.bgmVolume,
-            sfxVolume: audioMix.sfxVolume,
-            autoDucking: audioMix.autoDucking,
-            bgmTiming: audioMix.bgmTiming,
-          },
-          trackVisibility,
-          savedAt: now.toISOString(),
-        };
-        window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-        const nextClock = formatClockTime(now);
-        setLastSavedAt((prev) => (prev === nextClock ? prev : nextClock));
-        if (showFeedback) {
-          setJustSaved(true);
-          if (saveFeedbackTimerRef.current !== null) {
-            window.clearTimeout(saveFeedbackTimerRef.current);
-          }
-          saveFeedbackTimerRef.current = window.setTimeout(() => {
-            setJustSaved(false);
-          }, 2200);
+      const now = writeDraftSnapshotSync();
+      if (!now) return;
+      const nextClock = formatClockTime(now);
+      setLastSavedAt((prev) => (prev === nextClock ? prev : nextClock));
+      if (showFeedback) {
+        setJustSaved(true);
+        if (saveFeedbackTimerRef.current !== null) {
+          window.clearTimeout(saveFeedbackTimerRef.current);
         }
-      } catch {
-        // Ignore storage quota errors
+        saveFeedbackTimerRef.current = window.setTimeout(() => {
+          setJustSaved(false);
+        }, 2200);
       }
     },
-    [plan, selectedStyle, transcript, visualContext, targetDuration, directorNotes, audioMix, trackVisibility]
+    [writeDraftSnapshotSync]
   );
 
-  // Persist editing plan and brief draft locally (debounced so playback transitions stay 60fps)
+  // Persist editing plan and brief draft locally (fast debounce so rapid edits are captured immediately)
   useEffect(() => {
     const timer = window.setTimeout(() => {
       saveDraftNow(false);
-    }, 500);
+    }, 120);
     return () => window.clearTimeout(timer);
-  }, [saveDraftNow]);
+  }, [
+    plan,
+    activeTab,
+    aspectMode,
+    videoRotation,
+    selectedStyle,
+    transcript,
+    visualContext,
+    targetDuration,
+    directorNotes,
+    selectedSegmentId,
+    selectedClipId,
+    audioMix,
+    trackVisibility,
+    saveDraftNow,
+  ]);
+
+  // Guarantee synchronous flush on hard refresh / tab close / hide so the very last edit is never lost
+  useEffect(() => {
+    const flushNow = () => {
+      writeDraftSnapshotSync();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [writeDraftSnapshotSync]);
+
+  // Restore persisted video footage, BGM, and attached B-Roll files from IndexedDB after hard refresh
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [restoredVideo, restoredBgm, restoredBrolls] = await Promise.all([
+        loadMediaFile(MAIN_VIDEO_KEY),
+        loadMediaFile(BGM_AUDIO_KEY),
+        loadAllBrollFiles(),
+      ]);
+      if (cancelled) return;
+      if (restoredVideo) {
+        setVideoFile((prev) => prev ?? restoredVideo);
+      }
+      if (restoredBgm) {
+        setBgmFile((prev) => prev ?? restoredBgm);
+        setAudioMix((prev) =>
+          prev.bgmName ? prev : { ...prev, bgmName: restoredBgm.name }
+        );
+      }
+      const brollEntries = Object.entries(restoredBrolls);
+      if (brollEntries.length > 0) {
+        setBrollAssets((prev) => {
+          const next = { ...prev };
+          brollEntries.forEach(([segIdStr, file]) => {
+            const segId = Number(segIdStr);
+            if (!next[segId]) {
+              const kind = file.type.startsWith('image/') ? 'image' : 'video';
+              next[segId] = {
+                file,
+                url: URL.createObjectURL(file),
+                kind,
+              };
+            }
+          });
+          return next;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1221,10 +1357,12 @@ export default function App() {
   const remapBrollAssetsByOldIds = (oldIdsInNewOrder: Array<number | null>) => {
     setBrollAssets((prev) => {
       const next: Record<number, BRollAsset> = {};
+      const nextFiles: Record<number, File> = {};
       const keptOldIds = new Set<number>();
       oldIdsInNewOrder.forEach((oldId, idx) => {
         if (oldId !== null && prev[oldId]) {
           next[idx + 1] = prev[oldId];
+          nextFiles[idx + 1] = prev[oldId].file;
           keptOldIds.add(oldId);
         }
       });
@@ -1233,6 +1371,7 @@ export default function App() {
           URL.revokeObjectURL(asset.url);
         }
       });
+      void replaceAllBrollFiles(nextFiles);
       return next;
     });
   };
@@ -1958,7 +2097,52 @@ export default function App() {
       ...prev,
       bgmName: file ? file.name : undefined,
     }));
+    if (file) {
+      void saveMediaFile(BGM_AUDIO_KEY, file);
+    } else {
+      void deleteMediaFile(BGM_AUDIO_KEY);
+    }
   }, []);
+
+  const handleAspectModeChange = useCallback(
+    (nextMode: '16:9' | '9:16') => {
+      setAspectMode(nextMode);
+      setHasExplicitAspectMode(true);
+      if (planRef.current) {
+        commitPlan((prev) => ({ ...prev, aspect_mode: nextMode }), false);
+      }
+    },
+    [commitPlan]
+  );
+
+  const handleRotateVideo = useCallback(
+    (nextRotation: VideoRotation, autoSwapAspect = true) => {
+      const prevQuarter = videoRotation === 90 || videoRotation === 270;
+      const nextQuarter = nextRotation === 90 || nextRotation === 270;
+      const nextAspect: '16:9' | '9:16' =
+        autoSwapAspect && prevQuarter !== nextQuarter
+          ? aspectMode === '16:9'
+            ? '9:16'
+            : '16:9'
+          : aspectMode;
+      setVideoRotation(nextRotation);
+      if (autoSwapAspect && prevQuarter !== nextQuarter) {
+        setAspectMode(nextAspect);
+        setHasExplicitAspectMode(true);
+      }
+      if (planRef.current) {
+        commitPlan(
+          (prev) => ({
+            ...prev,
+            video_rotation: nextRotation,
+            aspect_mode: nextAspect,
+          }),
+          true
+        );
+      }
+    },
+    [aspectMode, commitPlan, videoRotation]
+  );
 
   const handleApplyCaptionPositionToAll = (position: CaptionPosition) => {
     commitPlan((prev) => ({
@@ -2262,6 +2446,14 @@ export default function App() {
     setSelectedSegmentId(firstId);
     setSelectedClipId(importedPlan.video_clips?.[0]?.clip_id ?? 1);
     setSelectedTimelineItems([]);
+    if (importedPlan.aspect_mode) {
+      setAspectMode(importedPlan.aspect_mode);
+      setHasExplicitAspectMode(true);
+    }
+    if (typeof importedPlan.video_rotation === 'number') {
+      setVideoRotation(importedPlan.video_rotation);
+    }
+    void replaceAllBrollFiles({});
     setAudioMix((prev) => ({
       ...prev,
       bgmTiming: importedPlan.audio_mix?.bgmTiming,
@@ -2289,6 +2481,10 @@ export default function App() {
     });
     setBrollAssets({});
     setBgmFile(null);
+    setVideoFile(null);
+    setVideoRotation(0);
+    setAspectMode('16:9');
+    setHasExplicitAspectMode(false);
     setAudioMix((prev) => ({ ...prev, bgmName: undefined, bgmTiming: undefined }));
     clearHistory();
     setPlan(null);
@@ -2303,6 +2499,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    void clearAllMediaFiles();
   };
 
   // Studio keyboard shortcuts: Ctrl/Cmd+S (Save), Space (Play/Pause), ArrowLeft/Right (Step), Ctrl/Cmd+Z/Y (Undo/Redo)
@@ -2478,6 +2675,9 @@ export default function App() {
           url: URL.createObjectURL(file),
           kind,
         };
+        void saveMediaFile(brollMediaKey(segmentId), file);
+      } else {
+        void deleteMediaFile(brollMediaKey(segmentId));
       }
       return next;
     });
@@ -2565,6 +2765,13 @@ export default function App() {
         setExtractedFootageCaptions(null);
         setErrorMsg(null);
         setIsPlaying(false);
+        if (file) {
+          setVideoRotation(0);
+          setHasExplicitAspectMode(false);
+          void saveMediaFile(MAIN_VIDEO_KEY, file);
+        } else {
+          void deleteMediaFile(MAIN_VIDEO_KEY);
+        }
         handleRequestSeek(0);
       }}
       transcript={transcript}
@@ -2619,6 +2826,11 @@ export default function App() {
       onDownloadSrt={handleDownloadSrt}
       onProxyFileReady={handleProxyFileReady}
       onDoubleClickBroll={handleDoubleClickBroll}
+      aspectMode={aspectMode}
+      onAspectModeChange={handleAspectModeChange}
+      hasExplicitAspectMode={hasExplicitAspectMode}
+      videoRotation={videoRotation}
+      onRotateVideo={handleRotateVideo}
       trackVisibility={trackVisibility}
       compact={compactMode}
       fillHeight={fillHeightMode}
@@ -2953,6 +3165,11 @@ export default function App() {
                 brollAssets={brollAssets}
                 onDownloadSrt={handleDownloadSrt}
                 onProxyFileReady={handleProxyFileReady}
+                aspectMode={aspectMode}
+                onAspectModeChange={handleAspectModeChange}
+                hasExplicitAspectMode={hasExplicitAspectMode}
+                videoRotation={videoRotation}
+                onRotateVideo={handleRotateVideo}
               />
 
               <div className="p-4 sm:p-6 max-w-4xl">
