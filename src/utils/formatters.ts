@@ -31,6 +31,73 @@ export function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
+function normalizeHighlightToken(word: string): string {
+  return word.toLowerCase().replace(/[^a-z0-9\u00C0-\u024F]/gi, '');
+}
+
+/**
+ * Returns indices of words in `words` that should be highlighted.
+ * Supports:
+ * - Single word: "PENTING"
+ * - Multi-word phrases: "POIN PENTING"
+ * - Comma-separated multiple words/phrases: "POIN, INI" or "POIN PENTING, BARU"
+ * - Non-adjacent space-separated words fallback: "POIN INI" in "POIN PENTING INI"
+ */
+export function getHighlightedWordIndices(words: string[], highlightQuery: string): Set<number> {
+  const result = new Set<number>();
+  if (!words.length || !highlightQuery || !highlightQuery.trim()) return result;
+
+  const normWords = words.map(normalizeHighlightToken);
+  const rawClauses = highlightQuery
+    .split(/[,;\n|]+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  for (const clause of rawClauses) {
+    const clauseTokens = clause
+      .split(/\s+/)
+      .map(normalizeHighlightToken)
+      .filter(Boolean);
+    if (clauseTokens.length === 0) continue;
+
+    if (clauseTokens.length === 1) {
+      const target = clauseTokens[0];
+      normWords.forEach((w, idx) => {
+        if (w && w === target) result.add(idx);
+      });
+      continue;
+    }
+
+    // Try exact consecutive phrase match first
+    let foundPhrase = false;
+    for (let i = 0; i <= normWords.length - clauseTokens.length; i++) {
+      let allMatch = true;
+      for (let j = 0; j < clauseTokens.length; j++) {
+        if (normWords[i + j] !== clauseTokens[j]) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        foundPhrase = true;
+        for (let j = 0; j < clauseTokens.length; j++) {
+          result.add(i + j);
+        }
+      }
+    }
+
+    // If phrase wasn't contiguous, match each listed word individually
+    if (!foundPhrase) {
+      const tokenSet = new Set(clauseTokens);
+      normWords.forEach((w, idx) => {
+        if (w && tokenSet.has(w)) result.add(idx);
+      });
+    }
+  }
+
+  return result;
+}
+
 export function serializePureJson(plan: EditingPlan, minified = false): string {
   return minified ? JSON.stringify(plan) : JSON.stringify(plan, null, 2);
 }

@@ -14,6 +14,7 @@ import {
   Undo2,
   Redo2,
   ZoomIn,
+  ZoomOut,
   Music,
   Palette,
   SlidersHorizontal,
@@ -316,8 +317,13 @@ export function TimelineWorkbench({
   const bgmInputRef = useRef<HTMLInputElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
   const tracksLaneRef = useRef<HTMLDivElement | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const suppressClickUntilRef = useRef<number>(0);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
+  const timelineZoomRef = useRef<number>(timelineZoom);
+  timelineZoomRef.current = timelineZoom;
+  const MIN_TIMELINE_ZOOM = 0.5;
+  const MAX_TIMELINE_ZOOM = 12;
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
   const [detailSubTab, setDetailSubTab] = useState<'footage' | 'caption' | 'motion' | 'broll' | 'sfx'>('caption');
   const [dragOverSegId, setDragOverSegId] = useState<number | null>(null);
@@ -388,6 +394,118 @@ export function TimelineWorkbench({
   const showTracks = section === 'all' || section === 'tracks';
   const showInspector = section === 'all' || section === 'inspector';
   const isDetailPane = section === 'inspector';
+
+  const applyZoomAnchored = useCallback((rawNextZoom: number, clientX?: number) => {
+    const clamped = Math.max(
+      MIN_TIMELINE_ZOOM,
+      Math.min(MAX_TIMELINE_ZOOM, Math.round(rawNextZoom * 100) / 100)
+    );
+    const scrollEl = timelineScrollRef.current;
+    const laneEl = tracksLaneRef.current;
+
+    if (!scrollEl || !laneEl) {
+      timelineZoomRef.current = clamped;
+      setTimelineZoom(clamped);
+      return;
+    }
+
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const laneRect = laneEl.getBoundingClientRect();
+    if (laneRect.width <= 0) {
+      timelineZoomRef.current = clamped;
+      setTimelineZoom(clamped);
+      return;
+    }
+
+    let anchorX: number;
+    if (typeof clientX === 'number' && Number.isFinite(clientX)) {
+      anchorX = clientX;
+    } else {
+      const playheadRect = playheadRef.current?.getBoundingClientRect();
+      if (
+        playheadRect &&
+        playheadRect.left >= scrollRect.left &&
+        playheadRect.left <= scrollRect.right
+      ) {
+        anchorX = playheadRect.left;
+      } else {
+        anchorX = scrollRect.left + scrollRect.width / 2;
+      }
+    }
+
+    const frac = Math.max(0, Math.min(1, (anchorX - laneRect.left) / laneRect.width));
+    const prevZoom = timelineZoomRef.current;
+    if (Math.abs(clamped - prevZoom) < 0.001) return;
+
+    timelineZoomRef.current = clamped;
+    setTimelineZoom(clamped);
+
+    requestAnimationFrame(() => {
+      const nextScrollEl = timelineScrollRef.current;
+      const nextLaneEl = tracksLaneRef.current;
+      if (!nextScrollEl || !nextLaneEl) return;
+      const nextLaneRect = nextLaneEl.getBoundingClientRect();
+      const currentAnchorX = nextLaneRect.left + frac * nextLaneRect.width;
+      nextScrollEl.scrollLeft += currentAnchorX - anchorX;
+    });
+  }, []);
+
+  useEffect(() => {
+    const scrollEl = timelineScrollRef.current;
+    if (!scrollEl || !showTracks) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : e.deltaY > 0 ? 1 / 1.15 : 1;
+        if (factor === 1) return;
+        applyZoomAnchored(timelineZoomRef.current * factor, e.clientX);
+        return;
+      }
+      if (e.shiftKey && Math.abs(e.deltaY) > 0 && Math.abs(e.deltaX) === 0) {
+        e.preventDefault();
+        scrollEl.scrollLeft += e.deltaY;
+      }
+    };
+
+    scrollEl.addEventListener('wheel', handleWheel, { passive: false });
+    return () => scrollEl.removeEventListener('wheel', handleWheel);
+  }, [applyZoomAnchored, showTracks]);
+
+  useEffect(() => {
+    if (!showTracks) return;
+    const handleZoomKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key === '=' || e.key === '+' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        applyZoomAnchored(timelineZoomRef.current * 1.25);
+        return;
+      }
+      if (mod && (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        applyZoomAnchored(timelineZoomRef.current / 1.25);
+        return;
+      }
+      if (e.shiftKey && !mod && !e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        applyZoomAnchored(1);
+      }
+    };
+
+    window.addEventListener('keydown', handleZoomKey);
+    return () => window.removeEventListener('keydown', handleZoomKey);
+  }, [applyZoomAnchored, showTracks]);
 
   useEffect(() => {
     if (
@@ -1362,27 +1480,37 @@ export function TimelineWorkbench({
                 );
               })()
             )}
-            <div className="flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8]">
-              <ZoomIn className="w-3 h-3 text-[#64748B]" />
-              <select
-                aria-label="Zoom timeline"
-                value={timelineZoom}
-                onChange={(e) => setTimelineZoom(Number(e.target.value))}
-                className="bg-transparent text-[11px] font-mono text-white focus:outline-none cursor-pointer"
+            <div
+              className="flex items-center rounded border border-[#242E3F] bg-[#11161F] text-[11px] text-[#94A3B8] overflow-hidden"
+              title="Zoom horizontal (ala CapCut): Ctrl/Cmd+Scroll atau Alt+Scroll untuk zoom · Shift+Scroll untuk geser · Ctrl+/- · Shift+Z untuk fit 1x"
+            >
+              <button
+                type="button"
+                aria-label="Perkecil timeline"
+                disabled={timelineZoom <= MIN_TIMELINE_ZOOM}
+                onClick={() => applyZoomAnchored(timelineZoomRef.current / 1.25)}
+                className="px-1.5 py-1 hover:bg-[#1B2433] hover:text-white disabled:opacity-35 transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
-                <option value={1} className="bg-[#11161F]">
-                  1x
-                </option>
-                <option value={1.5} className="bg-[#11161F]">
-                  1.5x
-                </option>
-                <option value={2} className="bg-[#11161F]">
-                  2x
-                </option>
-                <option value={3} className="bg-[#11161F]">
-                  3x
-                </option>
-              </select>
+                <ZoomOut className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                aria-label="Reset zoom timeline ke 1x"
+                onClick={() => applyZoomAnchored(1)}
+                title="Klik untuk reset/fit ke 1x (Shift+Z)"
+                className="min-w-[40px] px-1 py-1 text-center font-mono text-[11px] text-white hover:bg-[#1B2433] transition-colors cursor-pointer"
+              >
+                {Number.isInteger(timelineZoom) ? `${timelineZoom}` : timelineZoom.toFixed(1)}x
+              </button>
+              <button
+                type="button"
+                aria-label="Perbesar timeline"
+                disabled={timelineZoom >= MAX_TIMELINE_ZOOM}
+                onClick={() => applyZoomAnchored(timelineZoomRef.current * 1.25)}
+                className="px-1.5 py-1 hover:bg-[#1B2433] hover:text-white disabled:opacity-35 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ZoomIn className="w-3 h-3" />
+              </button>
             </div>
             {hiddenTrackCount > 0 && onShowAllTracks && (
               <button
@@ -1410,8 +1538,13 @@ export function TimelineWorkbench({
           </div>
         </div>
 
-        <div className="overflow-auto flex-1 min-h-0 w-full px-3.5 sm:px-5 py-2">
-          <div style={{ minWidth: `${Math.round(740 * timelineZoom)}px` }}>
+        <div ref={timelineScrollRef} className="overflow-auto flex-1 min-h-0 w-full px-3.5 sm:px-5 py-2">
+          <div
+            style={{
+              width: `${Math.max(50, Math.round(timelineZoom * 100))}%`,
+              minWidth: timelineZoom >= 1 ? `${Math.round(740 * timelineZoom)}px` : undefined,
+            }}
+          >
           {/* Track Ruler + Playhead Container */}
           <div className="grid grid-cols-[118px_1fr] sm:grid-cols-[144px_1fr] gap-2 sm:gap-2.5 items-stretch">
             {/* Track Labels Column (sticky left so track names + CapCut eye toggles stay visible) */}
@@ -3313,17 +3446,22 @@ export function TimelineWorkbench({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-[#94A3B8] mb-1">Kata Sorotan</label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] text-[#94A3B8]">Kata Sorotan</label>
+                    <span className="text-[10px] text-[#64748B]">Bisa &gt;1 kata / pisah koma</span>
+                  </div>
                   <input
                     type="text"
                     value={selectedSegment.caption.highlight_word}
+                    placeholder="contoh: POIN PENTING atau kata1, kata2"
+                    title="Mendukung satu kata, beberapa kata/frasa, atau dipisahkan koma (misal: POIN, INI)"
                     onChange={(e) =>
                       onUpdateSegment(selectedSegment.segment_id, (seg) => ({
                         ...seg,
                         caption: { ...seg.caption, highlight_word: e.target.value },
                       }))
                     }
-                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                    className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-white placeholder:text-[#475569] focus:outline-none focus:border-[#EA580C]"
                   />
                 </div>
 

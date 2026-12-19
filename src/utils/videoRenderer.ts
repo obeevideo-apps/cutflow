@@ -14,6 +14,7 @@ import {
   findActiveTrackSegmentAtTime,
   findFootageClipAtTime,
   getEffectiveVideoClips,
+  getHighlightedWordIndices,
   resolveGlobalTrackRange,
 } from './formatters';
 import { triggerSfxOnNode } from './sfxEngine';
@@ -264,7 +265,7 @@ function drawDynamicCaption(
   if (rawWords.length === 0) return;
 
   const displayWords = rawWords.map((w) => (isUppercase ? w.toUpperCase() : w));
-  const hlNorm = seg.caption.highlight_word.toLowerCase().replace(/[^a-z0-9]/gi, '');
+  const highlightedIndices = getHighlightedWordIndices(displayWords, seg.caption.highlight_word || '');
 
   // Entry animation progress (first 0.22s)
   const animT = Math.min(1, Math.max(0, segElapsed / 0.22));
@@ -396,6 +397,7 @@ function drawDynamicCaption(
     ctx.restore();
   }
 
+  let flatWordIdx = 0;
   lines.forEach((lineWords, lineIdx) => {
     const y = (lineIdx - (lines.length - 1) / 2) * lineHeight;
     const widths = lineWords.map((w) => ctx.measureText(w).width);
@@ -404,8 +406,8 @@ function drawDynamicCaption(
     let cursorX = -totalLineW / 2;
 
     lineWords.forEach((word, wordIdx) => {
-      const clean = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
-      const isHighlight = Boolean(hlNorm && clean === hlNorm);
+      const isHighlight = highlightedIndices.has(flatWordIdx);
+      flatWordIdx += 1;
       const wordW = widths[wordIdx];
 
       ctx.save();

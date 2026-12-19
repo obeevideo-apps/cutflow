@@ -38,6 +38,7 @@ import {
   formatFileSize,
   formatTimecode,
   getEffectiveVideoClips,
+  getHighlightedWordIndices,
   resolveGlobalTrackRange,
 } from '../utils/formatters';
 import { playSfxCue } from '../utils/sfxEngine';
@@ -1091,7 +1092,7 @@ export function PreviewMonitor({
 
   const renderStyledCaption = (seg: EditSegment) => {
     const words = (seg.caption?.text || '').split(/\s+/).filter(Boolean);
-    const hl = (seg.caption?.highlight_word || '').toLowerCase().replace(/[^a-z0-9]/gi, '');
+    const highlightedIndices = getHighlightedWordIndices(words, seg.caption?.highlight_word || '');
     const animClass = `caption-${seg.caption?.animation || 'pop_scale'}`;
     const boxStyle = seg.caption?.box_style || 'none';
     const fontScale = Math.min(
@@ -1158,8 +1159,7 @@ export function PreviewMonitor({
           }}
         >
           {words.map((word, idx) => {
-            const cleanWord = word.toLowerCase().replace(/[^a-z0-9]/gi, '');
-            const isMatch = hl && cleanWord === hl;
+            const isMatch = highlightedIndices.has(idx);
             const matchColor =
               boxStyle === 'accent_box'
                 ? '#FEF08A'
