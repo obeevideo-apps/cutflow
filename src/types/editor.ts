@@ -177,6 +177,15 @@ export interface TrackTimingWindow {
   timeline_start_sec?: number;
 }
 
+export type SpeedCurvePreset =
+  | 'normal'
+  | 'montage'
+  | 'hero'
+  | 'bullet'
+  | 'jump_cut'
+  | 'flash_in'
+  | 'flash_out';
+
 export interface VideoClip {
   clip_id: number;
   timeline_start: number;
@@ -184,6 +193,8 @@ export interface VideoClip {
   source_start: number;
   source_end: number;
   playback_rate?: number;
+  speed_curve?: SpeedCurvePreset;
+  preserve_pitch?: boolean;
   muted?: boolean;
   label?: string;
 }

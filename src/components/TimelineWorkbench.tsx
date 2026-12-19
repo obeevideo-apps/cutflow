@@ -57,6 +57,7 @@ import {
   type MotionGraphicTemplate,
   type SfxSyncPoint,
   type SfxType,
+  type SpeedCurvePreset,
   type StyleThemePackId,
   type ToggleableTrackKey,
   type TrackVisibilityMap,
@@ -74,6 +75,16 @@ import {
 import { playSfxCue } from '../utils/sfxEngine';
 import { playbackBus } from '../utils/playbackBus';
 import { hasActiveMotionGraphic } from '../utils/brollMotionGraphics';
+import {
+  buildSpeedCurveSvgPath,
+  clampPlaybackRate,
+  computeClipDurationForSpeed,
+  getSpeedCurveDef,
+  MAX_PLAYBACK_RATE,
+  MIN_PLAYBACK_RATE,
+  SPEED_CURVE_PRESETS,
+  SPEED_QUICK_PRESETS,
+} from '../utils/speedCurve';
 import type { BRollAsset } from '../utils/videoRenderer';
 import {
   CHART_DIRECTIONS,
@@ -206,7 +217,7 @@ const TRANSITIONS: Array<{ value: TransitionType; label: string }> = [
   { value: 'whip_slide', label: 'Whip Slide (Legacy)' },
   { value: 'flash_white', label: 'Flash Putih (Legacy)' },
 ];
-const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const SFX_TYPES: SfxType[] = ['whoosh', 'pop', 'bass_drop', 'riser', 'none'];
 const SFX_SYNC_POINTS: SfxSyncPoint[] = ['start', 'caption_in', 'peak', 'transition'];
 const CAPTION_ANIMATIONS: CaptionAnimation[] = [
@@ -326,6 +337,7 @@ export function TimelineWorkbench({
   const MAX_TIMELINE_ZOOM = 12;
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
   const [detailSubTab, setDetailSubTab] = useState<'footage' | 'caption' | 'motion' | 'broll' | 'sfx'>('caption');
+  const [speedTab, setSpeedTab] = useState<'normal' | 'curve'>('normal');
   const [dragOverSegId, setDragOverSegId] = useState<number | null>(null);
   const [autoSyncSfx, setAutoSyncSfx] = useState<boolean>(true);
   const [internalSelectedItems, setInternalSelectedItems] = useState<TimelineSelectionItem[]>([]);
@@ -1820,8 +1832,14 @@ export function TimelineWorkbench({
                               </span>
                             </span>
                             <div className="flex items-center gap-1 shrink-0 relative z-20">
-                              {rate !== 1 && (
-                                <span className="text-[9px] text-[#FDBA74]">{rate}x</span>
+                              {(rate !== 1 || (clip.speed_curve && clip.speed_curve !== 'normal')) && (
+                                <span className="text-[9px] text-[#FDBA74]">
+                                  {rate !== 1 ? `${Number(rate.toFixed(2))}x` : ''}
+                                  {rate !== 1 && clip.speed_curve && clip.speed_curve !== 'normal' ? ' · ' : ''}
+                                  {clip.speed_curve && clip.speed_curve !== 'normal'
+                                    ? getSpeedCurveDef(clip.speed_curve).label
+                                    : ''}
+                                </span>
                               )}
                               <span>{clip.duration.toFixed(1)}s</span>
                               {onDeleteVideoClip && (
@@ -3066,38 +3084,7 @@ export function TimelineWorkbench({
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-[#94A3B8] mb-1">Kecepatan</label>
-                      <select
-                        aria-label="Kecepatan klip footage"
-                        value={selectedVideoClip.playback_rate ?? 1}
-                        onChange={(e) => {
-                          const newRate = Number(e.target.value);
-                          if (!onUpdateVideoClips) return;
-                          const span = Math.max(
-                            0.2,
-                            selectedVideoClip.source_end - selectedVideoClip.source_start
-                          );
-                          const nextDur = Number(
-                            Math.max(MIN_TRACK_ITEM_DURATION, span / newRate).toFixed(2)
-                          );
-                          onUpdateVideoClips(
-                            effectiveVideoClips.map((c) =>
-                              c.clip_id === selectedVideoClip.clip_id
-                                ? { ...c, playback_rate: newRate, duration: nextDur }
-                                : c
-                            )
-                          );
-                        }}
-                        className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-[#EA580C]"
-                      >
-                        {PLAYBACK_RATES.map((r) => (
-                          <option key={r} value={r}>
-                            {r}x
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="flex items-end">
+                      <label className="block text-[10px] text-[#94A3B8] mb-1">Nada &amp; Audio</label>
                       <button
                         type="button"
                         onClick={() => {
@@ -3125,6 +3112,206 @@ export function TimelineWorkbench({
                       </button>
                     </div>
                   </div>
+
+                  {/* CapCut-style Speed Control (Normal Slider + Presets + Visual Curve Ramp) */}
+                  {(() => {
+                    const clipRate = clampPlaybackRate(selectedVideoClip.playback_rate);
+                    const clipCurve: SpeedCurvePreset = selectedVideoClip.speed_curve ?? 'normal';
+                    const keepPitch = selectedVideoClip.preserve_pitch !== false;
+                    const srcSpan = Math.max(
+                      0.2,
+                      selectedVideoClip.source_end - selectedVideoClip.source_start
+                    );
+                    const applyClipSpeed = (nextRate: number, nextCurve: SpeedCurvePreset) => {
+                      if (!onUpdateVideoClips) return;
+                      const safeRate = Number(clampPlaybackRate(nextRate).toFixed(2));
+                      const nextDur = computeClipDurationForSpeed(
+                        srcSpan,
+                        safeRate,
+                        nextCurve,
+                        MIN_TRACK_ITEM_DURATION
+                      );
+                      onUpdateVideoClips(
+                        effectiveVideoClips.map((c) =>
+                          c.clip_id === selectedVideoClip.clip_id
+                            ? {
+                                ...c,
+                                playback_rate: safeRate,
+                                speed_curve: nextCurve,
+                                duration: nextDur,
+                              }
+                            : c
+                        )
+                      );
+                    };
+                    const activeCurveDef = getSpeedCurveDef(clipCurve);
+
+                    return (
+                      <div className="rounded-md border border-[#1E3A5F]/80 bg-[#0B0E14]/90 p-2.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 rounded bg-[#11161F] border border-[#1F2735] p-0.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => setSpeedTab('normal')}
+                              className={`px-2.5 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+                                speedTab === 'normal'
+                                  ? 'bg-[#EA580C] text-white'
+                                  : 'text-[#94A3B8] hover:text-white'
+                              }`}
+                            >
+                              Kecepatan Normal
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSpeedTab('curve')}
+                              className={`px-2.5 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+                                speedTab === 'curve'
+                                  ? 'bg-[#EA580C] text-white'
+                                  : 'text-[#94A3B8] hover:text-white'
+                              }`}
+                            >
+                              Kurva ({activeCurveDef.label})
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-2 text-[11px]">
+                            <span className="font-mono tabular-nums text-[#FDBA74] font-semibold">
+                              {clipRate.toFixed(2)}x
+                            </span>
+                            {(clipRate !== 1 || clipCurve !== 'normal') && (
+                              <button
+                                type="button"
+                                onClick={() => applyClipSpeed(1, 'normal')}
+                                className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {speedTab === 'normal' ? (
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-mono text-[#64748B]">0.25x</span>
+                              <input
+                                type="range"
+                                aria-label="Slider kecepatan klip footage"
+                                min={MIN_PLAYBACK_RATE}
+                                max={MAX_PLAYBACK_RATE}
+                                step={0.05}
+                                value={clipRate}
+                                onChange={(e) => applyClipSpeed(Number(e.target.value), clipCurve)}
+                                className="flex-1 accent-[#EA580C] cursor-pointer"
+                              />
+                              <input
+                                type="number"
+                                aria-label="Nilai kecepatan klip"
+                                min={MIN_PLAYBACK_RATE}
+                                max={MAX_PLAYBACK_RATE}
+                                step={0.05}
+                                value={clipRate}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value);
+                                  if (Number.isFinite(v)) applyClipSpeed(v, clipCurve);
+                                }}
+                                className="w-16 rounded border border-[#242E3F] bg-[#11161F] px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-white text-right focus:outline-none focus:border-[#EA580C]"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap gap-1">
+                              {SPEED_QUICK_PRESETS.map((p) => {
+                                const active = Math.abs(clipRate - p) < 0.01;
+                                return (
+                                  <button
+                                    key={p}
+                                    type="button"
+                                    onClick={() => applyClipSpeed(p, clipCurve)}
+                                    className={`px-2 py-0.5 rounded border text-[10px] font-mono tabular-nums cursor-pointer transition-colors ${
+                                      active
+                                        ? 'border-[#EA580C] bg-[#EA580C]/20 text-[#FDBA74]'
+                                        : 'border-[#1F2735] bg-[#11161F] text-[#CBD5E1] hover:border-[#475569]'
+                                    }`}
+                                  >
+                                    {p}x
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <label className="flex items-center gap-2 text-[11px] text-[#CBD5E1] cursor-pointer select-none pt-0.5">
+                              <input
+                                type="checkbox"
+                                checked={keepPitch}
+                                onChange={(e) => {
+                                  if (!onUpdateVideoClips) return;
+                                  onUpdateVideoClips(
+                                    effectiveVideoClips.map((c) =>
+                                      c.clip_id === selectedVideoClip.clip_id
+                                        ? { ...c, preserve_pitch: e.target.checked }
+                                        : c
+                                    )
+                                  );
+                                }}
+                                className="accent-[#EA580C] rounded cursor-pointer"
+                              />
+                              <span>Pertahankan nada suara (Keep Pitch)</span>
+                            </label>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                              {SPEED_CURVE_PRESETS.map((preset) => {
+                                const selected = clipCurve === preset.id;
+                                return (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    onClick={() => applyClipSpeed(clipRate, preset.id)}
+                                    title={preset.description}
+                                    className={`rounded-md border p-1.5 text-left transition-colors cursor-pointer ${
+                                      selected
+                                        ? 'border-[#EA580C] bg-[#EA580C]/15 text-white'
+                                        : 'border-[#1F2735] bg-[#11161F] text-[#CBD5E1] hover:border-[#475569]'
+                                    }`}
+                                  >
+                                    <svg
+                                      viewBox="0 0 72 28"
+                                      className="w-full h-7 mb-1 rounded bg-[#0B0E14] border border-[#1F2735]/80"
+                                      aria-hidden="true"
+                                    >
+                                      <line
+                                        x1="2"
+                                        y1="19"
+                                        x2="70"
+                                        y2="19"
+                                        stroke="#242E3F"
+                                        strokeDasharray="2 2"
+                                        strokeWidth="1"
+                                      />
+                                      <path
+                                        d={buildSpeedCurveSvgPath(preset.points, 72, 28, 3)}
+                                        fill="none"
+                                        stroke={selected ? '#F97316' : '#38BDF8'}
+                                        strokeWidth="2"
+                                        strokeLinecap="round"
+                                      />
+                                    </svg>
+                                    <div className="text-[10px] font-medium truncate">
+                                      {preset.label}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-[10px] text-[#94A3B8]">
+                              {activeCurveDef.description} · Durasi klip otomatis menyesuaikan.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#1E3A5F]/60">
                     <span className="text-[11px] font-mono text-[#94A3B8]">

@@ -18,6 +18,10 @@ import {
   resolveGlobalTrackRange,
 } from './formatters';
 import { triggerSfxOnNode } from './sfxEngine';
+import {
+  applyVideoPreservesPitch,
+  getClipPlaybackStateAtTime,
+} from './speedCurve';
 
 export interface BRollAsset {
   file: File;
@@ -693,8 +697,10 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
         const firstClip = findFootageClipAtTime(videoClips, 0);
         if (mainVideo && tv.footage && firstClip) {
           activeFootageClipId = firstClip.clip_id;
+          const initSpeed = getClipPlaybackStateAtTime(firstClip, 0);
           mainVideo.currentTime = firstClip.source_start;
-          mainVideo.playbackRate = Math.min(4, Math.max(0.25, firstClip.playback_rate ?? 1));
+          mainVideo.playbackRate = initSpeed.rate;
+          applyVideoPreservesPitch(mainVideo, firstClip.preserve_pitch !== false);
           mainVideo.muted = Boolean(firstClip.muted);
           await mainVideo.play();
         }
@@ -720,13 +726,17 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           const activeClip = tv.footage ? findFootageClipAtTime(videoClips, clampedTime) : null;
           if (mainVideo) {
             if (activeClip) {
-              const rate = Math.min(4, Math.max(0.25, activeClip.playback_rate ?? 1));
-              const expectedSrc =
-                activeClip.source_start + Math.max(0, clampedTime - activeClip.timeline_start) * rate;
+              const { rate, sourceTime: expectedSrc } = getClipPlaybackStateAtTime(
+                activeClip,
+                clampedTime
+              );
               const switched = activeFootageClipId !== activeClip.clip_id;
               activeFootageClipId = activeClip.clip_id;
               if (mainVideo.muted !== Boolean(activeClip.muted)) {
                 mainVideo.muted = Boolean(activeClip.muted);
+              }
+              if (switched) {
+                applyVideoPreservesPitch(mainVideo, activeClip.preserve_pitch !== false);
               }
               if (Math.abs(mainVideo.playbackRate - rate) > 0.01) {
                 try {

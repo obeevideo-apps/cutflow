@@ -67,6 +67,11 @@ import {
   type DirectoryHandleLike,
   type DirectoryPermissionState,
 } from '../utils/renderDestination';
+import {
+  applyVideoPreservesPitch,
+  getClipPlaybackStateAtTime,
+  getClipTimelineTimeFromSource,
+} from '../utils/speedCurve';
 
 const DEMO_CREATOR_FRAME = '/src/assets/images/demo_creator_frame_1796439966328.jpg';
 const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
@@ -691,8 +696,7 @@ export function PreviewMonitor({
     const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
     const clip = findFootageClipAtTime(clips, t);
     if (!clip) return null;
-    const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
-    const sourceTime = clip.source_start + Math.max(0, t - clip.timeline_start) * rate;
+    const { rate, sourceTime } = getClipPlaybackStateAtTime(clip, t);
     return { clip, rate, sourceTime };
   };
 
@@ -777,8 +781,7 @@ export function PreviewMonitor({
         if (video && playbackVideoUrlRef.current && video.readyState >= 2 && !video.seeking) {
           const target = getClipSourceTarget(virtualTimeRef.current);
           if (target) {
-            const derivedT =
-              target.clip.timeline_start + (video.currentTime - target.clip.source_start) / target.rate;
+            const derivedT = getClipTimelineTimeFromSource(target.clip, video.currentTime);
             if (Number.isFinite(derivedT) && derivedT >= 0) {
               virtualTimeRef.current = Math.min(totalDurationRef.current, derivedT);
               updateTimeDom(virtualTimeRef.current);
@@ -872,8 +875,7 @@ export function PreviewMonitor({
     const video = videoRef.current;
     if (video && playbackVideoUrl) {
       if (clip && trackVisibilityRef.current.footage) {
-        const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
-        const rawSrc = clip.source_start + Math.max(0, clamped - clip.timeline_start) * rate;
+        const { rate, sourceTime: rawSrc } = getClipPlaybackStateAtTime(clip, clamped);
         const maxSrc =
           Number.isFinite(video.duration) && video.duration > 0
             ? Math.max(0, video.duration - 0.02)
@@ -891,6 +893,7 @@ export function PreviewMonitor({
           }
         }
         video.muted = Boolean(clip.muted);
+        applyVideoPreservesPitch(video, clip.preserve_pitch !== false);
         if (video.readyState >= 1 && Math.abs(video.playbackRate - rate) > 0.01) {
           try {
             video.playbackRate = rate;
@@ -949,6 +952,7 @@ export function PreviewMonitor({
         activeFootageClipIdRef.current = clip.clip_id;
         video.muted = Boolean(clip.muted);
         video.volume = Math.max(0, Math.min(1, audioMixRef.current?.voiceVolume ?? 1));
+        applyVideoPreservesPitch(video, clip.preserve_pitch !== false);
         stallRecoveryAttemptsRef.current = 0;
         lastObservedVideoTimeRef.current = video.currentTime;
         lastVideoAdvanceAtRef.current = performance.now();
@@ -1064,8 +1068,7 @@ export function PreviewMonitor({
       if (video && playbackVideoUrl && trackVisibilityRef.current.footage) {
         const clip = findFootageClipAtTime(clips, t);
         if (clip) {
-          const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
-          const rawExpectedSrc = clip.source_start + Math.max(0, t - clip.timeline_start) * rate;
+          const { rate, sourceTime: rawExpectedSrc } = getClipPlaybackStateAtTime(clip, t);
           const hasDuration = Number.isFinite(video.duration) && video.duration > 0;
           const maxSrc = hasDuration ? Math.max(0, video.duration - 0.02) : rawExpectedSrc;
           const expectedSrc = Math.max(0, Math.min(maxSrc, rawExpectedSrc));
@@ -1075,6 +1078,9 @@ export function PreviewMonitor({
 
           if (video.muted !== Boolean(clip.muted)) {
             video.muted = Boolean(clip.muted);
+          }
+          if (switchedClip) {
+            applyVideoPreservesPitch(video, clip.preserve_pitch !== false);
           }
           if (video.readyState >= 1 && Math.abs(video.playbackRate - rate) > 0.01) {
             try {
@@ -1155,7 +1161,7 @@ export function PreviewMonitor({
               }
 
               // Always follow the real hardware video clock so video & captions never fight/seek-loop
-              const derivedT = clip.timeline_start + (video.currentTime - clip.source_start) / rate;
+              const derivedT = getClipTimelineTimeFromSource(clip, video.currentTime);
               if (Number.isFinite(derivedT) && Math.abs(derivedT - t) < 0.75) {
                 t = derivedT;
               }
