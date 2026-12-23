@@ -265,23 +265,37 @@ async function searchPexels(
   const apiKey = process.env.PEXELS_API_KEY?.trim();
   if (!apiKey) return { items: [], hasMore: false };
 
+  const isBrowse = !query;
   const params = new URLSearchParams({
-    query,
     page: String(page),
     per_page: String(perPage),
   });
-  if (orientation !== 'all') {
-    params.set('orientation', orientation);
+  if (!isBrowse) {
+    params.set('query', query);
+    if (orientation !== 'all') {
+      params.set('orientation', orientation);
+    }
   }
 
-  const endpoint =
-    mediaType === 'video'
-      ? `https://api.pexels.com/videos/search?${params.toString()}`
-      : `https://api.pexels.com/v1/search?${params.toString()}`;
+  const endpoint = isBrowse
+    ? mediaType === 'video'
+      ? `https://api.pexels.com/videos/popular?${params.toString()}`
+      : `https://api.pexels.com/v1/curated?${params.toString()}`
+    : mediaType === 'video'
+    ? `https://api.pexels.com/videos/search?${params.toString()}`
+    : `https://api.pexels.com/v1/search?${params.toString()}`;
 
   const data = await fetchJsonWithTimeout(endpoint, { Authorization: apiKey });
   const totalResults = Number(data.total_results || 0);
-  const hasMore = page * perPage < totalResults;
+  const rawListLen =
+    mediaType === 'video'
+      ? Array.isArray(data.videos)
+        ? data.videos.length
+        : 0
+      : Array.isArray(data.photos)
+      ? data.photos.length
+      : 0;
+  const hasMore = totalResults > 0 ? page * perPage < totalResults : rawListLen >= perPage;
 
   if (mediaType === 'video') {
     const videos = Array.isArray(data.videos) ? data.videos : [];
@@ -302,7 +316,7 @@ async function searchPexels(
         id: `pexels-v-${String(v.id ?? items.length)}`,
         provider: 'pexels',
         mediaType: 'video',
-        title: query,
+        title: query || String(v.url || '').split('/').filter(Boolean).pop()?.replace(/-\d+$/, '').replace(/-/g, ' ').slice(0, 80) || 'Pexels Popular Video',
         author: String(user.name || 'Pexels Creator').slice(0, 80),
         authorUrl: sanitizeSafeExternalUrl(user.url),
         sourceUrl,
@@ -332,7 +346,7 @@ async function searchPexels(
       id: `pexels-p-${String(p.id ?? items.length)}`,
       provider: 'pexels',
       mediaType: 'photo',
-      title: String(p.alt || query).slice(0, 100),
+      title: String(p.alt || query || 'Pexels Curated Photo').slice(0, 100),
       author: String(p.photographer || 'Pexels Photographer').slice(0, 80),
       authorUrl: sanitizeSafeExternalUrl(p.photographer_url),
       sourceUrl: sanitizeSafeExternalUrl(p.url),
@@ -364,15 +378,22 @@ async function searchPixabay(
   const apiKey = process.env.PIXABAY_API_KEY?.trim();
   if (!apiKey) return { items: [], hasMore: false };
 
-  // Pixabay requires per_page between 3 and 200
-  const safePerPage = Math.max(3, Math.min(50, perPage));
+  // Pixabay requires per_page between 3 and 200.
+  // For videos with orientation filtering, fetch a larger batch because Pixabay video API lacks an orientation param.
+  const requestPerPage =
+    mediaType === 'video' && (orientation === 'portrait' || orientation === 'landscape')
+      ? Math.max(30, Math.min(50, perPage * 3))
+      : Math.max(3, Math.min(50, perPage));
   const params = new URLSearchParams({
     key: apiKey,
-    q: query,
     page: String(page),
-    per_page: String(safePerPage),
+    per_page: String(requestPerPage),
     safesearch: 'true',
+    order: 'popular',
   });
+  if (query) {
+    params.set('q', query);
+  }
 
   if (mediaType === 'photo') {
     params.set('image_type', 'photo');
@@ -387,11 +408,12 @@ async function searchPixabay(
 
   const data = await fetchJsonWithTimeout(endpoint);
   const totalHits = Number(data.totalHits || data.total || 0);
-  const hasMore = page * safePerPage < totalHits;
+  const hasMore = page * requestPerPage < totalHits;
   const hits = Array.isArray(data.hits) ? data.hits : [];
 
   if (mediaType === 'video') {
-    const items: StockBRollItem[] = [];
+    const matchedItems: StockBRollItem[] = [];
+    const fallbackItems: StockBRollItem[] = [];
     for (const raw of hits) {
       if (!raw || typeof raw !== 'object') continue;
       const v = raw as Record<string, unknown>;
@@ -408,8 +430,11 @@ async function searchPixabay(
 
       const w = Number(chosen.width || 0);
       const h = Number(chosen.height || 0);
-      if (orientation === 'portrait' && w > 0 && h > 0 && h < w) continue;
-      if (orientation === 'landscape' && w > 0 && h > 0 && w < h) continue;
+      const matchesOrientation =
+        orientation === 'all' ||
+        (orientation === 'portrait' && (w === 0 || h === 0 || h >= w)) ||
+        (orientation === 'landscape' && (w === 0 || h === 0 || w >= h)) ||
+        (orientation === 'square' && (w === 0 || h === 0 || Math.abs(w - h) <= Math.max(w, h) * 0.25));
 
       const previewUrl =
         small?.url && isAllowedStockMediaUrl(small.url)
@@ -426,11 +451,11 @@ async function searchPixabay(
       const thumb = sanitizeSafeExternalUrl(thumbRaw);
       if (!thumb) continue;
 
-      items.push({
-        id: `pixabay-v-${String(v.id ?? items.length)}`,
+      const item: StockBRollItem = {
+        id: `pixabay-v-${String(v.id ?? matchedItems.length + fallbackItems.length)}`,
         provider: 'pixabay',
         mediaType: 'video',
-        title: String(v.tags || query).slice(0, 100),
+        title: String(v.tags || query || 'Pixabay Popular Video').slice(0, 100),
         author: String(v.user || 'Pixabay Creator').slice(0, 80),
         authorUrl: v.user_id
           ? `https://pixabay.com/users/${encodeURIComponent(String(v.user || 'user'))}-${encodeURIComponent(String(v.user_id))}/`
@@ -444,8 +469,14 @@ async function searchPixabay(
         durationSec: Number(v.duration || 0) || undefined,
         fileExt: 'mp4',
         mimeType: 'video/mp4',
-      });
+      };
+      if (matchesOrientation) {
+        matchedItems.push(item);
+      } else {
+        fallbackItems.push(item);
+      }
     }
+    const items = (matchedItems.length > 0 ? matchedItems : fallbackItems).slice(0, perPage);
     return { items, hasMore };
   }
 
@@ -460,7 +491,7 @@ async function searchPixabay(
       id: `pixabay-p-${String(p.id ?? items.length)}`,
       provider: 'pixabay',
       mediaType: 'photo',
-      title: String(p.tags || query).slice(0, 100),
+      title: String(p.tags || query || 'Pixabay Popular Photo').slice(0, 100),
       author: String(p.user || 'Pixabay Creator').slice(0, 80),
       authorUrl: p.user_id
         ? `https://pixabay.com/users/${encodeURIComponent(String(p.user || 'user'))}-${encodeURIComponent(String(p.user_id))}/`
@@ -486,25 +517,68 @@ async function searchUnsplash(
   const accessKey = process.env.UNSPLASH_ACCESS_KEY?.trim();
   if (!accessKey) return { items: [], hasMore: false };
 
+  const isBrowse = !query;
   const params = new URLSearchParams({
-    query,
     page: String(page),
     per_page: String(perPage),
   });
-  if (orientation === 'portrait' || orientation === 'landscape') {
-    params.set('orientation', orientation);
-  } else if (orientation === 'square') {
-    params.set('orientation', 'squarish');
+  if (isBrowse) {
+    params.set('order_by', 'popular');
+  } else {
+    params.set('query', query);
+    if (orientation === 'portrait' || orientation === 'landscape') {
+      params.set('orientation', orientation);
+    } else if (orientation === 'square') {
+      params.set('orientation', 'squarish');
+    }
   }
 
-  const endpoint = `https://api.unsplash.com/search/photos?${params.toString()}`;
-  const data = await fetchJsonWithTimeout(endpoint, {
-    Authorization: `Client-ID ${accessKey}`,
-    'Accept-Version': 'v1',
-  });
-  const totalPages = Number(data.total_pages || 0);
-  const hasMore = page < totalPages;
-  const results = Array.isArray(data.results) ? data.results : [];
+  const endpoint = isBrowse
+    ? `https://api.unsplash.com/photos?${params.toString()}`
+    : `https://api.unsplash.com/search/photos?${params.toString()}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let rawData: unknown;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        Authorization: `Client-ID ${accessKey}`,
+        'Accept-Version': 'v1',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        throw new StockBrollError(502, 'Kunci API Unsplash ditolak atau belum valid.');
+      }
+      if (res.status === 429) {
+        throw new StockBrollError(429, 'Batas pencarian Unsplash sedang tercapai. Coba lagi sebentar.');
+      }
+      throw new StockBrollError(502, `Unsplash merespons dengan kode ${res.status}.`);
+    }
+    rawData = await res.json();
+  } catch (err: unknown) {
+    if (err instanceof StockBrollError) throw err;
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new StockBrollError(504, 'Waktu tunggu pencarian Unsplash habis. Coba ulangi.');
+    }
+    throw new StockBrollError(502, 'Gagal terhubung ke layanan Unsplash.');
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const results = Array.isArray(rawData)
+    ? rawData
+    : rawData && typeof rawData === 'object' && Array.isArray((rawData as Record<string, unknown>).results)
+    ? ((rawData as Record<string, unknown>).results as unknown[])
+    : [];
+  const totalPages =
+    rawData && typeof rawData === 'object' && !Array.isArray(rawData)
+      ? Number((rawData as Record<string, unknown>).total_pages || 0)
+      : 0;
+  const hasMore = totalPages > 0 ? page < totalPages : results.length >= perPage;
 
   const items: StockBRollItem[] = [];
   for (const raw of results) {
@@ -522,7 +596,7 @@ async function searchUnsplash(
       id: `unsplash-p-${String(p.id ?? items.length)}`,
       provider: 'unsplash',
       mediaType: 'photo',
-      title: String(p.alt_description || p.description || query).slice(0, 100),
+      title: String(p.alt_description || p.description || query || 'Unsplash Popular Photo').slice(0, 100),
       author: String(user.name || 'Unsplash Photographer').slice(0, 80),
       authorUrl: sanitizeSafeExternalUrl(userLinks.html),
       sourceUrl: sanitizeSafeExternalUrl(links.html),
@@ -545,21 +619,6 @@ export async function searchStockBroll(body: Record<string, unknown>): Promise<S
   const providerFilter = normalizeProviderFilter(body.provider);
   const page = normalizePositiveInt(body.page, 1, 1, 20);
   const perPage = normalizePositiveInt(body.perPage, 12, 3, 24);
-
-  if (!query) {
-    return {
-      items: [],
-      page,
-      perPage,
-      hasMore: false,
-      configuredProviders,
-      activeProviders: [],
-      warnings: [],
-      query: '',
-      mediaType,
-      orientation,
-    };
-  }
 
   const candidateProviders: StockProvider[] =
     providerFilter === 'all'

@@ -357,7 +357,7 @@ export function StockBRollSearchPanel({
         setItems((prev) => (opts.append ? [...prev, ...nextItems] : nextItems));
         setPage(Number(data.page || opts.nextPage));
         setHasMore(Boolean(data.hasMore));
-        setHasSearched(Boolean(cleaned));
+        setHasSearched(true);
       } catch (err: unknown) {
         if (seq !== requestSeqRef.current) return;
         setError(
@@ -389,11 +389,9 @@ export function StockBRollSearchPanel({
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = query.trim();
-    if (!cleaned) {
-      setError('Masukkan kata kunci pencarian terlebih dahulu.');
-      return;
+    if (cleaned) {
+      onQueryChange?.(cleaned);
     }
-    onQueryChange?.(cleaned);
     void executeSearch({
       searchQuery: cleaned,
       nextPage: 1,
@@ -416,16 +414,14 @@ export function StockBRollSearchPanel({
     setMediaType(nextMediaType);
     setOrientation(nextOrientation);
 
-    if (query.trim()) {
-      void executeSearch({
-        searchQuery: query,
-        nextPage: 1,
-        append: false,
-        targetProvider: nextProvider,
-        targetMediaType: nextMediaType,
-        targetOrientation: nextOrientation,
-      });
-    }
+    void executeSearch({
+      searchQuery: query,
+      nextPage: 1,
+      append: false,
+      targetProvider: nextProvider,
+      targetMediaType: nextMediaType,
+      targetOrientation: nextOrientation,
+    });
   };
 
   const fetchMediaBlob = async (
@@ -717,7 +713,12 @@ export function StockBRollSearchPanel({
           ))}
         </div>
       ) : items.length > 0 ? (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
+          {!query.trim() && (
+            <div className="text-[11px] text-[#94A3B8] px-0.5">
+              Menampilkan {mediaType === 'video' ? 'video' : 'foto'} populer saat ini (tanpa kata kunci).
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {items.map((item) => (
               <StockResultCard
@@ -763,10 +764,14 @@ export function StockBRollSearchPanel({
       ) : anyProviderConfigured === true && hasSearched ? (
         <div className="rounded-lg border border-dashed border-[#242E3F] bg-[#0B0E14] p-6 text-center space-y-2">
           <p className="text-xs font-medium text-[#CBD5E1]">
-            Tidak ada hasil untuk &ldquo;{query.trim()}&rdquo;
+            {query.trim()
+              ? `Tidak ada hasil untuk "${query.trim()}"`
+              : 'Belum ada konten populer untuk filter ini'}
           </p>
           <p className="text-[11px] text-[#64748B]">
-            Coba kata kunci Inggris yang lebih umum atau ubah filter orientasi ke Semua Orientasi.
+            {query.trim()
+              ? 'Coba kata kunci Inggris yang lebih umum atau ubah filter orientasi ke Semua Orientasi.'
+              : 'Coba ubah filter orientasi ke Semua Orientasi atau ketik kata kunci bahasa Inggris.'}
           </p>
         </div>
       ) : anyProviderConfigured === true ? (
