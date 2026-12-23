@@ -84,6 +84,13 @@ import {
   validateEditingPlan,
 } from './utils/formatters';
 import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
+import {
+  DEFAULT_NARRATOR_VOICE_ID,
+  stitchNarratorClipsToWav,
+  synthesizeNarratorSegment,
+  type NarratorClip,
+  type NarratorVoiceId,
+} from './utils/narratorAudio';
 import { extractCompactSpeechAudio } from './utils/audioExtractor';
 import { createManualEditingPlan } from './utils/manualStarterPlan';
 import { playbackBus } from './utils/playbackBus';
@@ -167,6 +174,9 @@ const DEFAULT_AUDIO_MIX: AudioMixConfig = {
   bgmVolume: 0.28,
   sfxVolume: 0.85,
   autoDucking: true,
+  narratorVolume: 1,
+  narratorVoiceId: DEFAULT_NARRATOR_VOICE_ID,
+  narratorDucking: true,
 };
 
 const MAX_HISTORY = 40;
@@ -301,8 +311,41 @@ export default function App() {
     bgmVolume: initialDraft.audioMix?.bgmVolume ?? DEFAULT_AUDIO_MIX.bgmVolume,
     sfxVolume: initialDraft.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
     autoDucking: initialDraft.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
+    narratorVolume: initialDraft.audioMix?.narratorVolume ?? DEFAULT_AUDIO_MIX.narratorVolume,
+    narratorVoiceId:
+      (initialDraft.audioMix?.narratorVoiceId as NarratorVoiceId | undefined) ??
+      DEFAULT_NARRATOR_VOICE_ID,
+    narratorDucking: initialDraft.audioMix?.narratorDucking ?? true,
     bgmTiming: initialDraft.audioMix?.bgmTiming,
   }));
+
+  // AI Narrator (TTS) per-segment clips & status
+  const [narratorClips, setNarratorClips] = useState<Record<number, NarratorClip>>({});
+  const narratorClipsRef = useRef<Record<number, NarratorClip>>({});
+  narratorClipsRef.current = narratorClips;
+  const narratorVoiceId: NarratorVoiceId =
+    (audioMix.narratorVoiceId as NarratorVoiceId | undefined) ?? DEFAULT_NARRATOR_VOICE_ID;
+  const [isGeneratingNarrator, setIsGeneratingNarrator] = useState<boolean>(false);
+  const [narratorProgress, setNarratorProgress] = useState<string>('');
+  const [narratorError, setNarratorError] = useState<string | null>(null);
+  const [syncDurationToNarrator, setSyncDurationToNarrator] = useState<boolean>(false);
+  const narratorPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (narratorPreviewAudioRef.current) {
+        narratorPreviewAudioRef.current.pause();
+        narratorPreviewAudioRef.current = null;
+      }
+      Object.values(narratorClipsRef.current).forEach((clip) => {
+        try {
+          URL.revokeObjectURL(clip.url);
+        } catch {
+          // Ignore revoke errors
+        }
+      });
+    };
+  }, []);
 
   // Undo / Redo history stacks
   const planRef = useRef<EditingPlan | null>(plan);
@@ -533,6 +576,9 @@ export default function App() {
       bgmVolume: audioMix.bgmVolume,
       sfxVolume: audioMix.sfxVolume,
       autoDucking: audioMix.autoDucking,
+      narratorVolume: audioMix.narratorVolume ?? 1,
+      narratorVoiceId: audioMix.narratorVoiceId ?? DEFAULT_NARRATOR_VOICE_ID,
+      narratorDucking: audioMix.narratorDucking ?? true,
       bgmTiming: audioMix.bgmTiming,
       bgmName: audioMix.bgmName,
     },
@@ -767,6 +813,11 @@ export default function App() {
         bgmVolume: snap.audioMix?.bgmVolume ?? DEFAULT_AUDIO_MIX.bgmVolume,
         sfxVolume: snap.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
         autoDucking: snap.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
+        narratorVolume: snap.audioMix?.narratorVolume ?? DEFAULT_AUDIO_MIX.narratorVolume,
+        narratorVoiceId:
+          (snap.audioMix?.narratorVoiceId as NarratorVoiceId | undefined) ??
+          DEFAULT_NARRATOR_VOICE_ID,
+        narratorDucking: snap.audioMix?.narratorDucking ?? true,
         bgmTiming: snap.audioMix?.bgmTiming,
         bgmName: snap.audioMix?.bgmName,
       });
@@ -2563,6 +2614,213 @@ export default function App() {
     }
   }, []);
 
+  const handleNarratorVoiceChange = useCallback((nextVoiceId: NarratorVoiceId) => {
+    setAudioMix((prev) => ({
+      ...prev,
+      narratorVoiceId: nextVoiceId,
+    }));
+  }, []);
+
+  const handleClearNarrator = useCallback(() => {
+    if (narratorPreviewAudioRef.current) {
+      narratorPreviewAudioRef.current.pause();
+      narratorPreviewAudioRef.current = null;
+    }
+    setNarratorClips((prev) => {
+      Object.values(prev).forEach((clip) => {
+        try {
+          URL.revokeObjectURL(clip.url);
+        } catch {
+          // Ignore revoke errors
+        }
+      });
+      return {};
+    });
+    setNarratorError(null);
+    setNarratorProgress('');
+  }, []);
+
+  const handlePreviewNarrator = useCallback(
+    (segmentId?: number) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      if (typeof segmentId === 'number') {
+        const seg = currentPlan.segments.find((s) => s.segment_id === segmentId);
+        if (seg) {
+          setSelectedSegmentId(seg.segment_id);
+          handleRequestSeek(seg.start_time, seg.segment_id);
+        }
+      } else {
+        const firstWithClip = currentPlan.segments.find(
+          (s) => Boolean(narratorClipsRef.current[s.segment_id])
+        );
+        if (firstWithClip) {
+          setSelectedSegmentId(firstWithClip.segment_id);
+          handleRequestSeek(firstWithClip.start_time, firstWithClip.segment_id);
+        }
+      }
+      setIsPlaying(true);
+    },
+    [handleRequestSeek]
+  );
+
+  const handleGenerateNarratorSegment = useCallback(
+    async (segmentId: number) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      const seg = currentPlan.segments.find((s) => s.segment_id === segmentId);
+      if (!seg) return;
+      const spokenText = (seg.caption?.text || seg.transcript_excerpt || '').trim();
+      if (!spokenText) {
+        setNarratorError('Teks caption segmen ini masih kosong.');
+        return;
+      }
+
+      setIsGeneratingNarrator(true);
+      setNarratorError(null);
+      setNarratorProgress(`Membuat segmen #${segmentId}...`);
+
+      try {
+        const clip = await synthesizeNarratorSegment(segmentId, spokenText, narratorVoiceId);
+        setNarratorClips((prev) => {
+          const old = prev[segmentId];
+          if (old) {
+            try {
+              URL.revokeObjectURL(old.url);
+            } catch {
+              // Ignore
+            }
+          }
+          return { ...prev, [segmentId]: clip };
+        });
+
+        if (syncDurationToNarrator && !audioLock) {
+          const nextDur = Math.max(0.4, Number((clip.durationSec + 0.12).toFixed(2)));
+          commitPlan((prev) => {
+            const updated = prev.segments.map((item) =>
+              item.segment_id === segmentId ? { ...item, duration: nextDur } : item
+            );
+            const { segments: synced, totalDuration } = recalculateSegmentTimeline(updated);
+            return { ...prev, segments: synced, total_duration_sec: totalDuration };
+          }, true);
+        }
+
+        if (narratorPreviewAudioRef.current) {
+          narratorPreviewAudioRef.current.pause();
+        }
+        const previewAudio = new Audio(clip.url);
+        previewAudio.volume = Math.max(0, Math.min(1, audioMix.narratorVolume ?? 1));
+        narratorPreviewAudioRef.current = previewAudio;
+        previewAudio.play().catch(() => {});
+
+        setCloudBanner({
+          tone: 'success',
+          text: `Narator segmen #${segmentId} siap (${clip.durationSec.toFixed(1)}s).`,
+        });
+      } catch (err) {
+        setNarratorError(err instanceof Error ? err.message : 'Gagal membuat suara narator AI.');
+      } finally {
+        setIsGeneratingNarrator(false);
+        setNarratorProgress('');
+      }
+    },
+    [audioLock, audioMix.narratorVolume, commitPlan, narratorVoiceId, syncDurationToNarrator]
+  );
+
+  const handleGenerateNarratorAll = useCallback(async () => {
+    const currentPlan = planRef.current;
+    if (!currentPlan || currentPlan.segments.length === 0) return;
+
+    const eligible = currentPlan.segments.filter((s) =>
+      Boolean((s.caption?.text || s.transcript_excerpt || '').trim())
+    );
+    if (eligible.length === 0) {
+      setNarratorError('Tidak ada teks caption yang bisa dibacakan.');
+      return;
+    }
+
+    setIsGeneratingNarrator(true);
+    setNarratorError(null);
+    const created: Record<number, NarratorClip> = {};
+
+    try {
+      for (let i = 0; i < eligible.length; i++) {
+        const seg = eligible[i];
+        const spokenText = (seg.caption?.text || seg.transcript_excerpt || '').trim();
+        setNarratorProgress(`${i + 1}/${eligible.length} · Segmen #${seg.segment_id}`);
+        const clip = await synthesizeNarratorSegment(seg.segment_id, spokenText, narratorVoiceId);
+        created[seg.segment_id] = clip;
+      }
+
+      setNarratorClips((prev) => {
+        Object.keys(created).forEach((key) => {
+          const old = prev[Number(key)];
+          if (old) {
+            try {
+              URL.revokeObjectURL(old.url);
+            } catch {
+              // Ignore
+            }
+          }
+        });
+        return { ...prev, ...created };
+      });
+
+      if (syncDurationToNarrator && !audioLock) {
+        commitPlan((prev) => {
+          const updated = prev.segments.map((seg) => {
+            const clip = created[seg.segment_id];
+            if (!clip) return seg;
+            return {
+              ...seg,
+              duration: Math.max(0.4, Number((clip.durationSec + 0.12).toFixed(2))),
+            };
+          });
+          const { segments: synced, totalDuration } = recalculateSegmentTimeline(updated);
+          return { ...prev, segments: synced, total_duration_sec: totalDuration };
+        }, true);
+      }
+
+      setCloudBanner({
+        tone: 'success',
+        text: `Audio narator AI selesai untuk ${eligible.length} segmen${
+          syncDurationToNarrator && !audioLock ? ' & durasi diselaraskan' : ''
+        }.`,
+      });
+    } catch (err) {
+      setNarratorError(err instanceof Error ? err.message : 'Gagal membuat suara narator AI.');
+      // Keep any clips already synthesized before the error
+      if (Object.keys(created).length > 0) {
+        setNarratorClips((prev) => ({ ...prev, ...created }));
+      }
+    } finally {
+      setIsGeneratingNarrator(false);
+      setNarratorProgress('');
+    }
+  }, [audioLock, commitPlan, narratorVoiceId, syncDurationToNarrator]);
+
+  const handleDownloadNarratorWav = useCallback(async () => {
+    const currentPlan = planRef.current;
+    if (!currentPlan) return;
+    try {
+      const merged = await stitchNarratorClipsToWav(currentPlan, narratorClipsRef.current);
+      if (!merged) {
+        setNarratorError('Belum ada audio narator yang siap diunduh.');
+        return;
+      }
+      const url = URL.createObjectURL(merged.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cutflow-narator-${Date.now()}.wav`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) {
+      setNarratorError(err instanceof Error ? err.message : 'Gagal menggabungkan file WAV.');
+    }
+  }, []);
+
   const handleAspectModeChange = useCallback(
     (nextMode: '16:9' | '9:16') => {
       setAspectMode(nextMode);
@@ -3588,6 +3846,7 @@ export default function App() {
       onActiveSegmentChange={setSelectedSegmentId}
       onRequestSeek={handleRequestSeek}
       brollAssets={brollAssets}
+      narratorClips={narratorClips}
       onDownloadSrt={handleDownloadSrt}
       onProxyFileReady={handleProxyFileReady}
       onDoubleClickBroll={handleDoubleClickBroll}
@@ -3694,6 +3953,20 @@ export default function App() {
         onToggleTrackVisibility={handleToggleTrackVisibility}
         onApplyThemePack={handleApplyThemePack}
         onShowAllTracks={handleShowAllTracks}
+        narratorClips={narratorClips}
+        narratorVoiceId={narratorVoiceId}
+        onNarratorVoiceChange={handleNarratorVoiceChange}
+        isGeneratingNarrator={isGeneratingNarrator}
+        narratorProgress={narratorProgress}
+        narratorError={narratorError}
+        syncDurationToNarrator={syncDurationToNarrator}
+        onSyncDurationToNarratorChange={setSyncDurationToNarrator}
+        audioLock={audioLock}
+        onGenerateNarratorSegment={handleGenerateNarratorSegment}
+        onGenerateNarratorAll={handleGenerateNarratorAll}
+        onPreviewNarrator={handlePreviewNarrator}
+        onDownloadNarratorWav={handleDownloadNarratorWav}
+        onClearNarrator={handleClearNarrator}
       />
     ) : null;
 
@@ -4030,6 +4303,7 @@ export default function App() {
                 onActiveSegmentChange={NOOP_ACTIVE_SEGMENT_CHANGE}
                 onRequestSeek={handleRequestSeek}
                 brollAssets={brollAssets}
+                narratorClips={narratorClips}
                 onDownloadSrt={handleDownloadSrt}
                 onProxyFileReady={handleProxyFileReady}
                 aspectMode={aspectMode}

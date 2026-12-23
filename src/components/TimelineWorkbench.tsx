@@ -33,6 +33,9 @@ import {
   BoxSelect,
   CheckSquare,
   Search,
+  Mic,
+  Download,
+  Sparkles,
 } from 'lucide-react';
 import {
   CAPTION_COLOR_PALETTES,
@@ -50,6 +53,7 @@ import {
   type CaptionAnimation,
   type CaptionBoxStyle,
   type CaptionPosition,
+  type CaptionTextCase,
   type ChartDirection,
   type ColorFilterConfig,
   type ColorFilterPreset,
@@ -103,6 +107,13 @@ import {
   type BRollPresetMeta,
 } from './BRollPresetGallery';
 import { StockBRollSearchPanel } from './StockBRollSearchPanel';
+import {
+  CAPTION_TEXT_CASE_OPTIONS,
+  DEFAULT_NARRATOR_VOICE_ID,
+  NARRATOR_VOICES,
+  type NarratorClip,
+  type NarratorVoiceId,
+} from '../utils/narratorAudio';
 
 export type TimelineTrackType =
   | 'footage'
@@ -208,6 +219,20 @@ interface TimelineWorkbenchProps {
   onShowAllTracks?: () => void;
   onApplyThemePack?: (packId: StyleThemePackId) => void;
   defaultAspectMode?: '16:9' | '9:16';
+  narratorClips?: Record<number, NarratorClip>;
+  narratorVoiceId?: NarratorVoiceId;
+  onNarratorVoiceChange?: (voiceId: NarratorVoiceId) => void;
+  isGeneratingNarrator?: boolean;
+  narratorProgress?: string;
+  narratorError?: string | null;
+  syncDurationToNarrator?: boolean;
+  onSyncDurationToNarratorChange?: (next: boolean) => void;
+  audioLock?: boolean;
+  onGenerateNarratorSegment?: (segmentId: number) => void;
+  onGenerateNarratorAll?: () => void;
+  onPreviewNarrator?: (segmentId?: number) => void;
+  onDownloadNarratorWav?: () => void;
+  onClearNarrator?: () => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -328,6 +353,20 @@ export function TimelineWorkbench({
   onShowAllTracks,
   onApplyThemePack,
   defaultAspectMode = '9:16',
+  narratorClips,
+  narratorVoiceId = DEFAULT_NARRATOR_VOICE_ID,
+  onNarratorVoiceChange,
+  isGeneratingNarrator = false,
+  narratorProgress = '',
+  narratorError = null,
+  syncDurationToNarrator = false,
+  onSyncDurationToNarratorChange,
+  audioLock = false,
+  onGenerateNarratorSegment,
+  onGenerateNarratorAll,
+  onPreviewNarrator,
+  onDownloadNarratorWav,
+  onClearNarrator,
 }: TimelineWorkbenchProps) {
   const vis = { ...DEFAULT_TRACK_VISIBILITY, ...(trackVisibility ?? {}) };
   const hiddenTrackCount = (Object.keys(vis) as ToggleableTrackKey[]).filter((k) => !vis[k]).length;
@@ -2902,6 +2941,99 @@ export function TimelineWorkbench({
                   className="accent-[#22C55E] cursor-pointer shrink-0"
                 />
               </label>
+
+              {/* Audio Narator AI (TTS) Status & Mixer */}
+              {(() => {
+                const clipList = narratorClips ? Object.values(narratorClips) : [];
+                const narratorReady = clipList.length > 0;
+                const narratorTotalDur = clipList.reduce((acc, c) => acc + (c.durationSec || 0), 0);
+                const narratorVol = audioMix.narratorVolume ?? 1;
+                const narratorDuck = audioMix.narratorDucking !== false;
+                return (
+                  <div className="pt-2.5 border-t border-[#1F2735] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                        <Mic className="w-3.5 h-3.5 text-[#38BDF8]" />
+                        <span>Audio Narator AI (TTS)</span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[10px] font-medium ${
+                          narratorReady
+                            ? 'border-[#166534] bg-[#0B2416] text-[#86EFAC]'
+                            : 'border-[#242E3F] bg-[#11161F] text-[#94A3B8]'
+                        }`}
+                      >
+                        {narratorReady
+                          ? `Siap diputar · ${clipList.length}/${plan.segments.length} seg (${narratorTotalDur.toFixed(1)}s)`
+                          : 'Belum dibuat'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-[#94A3B8] mb-1">
+                        <span>Volume Narator AI</span>
+                        <span className="font-mono tabular-nums text-white">
+                          {Math.round(narratorVol * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={narratorVol}
+                        onChange={(e) =>
+                          onAudioMixChange({ ...audioMix, narratorVolume: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#38BDF8] cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!narratorReady || !onPreviewNarrator}
+                        onClick={() => onPreviewNarrator?.()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#38BDF8] disabled:opacity-45 text-[11px] font-medium text-[#E2E8F0] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Play className="w-3 h-3 text-[#38BDF8]" />
+                        Putar Pratinjau
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!narratorReady || !onDownloadNarratorWav}
+                        onClick={() => onDownloadNarratorWav?.()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#475569] disabled:opacity-45 text-[11px] font-medium text-[#CBD5E1] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Download className="w-3 h-3" />
+                        Unduh .WAV
+                      </button>
+                      {narratorReady && onClearNarrator && (
+                        <button
+                          type="button"
+                          onClick={onClearNarrator}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#7F1D1D]/70 bg-[#2B0F12]/70 hover:bg-[#7F1D1D] text-[11px] font-medium text-[#FCA5A5] hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Hapus Narator
+                        </button>
+                      )}
+                    </div>
+
+                    <label className="flex items-center justify-between gap-2 text-[11px] text-[#CBD5E1] cursor-pointer">
+                      <span>Auto-Ducking BGM (-10 dB saat narator bicara)</span>
+                      <input
+                        type="checkbox"
+                        checked={narratorDuck}
+                        onChange={(e) =>
+                          onAudioMixChange({ ...audioMix, narratorDucking: e.target.checked })
+                        }
+                        className="accent-[#38BDF8] cursor-pointer shrink-0"
+                      />
+                    </label>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Color Filter & Grading Card */}
@@ -3808,8 +3940,136 @@ export function TimelineWorkbench({
                       className="w-full accent-[#EA580C] cursor-pointer mt-1.5"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[11px] text-[#94A3B8] mb-1">Gaya Huruf</label>
+                    <select
+                      aria-label="Gaya huruf caption"
+                      value={captionEditorSeg.caption.text_case || 'original'}
+                      onChange={(e) =>
+                        onUpdateSegment(captionEditorSeg.segment_id, (seg) => ({
+                          ...seg,
+                          caption: {
+                            ...seg.caption,
+                            text_case: e.target.value as CaptionTextCase,
+                          },
+                        }))
+                      }
+                      className="w-full rounded-md border border-[#242E3F] bg-[#0B0E14] px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                    >
+                      {CAPTION_TEXT_CASE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
+
+              {/* Suara Narator AI (TTS) — Generate Caption -> Audio */}
+              {(onGenerateNarratorSegment || onGenerateNarratorAll) && (
+                <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <Mic className="w-3.5 h-3.5 text-[#38BDF8]" />
+                      <span>Suara Narator AI (TTS)</span>
+                    </div>
+                    {narratorClips && narratorClips[captionEditorSeg.segment_id] && (
+                      <span className="px-1.5 py-0.5 rounded border border-[#166534] bg-[#0B2416] text-[10px] font-mono text-[#86EFAC]">
+                        Segmen siap · {narratorClips[captionEditorSeg.segment_id].durationSec.toFixed(1)}s
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 @md:grid-cols-[1fr_auto] gap-2 items-end">
+                    <div>
+                      <label className="block text-[10px] text-[#94A3B8] mb-1">
+                        Persona Suara Narator
+                      </label>
+                      <select
+                        aria-label="Persona suara narator AI"
+                        value={narratorVoiceId}
+                        disabled={isGeneratingNarrator}
+                        onChange={(e) => onNarratorVoiceChange?.(e.target.value as NarratorVoiceId)}
+                        className="w-full rounded-md border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#38BDF8] disabled:opacity-50"
+                      >
+                        {NARRATOR_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} ({v.hint})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {onGenerateNarratorSegment && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingNarrator || !captionEditorSeg.caption.text.trim()}
+                        onClick={() => onGenerateNarratorSegment(captionEditorSeg.segment_id)}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#38BDF8]/50 bg-[#38BDF8]/10 hover:bg-[#0284C7] disabled:opacity-45 text-[11px] font-medium text-[#7DD3FC] hover:text-white transition-colors cursor-pointer whitespace-nowrap disabled:cursor-not-allowed"
+                      >
+                        {isGeneratingNarrator ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                        Bacakan Segmen Ini (Narator AI)
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      className={`inline-flex items-center gap-1.5 text-[11px] ${
+                        audioLock ? 'text-[#64748B]' : 'text-[#CBD5E1] cursor-pointer'
+                      }`}
+                      title={
+                        audioLock
+                          ? 'Kunci Audio aktif — matikan Kunci Audio di Studio untuk menyelaraskan durasi segmen otomatis'
+                          : 'Sesuaikan durasi segmen dengan panjang audio suara narator (Undo tersedia)'
+                      }
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(syncDurationToNarrator) && !audioLock}
+                        disabled={audioLock || isGeneratingNarrator}
+                        onChange={(e) => onSyncDurationToNarratorChange?.(e.target.checked)}
+                        className="accent-[#38BDF8] cursor-pointer disabled:cursor-not-allowed"
+                      />
+                      <span>
+                        Selaraskan durasi segmen dengan durasi suara narator
+                        {audioLock ? ' (Kunci Audio aktif)' : ''}
+                      </span>
+                    </label>
+
+                    {onGenerateNarratorAll && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingNarrator || plan.segments.length === 0}
+                        onClick={onGenerateNarratorAll}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap disabled:cursor-not-allowed"
+                      >
+                        {isGeneratingNarrator ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>{narratorProgress || 'Membuat Narator...'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Generate Narator Semua Segmen (1-Klik)</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {narratorError && (
+                    <p className="text-[11px] text-[#FCA5A5] bg-[#450A0A]/50 border border-[#7F1D1D] rounded px-2.5 py-1.5">
+                      {narratorError}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* 1-Click Style Profile Theme Packs (Global Style + Caption + B-Roll Theme) */}
               {onApplyThemePack && (

@@ -18,6 +18,10 @@ import {
   mapStockBrollError,
   searchStockBroll,
 } from './lib/stockBroll.ts';
+import {
+  generateNarratorTts,
+  mapNarratorTtsError,
+} from './lib/narratorTts.ts';
 
 dotenv.config();
 
@@ -164,6 +168,18 @@ async function startServer() {
     } catch (err: unknown) {
       const mapped = mapStockBrollError(err);
       console.error('Error in /api/stock-broll-download:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/tts-narrator', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await generateNarratorTts(body);
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapNarratorTtsError(err);
+      console.error('Error in /api/tts-narrator:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
   });

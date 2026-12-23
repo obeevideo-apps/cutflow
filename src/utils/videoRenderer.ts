@@ -22,6 +22,12 @@ import {
   applyVideoPreservesPitch,
   getClipPlaybackStateAtTime,
 } from './speedCurve';
+import {
+  applyCaptionTextCase,
+  isNarratorSpeakingAtTime,
+  NARRATOR_DUCK_FACTOR,
+  type NarratorClip,
+} from './narratorAudio';
 
 export interface BRollAsset {
   file: File;
@@ -39,6 +45,7 @@ export interface RenderOptions {
   sfxEnabled: boolean;
   trackVisibility?: TrackVisibilityMap;
   brollAssets: Record<number, BRollAsset>;
+  narratorClips?: Record<number, NarratorClip>;
   fallbackCreatorImageUrl: string;
   fallbackBrollImageUrl: string;
   signal: AbortSignal;
@@ -265,10 +272,16 @@ function drawDynamicCaption(
     seg.caption.highlight_color || plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
   const isUppercase = preset?.captionCase !== 'title';
 
-  const rawWords = seg.caption.text.trim().split(/\s+/).filter(Boolean).slice(0, 4);
+  const hasExplicitCase = Boolean(seg.caption.text_case);
+  const casedText = hasExplicitCase
+    ? applyCaptionTextCase(seg.caption.text.trim(), seg.caption.text_case)
+    : seg.caption.text.trim();
+  const rawWords = casedText.split(/\s+/).filter(Boolean).slice(0, 4);
   if (rawWords.length === 0) return;
 
-  const displayWords = rawWords.map((w) => (isUppercase ? w.toUpperCase() : w));
+  const displayWords = hasExplicitCase
+    ? rawWords
+    : rawWords.map((w) => (isUppercase ? w.toUpperCase() : w));
   const highlightedIndices = getHighlightedWordIndices(displayWords, seg.caption.highlight_word || '');
 
   // Entry animation progress (first 0.22s)
@@ -484,6 +497,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     sfxEnabled,
     trackVisibility,
     brollAssets,
+    narratorClips,
     fallbackCreatorImageUrl,
     fallbackBrollImageUrl,
     signal,
@@ -499,6 +513,8 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
   const highlightColor = plan.style_profile?.highlight_color || preset?.accentHex || '#FACC15';
   const voiceVolume = audioMix?.voiceVolume ?? 1;
+  const narratorVolume = audioMix?.narratorVolume ?? 1;
+  const narratorDucking = audioMix?.narratorDucking !== false;
   const bgmVolume = tv.bgm ? audioMix?.bgmVolume ?? 0.28 : 0;
   const sfxScale = audioMix?.sfxVolume ?? 0.85;
   const autoDucking = Boolean(audioMix?.autoDucking);
@@ -606,6 +622,35 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     }
   }
 
+  // Decode generated AI narrator WAV clips for sample-accurate mixing into rendered video
+  const decodedNarratorClips: Array<{
+    segmentId: number;
+    startSec: number;
+    buffer: AudioBuffer;
+  }> = [];
+  const narratorGainNode = audioCtx.createGain();
+  narratorGainNode.gain.value = Math.max(0, Math.min(1.5, narratorVolume));
+  narratorGainNode.connect(audioDestination);
+  if (narratorClips && Object.keys(narratorClips).length > 0 && narratorVolume > 0) {
+    for (const seg of plan.segments) {
+      const clip = narratorClips[seg.segment_id];
+      if (!clip) continue;
+      try {
+        const arr = await clip.blob.arrayBuffer();
+        const buffer = await audioCtx.decodeAudioData(arr.slice(0));
+        decodedNarratorClips.push({
+          segmentId: seg.segment_id,
+          startSec: Math.max(0, seg.start_time),
+          buffer,
+        });
+      } catch {
+        // Ignore single broken clip so export still succeeds
+      }
+    }
+  }
+  const activeNarratorSources: AudioBufferSourceNode[] = [];
+  const triggeredNarratorSegIds = new Set<number>();
+
   const canvasStream = canvas.captureStream(30);
   const combinedStream = new MediaStream([
     ...canvasStream.getVideoTracks(),
@@ -648,6 +693,15 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
         media.src = '';
       }
     });
+    activeNarratorSources.forEach((src) => {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+    activeNarratorSources.length = 0;
     try {
       silentOsc.stop();
     } catch {
@@ -776,7 +830,29 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
             null;
 
-          // Smooth BGM fade-in, trim window, speech-aware auto-ducking, and fade-out
+          // Trigger decoded AI narrator clips at their exact segment start_time
+          if (decodedNarratorClips.length > 0 && narratorVolume > 0) {
+            for (let i = 0; i < decodedNarratorClips.length; i++) {
+              const entry = decodedNarratorClips[i];
+              if (triggeredNarratorSegIds.has(entry.segmentId)) continue;
+              const offset = clampedTime - entry.startSec;
+              if (offset >= -0.02 && offset < entry.buffer.duration - 0.05) {
+                triggeredNarratorSegIds.add(entry.segmentId);
+                try {
+                  const src = audioCtx.createBufferSource();
+                  src.buffer = entry.buffer;
+                  src.connect(narratorGainNode);
+                  const safeOffset = Math.max(0, offset);
+                  src.start(audioCtx.currentTime, safeOffset);
+                  activeNarratorSources.push(src);
+                } catch {
+                  // Ignore scheduling errors
+                }
+              }
+            }
+          }
+
+          // Smooth BGM fade-in, trim window, speech-aware & narrator -10 dB auto-ducking, and fade-out
           if (bgmAudio && bgmGainNode && bgmVolume > 0) {
             const bStart = Math.max(0, bgmTiming?.start_sec ?? 0);
             const bDur = Math.max(0.3, bgmTiming?.duration_sec ?? totalDuration);
@@ -801,7 +877,10 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
                 fadeInDur > 0 ? Math.min(1, Math.max(0.05, bgmLocalElapsed / fadeInDur)) : 1;
               const fadeOutFrac = bgmRemaining <= 1.2 ? Math.max(0.02, bgmRemaining / 1.2) : 1;
               const hasSpeech = Boolean(activeSeg?.transcript_excerpt?.trim());
-              const duckFactor = autoDucking && hasSpeech ? 0.42 : 1;
+              const speechDuck = autoDucking && hasSpeech ? 0.42 : 1;
+              const isNarratorNow = isNarratorSpeakingAtTime(plan, narratorClips, clampedTime);
+              const narratorDuck = narratorDucking && isNarratorNow ? NARRATOR_DUCK_FACTOR : 1;
+              const duckFactor = Math.min(speechDuck, narratorDuck);
               const targetBgmGain = Math.max(
                 0.001,
                 bgmVolume * fadeInFrac * fadeOutFrac * duckFactor

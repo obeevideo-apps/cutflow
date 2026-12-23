@@ -72,6 +72,13 @@ import {
   getClipPlaybackStateAtTime,
   getClipTimelineTimeFromSource,
 } from '../utils/speedCurve';
+import {
+  applyCaptionTextCase,
+  findActiveNarratorAtTime,
+  isNarratorSpeakingAtTime,
+  NARRATOR_DUCK_FACTOR,
+  type NarratorClip,
+} from '../utils/narratorAudio';
 
 const DEMO_CREATOR_FRAME = '/src/assets/images/demo_creator_frame_1796439966328.jpg';
 const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
@@ -95,6 +102,7 @@ interface PreviewMonitorProps {
   onActiveSegmentChange: (segmentId: number) => void;
   onRequestSeek: (time: number, segmentId?: number) => void;
   brollAssets: Record<number, BRollAsset>;
+  narratorClips?: Record<number, NarratorClip>;
   trackVisibility?: TrackVisibilityMap;
   onDownloadSrt: () => void;
   onProxyFileReady?: (file: File | null, preset: ProxyPreset | null) => void;
@@ -251,6 +259,7 @@ export function PreviewMonitor({
   onActiveSegmentChange,
   onRequestSeek,
   brollAssets,
+  narratorClips,
   trackVisibility,
   onDownloadSrt,
   onProxyFileReady,
@@ -265,6 +274,7 @@ export function PreviewMonitor({
 }: PreviewMonitorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const narratorAudioRef = useRef<HTMLAudioElement | null>(null);
   const brollVideoRef = useRef<HTMLVideoElement | null>(null);
   const customBrollLayerRef = useRef<HTMLDivElement | null>(null);
   const demoBrollRef = useRef<HTMLDivElement | null>(null);
@@ -282,6 +292,9 @@ export function PreviewMonitor({
   planRef.current = plan;
   const brollAssetsRef = useRef<Record<number, BRollAsset>>(brollAssets);
   brollAssetsRef.current = brollAssets;
+  const narratorClipsRef = useRef<Record<number, NarratorClip> | undefined>(narratorClips);
+  narratorClipsRef.current = narratorClips;
+  const activeNarratorSegIdRef = useRef<number | null>(null);
   const tv = trackVisibility ?? DEFAULT_TRACK_VISIBILITY;
   const trackVisibilityRef = useRef<TrackVisibilityMap>(tv);
   trackVisibilityRef.current = tv;
@@ -925,6 +938,27 @@ export function PreviewMonitor({
       }
     }
 
+    const narEl = narratorAudioRef.current;
+    if (narEl) {
+      const narMatch = findActiveNarratorAtTime(currentPlan, narratorClipsRef.current, clamped);
+      if (isPlayingRef.current && narMatch) {
+        if (activeNarratorSegIdRef.current !== narMatch.clip.segmentId || narEl.dataset.clipUrl !== narMatch.clip.url) {
+          activeNarratorSegIdRef.current = narMatch.clip.segmentId;
+          narEl.src = narMatch.clip.url;
+          narEl.dataset.clipUrl = narMatch.clip.url;
+        }
+        narEl.volume = Math.max(0, Math.min(1, audioMixRef.current?.narratorVolume ?? 1));
+        try {
+          narEl.currentTime = Math.max(0, narMatch.offsetSec);
+        } catch {
+          // Ignore seek error before metadata loads
+        }
+        narEl.play().catch(() => {});
+      } else {
+        narEl.pause();
+      }
+    }
+
     applyMotionTransform(
       motionLayerRef.current,
       glitchOverlayRef.current,
@@ -995,25 +1029,61 @@ export function PreviewMonitor({
     }
   }, [isPlaying, playbackVideoUrl, tv.footage]);
 
-  // Sync voice & BGM audio volumes + Auto-Ducking when speaking/SFX is active
+  // Sync voice, narrator & BGM audio volumes + Auto-Ducking (-10 dB when narrator speaks)
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.volume = Math.max(0, Math.min(1, audioMix?.voiceVolume ?? 1));
     }
+    if (narratorAudioRef.current) {
+      narratorAudioRef.current.volume = Math.max(0, Math.min(1, audioMix?.narratorVolume ?? 1));
+    }
     if (bgmAudioRef.current) {
       const baseBgm = Math.max(0, Math.min(1, audioMix?.bgmVolume ?? 0.28));
       const hasSpeech = Boolean(activeSegment?.transcript_excerpt?.trim());
-      const duckFactor = audioMix?.autoDucking && hasSpeech ? 0.42 : 1;
+      const speechDuck = audioMix?.autoDucking && hasSpeech ? 0.42 : 1;
+      const narratorActiveNow = isNarratorSpeakingAtTime(plan, narratorClips, virtualTimeRef.current);
+      const narratorDuck = audioMix?.narratorDucking !== false && narratorActiveNow ? NARRATOR_DUCK_FACTOR : 1;
+      const duckFactor = Math.min(speechDuck, narratorDuck);
       bgmAudioRef.current.volume = Number((baseBgm * duckFactor).toFixed(3));
     }
   }, [
     audioMix?.voiceVolume,
     audioMix?.bgmVolume,
+    audioMix?.narratorVolume,
+    audioMix?.narratorDucking,
     audioMix?.autoDucking,
     activeSegment?.transcript_excerpt,
+    narratorClips,
+    plan,
     playbackVideoUrl,
     bgmUrl,
   ]);
+
+  useEffect(() => {
+    const narEl = narratorAudioRef.current;
+    if (!narEl) return;
+    if (!isPlaying) {
+      narEl.pause();
+    } else {
+      const narMatch = findActiveNarratorAtTime(plan, narratorClips, virtualTimeRef.current);
+      if (narMatch) {
+        if (activeNarratorSegIdRef.current !== narMatch.clip.segmentId || narEl.dataset.clipUrl !== narMatch.clip.url) {
+          activeNarratorSegIdRef.current = narMatch.clip.segmentId;
+          narEl.src = narMatch.clip.url;
+          narEl.dataset.clipUrl = narMatch.clip.url;
+        }
+        narEl.volume = Math.max(0, Math.min(1, audioMixRef.current?.narratorVolume ?? 1));
+        try {
+          narEl.currentTime = Math.max(0, narMatch.offsetSec);
+        } catch {
+          // Ignore
+        }
+        narEl.play().catch(() => {});
+      } else {
+        narEl.pause();
+      }
+    }
+  }, [isPlaying, plan, narratorClips]);
 
   useEffect(() => {
     const bgmEl = bgmAudioRef.current;
@@ -1187,16 +1257,67 @@ export function PreviewMonitor({
         virtualTimeRef.current = dur;
         updateTimeDom(dur);
         if (video && !video.paused) video.pause();
+        if (narratorAudioRef.current && !narratorAudioRef.current.paused) {
+          narratorAudioRef.current.pause();
+        }
         onPlayStateChangeRef.current(false);
         return;
       }
       virtualTimeRef.current = t;
 
-      // Sync BGM playback & trim window
+      // Sync AI narrator audio clip with Timeline playhead (works with or without uploaded video)
+      const narEl = narratorAudioRef.current;
+      const narMatch = findActiveNarratorAtTime(currentPlan, narratorClipsRef.current, t);
+      if (narEl) {
+        if (narMatch) {
+          const switchedClip =
+            activeNarratorSegIdRef.current !== narMatch.clip.segmentId ||
+            narEl.dataset.clipUrl !== narMatch.clip.url;
+          if (switchedClip) {
+            activeNarratorSegIdRef.current = narMatch.clip.segmentId;
+            narEl.src = narMatch.clip.url;
+            narEl.dataset.clipUrl = narMatch.clip.url;
+            try {
+              narEl.currentTime = Math.max(0, narMatch.offsetSec);
+            } catch {
+              // Ignore
+            }
+          } else if (
+            narEl.readyState >= 1 &&
+            Math.abs(narEl.currentTime - narMatch.offsetSec) > 0.18
+          ) {
+            try {
+              narEl.currentTime = Math.max(0, narMatch.offsetSec);
+            } catch {
+              // Ignore
+            }
+          }
+          narEl.volume = Math.max(0, Math.min(1, audioMixRef.current?.narratorVolume ?? 1));
+          if (narEl.paused) {
+            narEl.play().catch(() => {});
+          }
+        } else if (!narEl.paused) {
+          narEl.pause();
+        }
+      }
+
+      // Sync BGM playback, trim window & dynamic -10 dB Auto-Ducking when narrator speaks
       const bgmEl = bgmAudioRef.current;
       if (bgmEl && bgmUrl) {
         const bgmState = resolveBgmState(t);
         if (trackVisibilityRef.current.bgm && bgmState.active) {
+          const baseBgm = Math.max(0, Math.min(1, audioMixRef.current?.bgmVolume ?? 0.28));
+          const activeNowSeg = findSegmentAtTime(currentPlan, t);
+          const hasSpeech = Boolean(activeNowSeg?.transcript_excerpt?.trim());
+          const speechDuck = audioMixRef.current?.autoDucking && hasSpeech ? 0.42 : 1;
+          const narratorDuck =
+            audioMixRef.current?.narratorDucking !== false && Boolean(narMatch)
+              ? NARRATOR_DUCK_FACTOR
+              : 1;
+          const desiredVol = Number((baseBgm * Math.min(speechDuck, narratorDuck)).toFixed(3));
+          if (Math.abs(bgmEl.volume - desiredVol) > 0.01) {
+            bgmEl.volume = desiredVol;
+          }
           if (bgmEl.paused) {
             try {
               bgmEl.currentTime = bgmState.offsetSec % Math.max(1, bgmEl.duration || 60);
@@ -1470,6 +1591,7 @@ export function PreviewMonitor({
         sfxEnabled,
         trackVisibility: tv,
         brollAssets,
+        narratorClips,
         fallbackCreatorImageUrl: DEMO_CREATOR_FRAME,
         fallbackBrollImageUrl: DEMO_BROLL_FRAME,
         signal: controller.signal,
@@ -1570,7 +1692,9 @@ export function PreviewMonitor({
   const cssColorFilter = buildCssFilterString(plan?.color_filter);
 
   const renderStyledCaption = (seg: EditSegment) => {
-    const words = (seg.caption?.text || '').split(/\s+/).filter(Boolean);
+    const casedText = applyCaptionTextCase(seg.caption?.text || '', seg.caption?.text_case);
+    const hasExplicitCase = Boolean(seg.caption?.text_case);
+    const words = casedText.split(/\s+/).filter(Boolean);
     const highlightedIndices = getHighlightedWordIndices(words, seg.caption?.highlight_word || '');
     const animClass = `caption-${seg.caption?.animation || 'pop_scale'}`;
     const boxStyle = seg.caption?.box_style || 'none';
@@ -1629,7 +1753,11 @@ export function PreviewMonitor({
         <p
           className={`font-display leading-tight tracking-tight ${
             activePreset?.fontWeight || 'font-extrabold'
-          } ${activePreset?.captionCase === 'title' || isSerifCaption ? '' : 'uppercase'}`}
+          } ${
+            hasExplicitCase || activePreset?.captionCase === 'title' || isSerifCaption
+              ? ''
+              : 'uppercase'
+          }`}
           style={{
             color: resolvedBaseColor,
             fontSize: `${computedFontPx}px`,
@@ -2157,6 +2285,7 @@ export function PreviewMonitor({
           {/* Stable GPU-accelerated Motion Layer — NEVER keyed by segment_id so <video> never remounts! */}
           <div ref={motionLayerRef} className="relative w-full h-full gpu-video-layer [container-type:size]">
             {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" />}
+            <audio ref={narratorAudioRef} preload="auto" />
             {playbackVideoUrl && (
               <video
                 ref={videoRef}

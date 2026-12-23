@@ -82,6 +82,9 @@ export interface AudioMixConfig {
   bgmName?: string;
   bgmTiming?: BgmTimingConfig;
   autoDucking?: boolean;
+  narratorVolume?: number; // 0 - 1 (default 1)
+  narratorVoiceId?: 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+  narratorDucking?: boolean; // default true (-10 dB BGM while narrator speaks)
 }
 
 export type ToggleableTrackKey = 'footage' | 'caption' | 'motion' | 'broll' | 'sfx' | 'bgm';
@@ -236,12 +239,15 @@ export const CAPTION_COLOR_PALETTES: CaptionColorPalette[] = [
   { id: 'slate_gold', label: 'Abu · Emas', textColor: '#E2E8F0', highlightColor: '#FDE047' },
 ];
 
+export type CaptionTextCase = 'original' | 'uppercase' | 'sentence' | 'capitalize';
+
 export interface CaptionConfig {
   text: string;
   highlight_word: string;
   animation: CaptionAnimation;
   position: CaptionPosition;
   box_style?: CaptionBoxStyle;
+  text_case?: CaptionTextCase;
   font_scale?: number;
   text_color?: string;
   highlight_color?: string;
