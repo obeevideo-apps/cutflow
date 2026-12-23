@@ -41,6 +41,7 @@ import {
   type PromptVisualMood,
 } from '../utils/brollPromptBuilder';
 import type { BRollAsset } from '../utils/videoRenderer';
+import { StockBRollSearchPanel } from './StockBRollSearchPanel';
 
 export const MOTION_GRAPHIC_OPTIONS: Array<{ value: MotionGraphicTemplate; label: string }> = [
   { value: 'none', label: 'Tidak ada (Kamera / Stok)' },
@@ -206,7 +207,7 @@ export function BRollEditModal({
   const [isPlaying, setIsPlaying] = useState(true);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [previewElapsed, setPreviewElapsed] = useState(0);
-  const [modalTab, setModalTab] = useState<'editor' | 'prompts'>('editor');
+  const [modalTab, setModalTab] = useState<'editor' | 'stock' | 'prompts'>('editor');
   const [promptMood, setPromptMood] = useState<PromptVisualMood>('cinematic_dark');
   const [customIdea, setCustomIdea] = useState('');
   const [flowPrompt, setFlowPrompt] = useState('');
@@ -1004,7 +1005,7 @@ export function BRollEditModal({
               <button
                 type="button"
                 onClick={() => setModalTab('editor')}
-                className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   modalTab === 'editor'
                     ? 'bg-[#1D2534] text-white'
                     : 'text-[#94A3B8] hover:text-white'
@@ -1015,19 +1016,51 @@ export function BRollEditModal({
               </button>
               <button
                 type="button"
+                onClick={() => setModalTab('stock')}
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  modalTab === 'stock'
+                    ? 'bg-[#1D2534] text-white'
+                    : 'text-[#94A3B8] hover:text-white'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-[#38BDF8]" />
+                Cari Stok
+              </button>
+              <button
+                type="button"
                 onClick={() => setModalTab('prompts')}
-                className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   modalTab === 'prompts'
                     ? 'bg-[#1D2534] text-white'
                     : 'text-[#94A3B8] hover:text-white'
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5 text-[#FACC15]" />
-                Prompt Google Flow &amp; Gemini
+                Prompt AI
               </button>
             </div>
 
-            {modalTab === 'prompts' ? (
+            {modalTab === 'stock' ? (
+              <StockBRollSearchPanel
+                initialQuery={
+                  segment.b_roll.stock_search_query_en ||
+                  suggestedStock ||
+                  segment.caption.text ||
+                  ''
+                }
+                defaultAspectMode={defaultAspectMode}
+                onQueryChange={(nextQuery) =>
+                  updateBroll({ stock_search_query_en: nextQuery })
+                }
+                onAttachBrollFile={(file, usedQuery) => {
+                  onAttachBroll(segment.segment_id, file);
+                  updateBroll({
+                    needed: true,
+                    stock_search_query_en: usedQuery,
+                  });
+                }}
+              />
+            ) : modalTab === 'prompts' ? (
               <div className="space-y-3">
                 {/* Mood + AI Enhance Controls */}
                 <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3.5 space-y-3">
@@ -1632,6 +1665,14 @@ export function BRollEditModal({
                     className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-[#EA580C]"
                   />
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setModalTab('stock')}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#38BDF8]/50 bg-[#38BDF8]/15 hover:bg-[#0284C7] text-[10px] font-medium text-[#7DD3FC] hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Search className="w-2.5 h-2.5" />
+                      <span>Cari Stok di Aplikasi</span>
+                    </button>
                     <a
                       href={pexelsSearchUrl}
                       target="_blank"

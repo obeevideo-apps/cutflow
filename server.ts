@@ -13,6 +13,11 @@ import {
   runStatelessAnalysis,
   startGeminiResumableUpload,
 } from './lib/geminiStudio.ts';
+import {
+  fetchAllowedStockMedia,
+  mapStockBrollError,
+  searchStockBroll,
+} from './lib/stockBroll.ts';
 
 dotenv.config();
 
@@ -130,6 +135,35 @@ async function startServer() {
     } catch (err: unknown) {
       const mapped = mapAnalysisError(err);
       console.error('Error in /api/extract-captions:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/stock-broll-search', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await searchStockBroll(body);
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapStockBrollError(err);
+      console.error('Error in /api/stock-broll-search:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/stock-broll-download', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const media = await fetchAllowedStockMedia(body);
+      res.setHeader('Content-Type', media.contentType);
+      res.setHeader('Content-Length', String(media.buffer.byteLength));
+      res.setHeader('Content-Disposition', `attachment; filename="${media.fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.status(200).send(media.buffer);
+    } catch (err: unknown) {
+      const mapped = mapStockBrollError(err);
+      console.error('Error in /api/stock-broll-download:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
   });

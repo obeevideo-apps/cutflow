@@ -4228,6 +4228,7 @@ export default function App() {
         highlightColor={plan?.style_profile?.highlight_color || '#FACC15'}
         selectedStyle={plan?.selected_style}
         styleProfile={plan?.style_profile}
+        defaultAspectMode={aspectMode}
         videoUrl={videoUrl}
         onClose={() => setBrollModalSegmentId(null)}
         onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}
