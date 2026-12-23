@@ -1,28 +1,207 @@
 import type { CaptionTextCase, EditingPlan } from '../types/editor';
 
-export type NarratorVoiceId = 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+export type NarratorProviderId = 'gemini' | 'edge' | 'elevenlabs';
+
+export type GeminiNarratorVoiceId = 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+export type EdgeNarratorVoiceId = 'edge_ardi' | 'edge_gadis';
+export type ElevenLabsNarratorVoiceId =
+  | 'el_rachel'
+  | 'el_adam'
+  | 'el_sarah'
+  | 'el_liam'
+  | 'el_aria'
+  | 'el_george';
+
+export type NarratorVoiceId =
+  | GeminiNarratorVoiceId
+  | EdgeNarratorVoiceId
+  | ElevenLabsNarratorVoiceId;
+
+export interface NarratorProviderOption {
+  id: NarratorProviderId;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+}
 
 export interface NarratorVoiceOption {
   id: NarratorVoiceId;
+  provider: NarratorProviderId;
   label: string;
   voiceName: string;
   hint: string;
 }
 
+export interface NarratorProviderStatusMap {
+  gemini: boolean;
+  edge: boolean;
+  elevenlabs: boolean;
+}
+
+export const NARRATOR_PROVIDERS: NarratorProviderOption[] = [
+  {
+    id: 'gemini',
+    label: 'Gemini TTS — Resmi & Stabil',
+    shortLabel: 'Gemini TTS',
+    badge: 'Default',
+    description: '6 persona suara Indonesia natural via server GEMINI_API_KEY.',
+  },
+  {
+    id: 'edge',
+    label: 'Edge Neural TTS — Gratis Tanpa Key',
+    shortLabel: 'Edge Neural',
+    badge: 'Gratis',
+    description: 'Suara Ardi & Gadis (id-ID Neural) + atur kecepatan & pitch.',
+  },
+  {
+    id: 'elevenlabs',
+    label: 'ElevenLabs — Ekspresif (Free Tier)',
+    shortLabel: 'ElevenLabs',
+    badge: 'API Key',
+    description: 'Intonasi paling natural via ELEVENLABS_API_KEY di server/Vercel.',
+  },
+];
+
 export const NARRATOR_VOICES: NarratorVoiceOption[] = [
-  { id: 'arya', label: 'Arya — Energik & Ramah', voiceName: 'Puck', hint: 'Reels & promo cepat' },
-  { id: 'nadia', label: 'Nadia — Profesional & Jelas', voiceName: 'Kore', hint: 'Edukasi & bisnis' },
-  { id: 'bima', label: 'Bima — Berat & Elegan', voiceName: 'Charon', hint: 'Brand premium' },
-  { id: 'siti', label: 'Siti — Santai & Hangat', voiceName: 'Zephyr', hint: 'Storytelling produk' },
-  { id: 'raka', label: 'Raka — Tegas & Informatif', voiceName: 'Fenrir', hint: 'Review & penjelasan' },
+  {
+    id: 'arya',
+    provider: 'gemini',
+    label: 'Arya — Energik & Ramah',
+    voiceName: 'Puck',
+    hint: 'Reels & promo cepat',
+  },
+  {
+    id: 'nadia',
+    provider: 'gemini',
+    label: 'Nadia — Profesional & Jelas',
+    voiceName: 'Kore',
+    hint: 'Edukasi & bisnis',
+  },
+  {
+    id: 'bima',
+    provider: 'gemini',
+    label: 'Bima — Berat & Elegan',
+    voiceName: 'Charon',
+    hint: 'Brand premium',
+  },
+  {
+    id: 'siti',
+    provider: 'gemini',
+    label: 'Siti — Santai & Hangat',
+    voiceName: 'Zephyr',
+    hint: 'Storytelling produk',
+  },
+  {
+    id: 'raka',
+    provider: 'gemini',
+    label: 'Raka — Tegas & Informatif',
+    voiceName: 'Fenrir',
+    hint: 'Review & penjelasan',
+  },
   {
     id: 'laras',
+    provider: 'gemini',
     label: 'Laras — Lembut & Persuasif',
     voiceName: 'Aoede',
     hint: 'Skincare, herbal & lifestyle',
   },
 ];
 
+export const EDGE_NARRATOR_VOICES: NarratorVoiceOption[] = [
+  {
+    id: 'edge_ardi',
+    provider: 'edge',
+    label: 'Ardi Neural — Pria Jernih',
+    voiceName: 'id-ID-ArdiNeural',
+    hint: 'Edukasi, review & bisnis',
+  },
+  {
+    id: 'edge_gadis',
+    provider: 'edge',
+    label: 'Gadis Neural — Wanita Natural',
+    voiceName: 'id-ID-GadisNeural',
+    hint: 'Storytelling, promo & lifestyle',
+  },
+];
+
+export const ELEVENLABS_NARRATOR_VOICES: NarratorVoiceOption[] = [
+  {
+    id: 'el_rachel',
+    provider: 'elevenlabs',
+    label: 'Rachel — Lembut & Storytelling',
+    voiceName: '21m00Tcm4TlvDq8ikWAM',
+    hint: 'Narasi hangat & produk',
+  },
+  {
+    id: 'el_adam',
+    provider: 'elevenlabs',
+    label: 'Adam — Berat & Dokumenter',
+    voiceName: 'pNInz6obpgDQGcFmaJgB',
+    hint: 'Brand premium & edukasi',
+  },
+  {
+    id: 'el_sarah',
+    provider: 'elevenlabs',
+    label: 'Sarah — Hangat & Profesional',
+    voiceName: 'EXAVITQu4vr4xnSDxMaL',
+    hint: 'Presentasi & bisnis',
+  },
+  {
+    id: 'el_liam',
+    provider: 'elevenlabs',
+    label: 'Liam — Muda & Energik',
+    voiceName: 'TX3LPaxmHKxFdv7VOQHJ',
+    hint: 'Reels & TikTok cepat',
+  },
+  {
+    id: 'el_aria',
+    provider: 'elevenlabs',
+    label: 'Aria — Ekspresif & Dinamis',
+    voiceName: '9BWtsMINqrJLrRacOk9x',
+    hint: 'Sosial media & iklan',
+  },
+  {
+    id: 'el_george',
+    provider: 'elevenlabs',
+    label: 'George — Tenang & Elegan',
+    voiceName: 'JBFqnCBsd6RMkjVDRZzb',
+    hint: 'Voice-over editorial',
+  },
+];
+
+export const ALL_NARRATOR_VOICES_BY_PROVIDER: Record<NarratorProviderId, NarratorVoiceOption[]> = {
+  gemini: NARRATOR_VOICES,
+  edge: EDGE_NARRATOR_VOICES,
+  elevenlabs: ELEVENLABS_NARRATOR_VOICES,
+};
+
+export function getVoicesForProvider(provider: NarratorProviderId): NarratorVoiceOption[] {
+  return ALL_NARRATOR_VOICES_BY_PROVIDER[provider] ?? NARRATOR_VOICES;
+}
+
+export function getDefaultVoiceForProvider(provider: NarratorProviderId): NarratorVoiceId {
+  switch (provider) {
+    case 'edge':
+      return 'edge_gadis';
+    case 'elevenlabs':
+      return 'el_rachel';
+    case 'gemini':
+    default:
+      return 'nadia';
+  }
+}
+
+export function resolveVoiceForProvider(
+  provider: NarratorProviderId,
+  voiceId?: string
+): NarratorVoiceId {
+  const list = getVoicesForProvider(provider);
+  const found = list.find((v) => v.id === voiceId);
+  return found ? found.id : getDefaultVoiceForProvider(provider);
+}
+
+export const DEFAULT_NARRATOR_PROVIDER_ID: NarratorProviderId = 'gemini';
 export const DEFAULT_NARRATOR_VOICE_ID: NarratorVoiceId = 'nadia';
 
 /** Exact -10 dB multiplier (10^(-10/20)) for Auto-Ducking BGM while narrator speaks */
@@ -33,8 +212,16 @@ export interface NarratorClip {
   blob: Blob;
   url: string;
   durationSec: number;
-  voiceId: NarratorVoiceId;
+  provider: NarratorProviderId;
+  voiceId: string;
   text: string;
+}
+
+export interface SynthesizeNarratorOptions {
+  provider?: NarratorProviderId;
+  ratePercent?: number;
+  pitchPercent?: number;
+  customVoiceId?: string;
 }
 
 export const CAPTION_TEXT_CASE_OPTIONS: Array<{ value: CaptionTextCase; label: string }> = [
@@ -56,10 +243,29 @@ export function applyCaptionTextCase(text: string, textCase?: CaptionTextCase): 
     case 'capitalize':
       return text
         .toLowerCase()
-        .replace(/(^|\s+)([a-zà-öø-ÿ])/g, (_all, space: string, ch: string) => `${space}${ch.toUpperCase()}`);
+        .replace(
+          /(^|\s+)([a-zà-öø-ÿ])/g,
+          (_all, space: string, ch: string) => `${space}${ch.toUpperCase()}`
+        );
     case 'original':
     default:
       return text;
+  }
+}
+
+export async function fetchNarratorProviderStatus(): Promise<NarratorProviderStatusMap | null> {
+  try {
+    const res = await fetch('/api/tts-narrator-status', { method: 'GET' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { providers?: Partial<NarratorProviderStatusMap> };
+    if (!data.providers) return null;
+    return {
+      gemini: Boolean(data.providers.gemini),
+      edge: data.providers.edge !== false,
+      elevenlabs: Boolean(data.providers.elevenlabs),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -98,29 +304,58 @@ function readWavDurationFromBytes(bytes: Uint8Array): number | null {
   return null;
 }
 
+async function decodeAudioDurationFromBlob(blob: Blob): Promise<number | null> {
+  try {
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return null;
+    const ctx = new AudioContextClass();
+    try {
+      const arr = await blob.arrayBuffer();
+      const buffer = await ctx.decodeAudioData(arr.slice(0));
+      return Number.isFinite(buffer.duration) && buffer.duration > 0
+        ? Number(buffer.duration.toFixed(3))
+        : null;
+    } finally {
+      ctx.close().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function synthesizeNarratorSegment(
   segmentId: number,
   text: string,
-  voiceId: NarratorVoiceId
+  voiceId: string,
+  options?: SynthesizeNarratorOptions
 ): Promise<NarratorClip> {
   const cleanText = text.trim();
   if (!cleanText) {
     throw new Error('Teks caption segmen ini masih kosong.');
   }
 
+  const provider: NarratorProviderId = options?.provider || DEFAULT_NARRATOR_PROVIDER_ID;
+
   const res = await fetch('/api/tts-narrator', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text: cleanText,
+      provider,
       voiceId,
+      ratePercent: options?.ratePercent,
+      pitchPercent: options?.pitchPercent,
+      customVoiceId: options?.customVoiceId?.trim() || undefined,
     }),
   });
 
   const data = (await res.json().catch(() => ({}))) as {
     audioBase64?: string;
     mimeType?: string;
-    voiceId?: NarratorVoiceId;
+    provider?: NarratorProviderId;
+    voiceId?: string;
     durationSec?: number;
     error?: string;
   };
@@ -135,14 +370,17 @@ export async function synthesizeNarratorSegment(
   arrayCopy.set(bytes);
   const blob = new Blob([arrayCopy], { type: mimeType });
   const url = URL.createObjectURL(blob);
-  const headerDur = readWavDurationFromBytes(bytes);
-  const durationSec = Math.max(0.2, headerDur ?? Number(data.durationSec || 1.5));
+
+  const wavDur = mimeType.includes('wav') ? readWavDurationFromBytes(bytes) : null;
+  const decodedDur = wavDur ?? (await decodeAudioDurationFromBlob(blob));
+  const durationSec = Math.max(0.2, decodedDur ?? Number(data.durationSec || 1.5));
 
   return {
     segmentId,
     blob,
     url,
     durationSec,
+    provider: data.provider || provider,
     voiceId: data.voiceId || voiceId,
     text: cleanText,
   };
@@ -216,7 +454,6 @@ function extractPcmFromWav(bytes: Uint8Array): { pcm: Int16Array; sampleRate: nu
       const frameCount = Math.floor(safeSize / (2 * channels));
       const pcm = new Int16Array(frameCount);
       for (let i = 0; i < frameCount; i++) {
-        // Take mono or left channel
         pcm[i] = view.getInt16(offset + 8 + i * 2 * channels, true);
       }
       return { pcm, sampleRate };
@@ -226,9 +463,37 @@ function extractPcmFromWav(bytes: Uint8Array): { pcm: Int16Array; sampleRate: nu
   return null;
 }
 
+function resampleMonoFloatToInt16(
+  input: Float32Array,
+  fromRate: number,
+  toRate: number
+): Int16Array {
+  if (fromRate === toRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    }
+    return out;
+  }
+  const ratio = fromRate / toRate;
+  const outLength = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const srcPos = i * ratio;
+    const idx = Math.floor(srcPos);
+    const frac = srcPos - idx;
+    const s0 = input[Math.min(idx, input.length - 1)] || 0;
+    const s1 = input[Math.min(idx + 1, input.length - 1)] || 0;
+    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+    out[i] = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767);
+  }
+  return out;
+}
+
 /**
- * Stitches all generated per-segment narrator WAV clips onto exact timeline start times
- * and returns a single valid downloadable 16-bit mono WAV Blob.
+ * Stitches all generated per-segment narrator audio clips (WAV, MP3, or mixed providers)
+ * onto exact timeline start times and returns a single downloadable 16-bit mono WAV Blob.
  */
 export async function stitchNarratorClipsToWav(
   plan: EditingPlan,
@@ -243,22 +508,67 @@ export async function stitchNarratorClipsToWav(
   }
   if (!entries.length) return null;
 
-  const decoded: Array<{ startSec: number; pcm: Int16Array; sampleRate: number }> = [];
-  let targetSampleRate = 24000;
+  const targetSampleRate = 24000;
+  const decoded: Array<{ startSec: number; pcm: Int16Array }> = [];
   let maxEndSec = 0;
 
-  for (const entry of entries) {
-    const buf = new Uint8Array(await entry.clip.blob.arrayBuffer());
-    const parsed = extractPcmFromWav(buf);
-    if (!parsed) continue;
-    targetSampleRate = parsed.sampleRate;
-    decoded.push({
-      startSec: entry.startSec,
-      pcm: parsed.pcm,
-      sampleRate: parsed.sampleRate,
-    });
-    const endSec = entry.startSec + parsed.pcm.length / parsed.sampleRate;
-    if (endSec > maxEndSec) maxEndSec = endSec;
+  const AudioContextClass =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const decodeCtx = AudioContextClass ? new AudioContextClass() : null;
+
+  try {
+    for (const entry of entries) {
+      const arrayBuf = await entry.clip.blob.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuf);
+      let pcm: Int16Array | null = null;
+
+      // Fast path for native WAV clips matching target sample rate
+      const wavParsed = extractPcmFromWav(bytes);
+      if (wavParsed && wavParsed.sampleRate === targetSampleRate) {
+        pcm = wavParsed.pcm;
+      } else if (decodeCtx) {
+        try {
+          const audioBuf = await decodeCtx.decodeAudioData(arrayBuf.slice(0));
+          const ch0 = audioBuf.getChannelData(0);
+          let mono: Float32Array = ch0;
+          if (audioBuf.numberOfChannels > 1) {
+            const mixedCh = new Float32Array(audioBuf.length);
+            for (let c = 0; c < audioBuf.numberOfChannels; c++) {
+              const data = audioBuf.getChannelData(c);
+              for (let i = 0; i < audioBuf.length; i++) {
+                mixedCh[i] += data[i] / audioBuf.numberOfChannels;
+              }
+            }
+            mono = mixedCh;
+          }
+          pcm = resampleMonoFloatToInt16(mono, audioBuf.sampleRate, targetSampleRate);
+        } catch {
+          if (wavParsed) {
+            const asFloat = new Float32Array(wavParsed.pcm.length);
+            for (let i = 0; i < wavParsed.pcm.length; i++) {
+              asFloat[i] = wavParsed.pcm[i] / 32768;
+            }
+            pcm = resampleMonoFloatToInt16(asFloat, wavParsed.sampleRate, targetSampleRate);
+          }
+        }
+      } else if (wavParsed) {
+        const asFloat = new Float32Array(wavParsed.pcm.length);
+        for (let i = 0; i < wavParsed.pcm.length; i++) {
+          asFloat[i] = wavParsed.pcm[i] / 32768;
+        }
+        pcm = resampleMonoFloatToInt16(asFloat, wavParsed.sampleRate, targetSampleRate);
+      }
+
+      if (!pcm) continue;
+      decoded.push({ startSec: entry.startSec, pcm });
+      const endSec = entry.startSec + pcm.length / targetSampleRate;
+      if (endSec > maxEndSec) maxEndSec = endSec;
+    }
+  } finally {
+    if (decodeCtx) {
+      decodeCtx.close().catch(() => {});
+    }
   }
 
   if (!decoded.length) return null;

@@ -83,7 +83,11 @@ export interface AudioMixConfig {
   bgmTiming?: BgmTimingConfig;
   autoDucking?: boolean;
   narratorVolume?: number; // 0 - 1 (default 1)
-  narratorVoiceId?: 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+  narratorProvider?: 'gemini' | 'edge' | 'elevenlabs';
+  narratorVoiceId?: string;
+  narratorCustomVoiceId?: string;
+  narratorRatePercent?: number; // -40 .. +50 (Edge TTS)
+  narratorPitchPercent?: number; // -25 .. +25 (Edge TTS)
   narratorDucking?: boolean; // default true (-10 dB BGM while narrator speaks)
 }
 

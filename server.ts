@@ -20,6 +20,7 @@ import {
 } from './lib/stockBroll.ts';
 import {
   generateNarratorTts,
+  getNarratorProviderStatus,
   mapNarratorTtsError,
 } from './lib/narratorTts.ts';
 
@@ -170,6 +171,10 @@ async function startServer() {
       console.error('Error in /api/stock-broll-download:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
+  });
+
+  app.get('/api/tts-narrator-status', (_req, res) => {
+    res.json(getNarratorProviderStatus());
   });
 
   app.post('/api/tts-narrator', async (req, res) => {

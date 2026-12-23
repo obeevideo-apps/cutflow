@@ -85,10 +85,16 @@ import {
 } from './utils/formatters';
 import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
 import {
+  DEFAULT_NARRATOR_PROVIDER_ID,
   DEFAULT_NARRATOR_VOICE_ID,
+  fetchNarratorProviderStatus,
+  getDefaultVoiceForProvider,
+  resolveVoiceForProvider,
   stitchNarratorClipsToWav,
   synthesizeNarratorSegment,
   type NarratorClip,
+  type NarratorProviderId,
+  type NarratorProviderStatusMap,
   type NarratorVoiceId,
 } from './utils/narratorAudio';
 import { extractCompactSpeechAudio } from './utils/audioExtractor';
@@ -175,7 +181,11 @@ const DEFAULT_AUDIO_MIX: AudioMixConfig = {
   sfxVolume: 0.85,
   autoDucking: true,
   narratorVolume: 1,
+  narratorProvider: DEFAULT_NARRATOR_PROVIDER_ID,
   narratorVoiceId: DEFAULT_NARRATOR_VOICE_ID,
+  narratorCustomVoiceId: '',
+  narratorRatePercent: 0,
+  narratorPitchPercent: 0,
   narratorDucking: true,
 };
 
@@ -312,9 +322,14 @@ export default function App() {
     sfxVolume: initialDraft.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
     autoDucking: initialDraft.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
     narratorVolume: initialDraft.audioMix?.narratorVolume ?? DEFAULT_AUDIO_MIX.narratorVolume,
+    narratorProvider:
+      (initialDraft.audioMix?.narratorProvider as NarratorProviderId | undefined) ??
+      DEFAULT_NARRATOR_PROVIDER_ID,
     narratorVoiceId:
-      (initialDraft.audioMix?.narratorVoiceId as NarratorVoiceId | undefined) ??
-      DEFAULT_NARRATOR_VOICE_ID,
+      initialDraft.audioMix?.narratorVoiceId ?? DEFAULT_NARRATOR_VOICE_ID,
+    narratorCustomVoiceId: initialDraft.audioMix?.narratorCustomVoiceId ?? '',
+    narratorRatePercent: initialDraft.audioMix?.narratorRatePercent ?? 0,
+    narratorPitchPercent: initialDraft.audioMix?.narratorPitchPercent ?? 0,
     narratorDucking: initialDraft.audioMix?.narratorDucking ?? true,
     bgmTiming: initialDraft.audioMix?.bgmTiming,
   }));
@@ -323,13 +338,34 @@ export default function App() {
   const [narratorClips, setNarratorClips] = useState<Record<number, NarratorClip>>({});
   const narratorClipsRef = useRef<Record<number, NarratorClip>>({});
   narratorClipsRef.current = narratorClips;
-  const narratorVoiceId: NarratorVoiceId =
-    (audioMix.narratorVoiceId as NarratorVoiceId | undefined) ?? DEFAULT_NARRATOR_VOICE_ID;
+  const narratorProvider: NarratorProviderId =
+    (audioMix.narratorProvider as NarratorProviderId | undefined) ?? DEFAULT_NARRATOR_PROVIDER_ID;
+  const narratorVoiceId: NarratorVoiceId = resolveVoiceForProvider(
+    narratorProvider,
+    audioMix.narratorVoiceId
+  );
+  const narratorRatePercent = audioMix.narratorRatePercent ?? 0;
+  const narratorPitchPercent = audioMix.narratorPitchPercent ?? 0;
+  const narratorCustomVoiceId = audioMix.narratorCustomVoiceId ?? '';
+  const [narratorProviderStatus, setNarratorProviderStatus] =
+    useState<NarratorProviderStatusMap | null>(null);
   const [isGeneratingNarrator, setIsGeneratingNarrator] = useState<boolean>(false);
   const [narratorProgress, setNarratorProgress] = useState<string>('');
   const [narratorError, setNarratorError] = useState<string | null>(null);
   const [syncDurationToNarrator, setSyncDurationToNarrator] = useState<boolean>(false);
   const narratorPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchNarratorProviderStatus().then((status) => {
+      if (active && status) {
+        setNarratorProviderStatus(status);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -577,7 +613,11 @@ export default function App() {
       sfxVolume: audioMix.sfxVolume,
       autoDucking: audioMix.autoDucking,
       narratorVolume: audioMix.narratorVolume ?? 1,
+      narratorProvider: audioMix.narratorProvider ?? DEFAULT_NARRATOR_PROVIDER_ID,
       narratorVoiceId: audioMix.narratorVoiceId ?? DEFAULT_NARRATOR_VOICE_ID,
+      narratorCustomVoiceId: audioMix.narratorCustomVoiceId ?? '',
+      narratorRatePercent: audioMix.narratorRatePercent ?? 0,
+      narratorPitchPercent: audioMix.narratorPitchPercent ?? 0,
       narratorDucking: audioMix.narratorDucking ?? true,
       bgmTiming: audioMix.bgmTiming,
       bgmName: audioMix.bgmName,
@@ -814,9 +854,14 @@ export default function App() {
         sfxVolume: snap.audioMix?.sfxVolume ?? DEFAULT_AUDIO_MIX.sfxVolume,
         autoDucking: snap.audioMix?.autoDucking ?? DEFAULT_AUDIO_MIX.autoDucking,
         narratorVolume: snap.audioMix?.narratorVolume ?? DEFAULT_AUDIO_MIX.narratorVolume,
+        narratorProvider:
+          (snap.audioMix?.narratorProvider as NarratorProviderId | undefined) ??
+          DEFAULT_NARRATOR_PROVIDER_ID,
         narratorVoiceId:
-          (snap.audioMix?.narratorVoiceId as NarratorVoiceId | undefined) ??
-          DEFAULT_NARRATOR_VOICE_ID,
+          snap.audioMix?.narratorVoiceId ?? DEFAULT_NARRATOR_VOICE_ID,
+        narratorCustomVoiceId: snap.audioMix?.narratorCustomVoiceId ?? '',
+        narratorRatePercent: snap.audioMix?.narratorRatePercent ?? 0,
+        narratorPitchPercent: snap.audioMix?.narratorPitchPercent ?? 0,
         narratorDucking: snap.audioMix?.narratorDucking ?? true,
         bgmTiming: snap.audioMix?.bgmTiming,
         bgmName: snap.audioMix?.bgmName,
@@ -2614,10 +2659,43 @@ export default function App() {
     }
   }, []);
 
+  const handleNarratorProviderChange = useCallback((nextProvider: NarratorProviderId) => {
+    setAudioMix((prev) => ({
+      ...prev,
+      narratorProvider: nextProvider,
+      narratorVoiceId: resolveVoiceForProvider(
+        nextProvider,
+        prev.narratorProvider === nextProvider ? prev.narratorVoiceId : getDefaultVoiceForProvider(nextProvider)
+      ),
+    }));
+    setNarratorError(null);
+  }, []);
+
   const handleNarratorVoiceChange = useCallback((nextVoiceId: NarratorVoiceId) => {
     setAudioMix((prev) => ({
       ...prev,
       narratorVoiceId: nextVoiceId,
+    }));
+  }, []);
+
+  const handleNarratorRateChange = useCallback((ratePercent: number) => {
+    setAudioMix((prev) => ({
+      ...prev,
+      narratorRatePercent: ratePercent,
+    }));
+  }, []);
+
+  const handleNarratorPitchChange = useCallback((pitchPercent: number) => {
+    setAudioMix((prev) => ({
+      ...prev,
+      narratorPitchPercent: pitchPercent,
+    }));
+  }, []);
+
+  const handleNarratorCustomVoiceIdChange = useCallback((voiceId: string) => {
+    setAudioMix((prev) => ({
+      ...prev,
+      narratorCustomVoiceId: voiceId,
     }));
   }, []);
 
@@ -2681,7 +2759,12 @@ export default function App() {
       setNarratorProgress(`Membuat segmen #${segmentId}...`);
 
       try {
-        const clip = await synthesizeNarratorSegment(segmentId, spokenText, narratorVoiceId);
+        const clip = await synthesizeNarratorSegment(segmentId, spokenText, narratorVoiceId, {
+          provider: narratorProvider,
+          ratePercent: narratorRatePercent,
+          pitchPercent: narratorPitchPercent,
+          customVoiceId: narratorCustomVoiceId,
+        });
         setNarratorClips((prev) => {
           const old = prev[segmentId];
           if (old) {
@@ -2713,9 +2796,15 @@ export default function App() {
         narratorPreviewAudioRef.current = previewAudio;
         previewAudio.play().catch(() => {});
 
+        const pLabel =
+          clip.provider === 'edge'
+            ? 'Edge Neural'
+            : clip.provider === 'elevenlabs'
+            ? 'ElevenLabs'
+            : 'Gemini';
         setCloudBanner({
           tone: 'success',
-          text: `Narator segmen #${segmentId} siap (${clip.durationSec.toFixed(1)}s).`,
+          text: `Narator ${pLabel} segmen #${segmentId} siap (${clip.durationSec.toFixed(1)}s).`,
         });
       } catch (err) {
         setNarratorError(err instanceof Error ? err.message : 'Gagal membuat suara narator AI.');
@@ -2724,7 +2813,17 @@ export default function App() {
         setNarratorProgress('');
       }
     },
-    [audioLock, audioMix.narratorVolume, commitPlan, narratorVoiceId, syncDurationToNarrator]
+    [
+      audioLock,
+      audioMix.narratorVolume,
+      commitPlan,
+      narratorCustomVoiceId,
+      narratorPitchPercent,
+      narratorProvider,
+      narratorRatePercent,
+      narratorVoiceId,
+      syncDurationToNarrator,
+    ]
   );
 
   const handleGenerateNarratorAll = useCallback(async () => {
@@ -2748,7 +2847,12 @@ export default function App() {
         const seg = eligible[i];
         const spokenText = (seg.caption?.text || seg.transcript_excerpt || '').trim();
         setNarratorProgress(`${i + 1}/${eligible.length} · Segmen #${seg.segment_id}`);
-        const clip = await synthesizeNarratorSegment(seg.segment_id, spokenText, narratorVoiceId);
+        const clip = await synthesizeNarratorSegment(seg.segment_id, spokenText, narratorVoiceId, {
+          provider: narratorProvider,
+          ratePercent: narratorRatePercent,
+          pitchPercent: narratorPitchPercent,
+          customVoiceId: narratorCustomVoiceId,
+        });
         created[seg.segment_id] = clip;
       }
 
@@ -2781,15 +2885,20 @@ export default function App() {
         }, true);
       }
 
+      const pLabel =
+        narratorProvider === 'edge'
+          ? 'Edge Neural'
+          : narratorProvider === 'elevenlabs'
+          ? 'ElevenLabs'
+          : 'Gemini';
       setCloudBanner({
         tone: 'success',
-        text: `Audio narator AI selesai untuk ${eligible.length} segmen${
+        text: `Audio narator ${pLabel} selesai untuk ${eligible.length} segmen${
           syncDurationToNarrator && !audioLock ? ' & durasi diselaraskan' : ''
         }.`,
       });
     } catch (err) {
       setNarratorError(err instanceof Error ? err.message : 'Gagal membuat suara narator AI.');
-      // Keep any clips already synthesized before the error
       if (Object.keys(created).length > 0) {
         setNarratorClips((prev) => ({ ...prev, ...created }));
       }
@@ -2797,7 +2906,16 @@ export default function App() {
       setIsGeneratingNarrator(false);
       setNarratorProgress('');
     }
-  }, [audioLock, commitPlan, narratorVoiceId, syncDurationToNarrator]);
+  }, [
+    audioLock,
+    commitPlan,
+    narratorCustomVoiceId,
+    narratorPitchPercent,
+    narratorProvider,
+    narratorRatePercent,
+    narratorVoiceId,
+    syncDurationToNarrator,
+  ]);
 
   const handleDownloadNarratorWav = useCallback(async () => {
     const currentPlan = planRef.current;
@@ -3954,8 +4072,17 @@ export default function App() {
         onApplyThemePack={handleApplyThemePack}
         onShowAllTracks={handleShowAllTracks}
         narratorClips={narratorClips}
+        narratorProvider={narratorProvider}
+        onNarratorProviderChange={handleNarratorProviderChange}
+        narratorProviderStatus={narratorProviderStatus}
         narratorVoiceId={narratorVoiceId}
         onNarratorVoiceChange={handleNarratorVoiceChange}
+        narratorRatePercent={narratorRatePercent}
+        onNarratorRateChange={handleNarratorRateChange}
+        narratorPitchPercent={narratorPitchPercent}
+        onNarratorPitchChange={handleNarratorPitchChange}
+        narratorCustomVoiceId={narratorCustomVoiceId}
+        onNarratorCustomVoiceIdChange={handleNarratorCustomVoiceIdChange}
         isGeneratingNarrator={isGeneratingNarrator}
         narratorProgress={narratorProgress}
         narratorError={narratorError}

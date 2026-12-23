@@ -109,9 +109,14 @@ import {
 import { StockBRollSearchPanel } from './StockBRollSearchPanel';
 import {
   CAPTION_TEXT_CASE_OPTIONS,
+  DEFAULT_NARRATOR_PROVIDER_ID,
   DEFAULT_NARRATOR_VOICE_ID,
-  NARRATOR_VOICES,
+  getVoicesForProvider,
+  NARRATOR_PROVIDERS,
+  resolveVoiceForProvider,
   type NarratorClip,
+  type NarratorProviderId,
+  type NarratorProviderStatusMap,
   type NarratorVoiceId,
 } from '../utils/narratorAudio';
 
@@ -220,8 +225,17 @@ interface TimelineWorkbenchProps {
   onApplyThemePack?: (packId: StyleThemePackId) => void;
   defaultAspectMode?: '16:9' | '9:16';
   narratorClips?: Record<number, NarratorClip>;
+  narratorProvider?: NarratorProviderId;
+  onNarratorProviderChange?: (provider: NarratorProviderId) => void;
+  narratorProviderStatus?: NarratorProviderStatusMap | null;
   narratorVoiceId?: NarratorVoiceId;
   onNarratorVoiceChange?: (voiceId: NarratorVoiceId) => void;
+  narratorRatePercent?: number;
+  onNarratorRateChange?: (ratePercent: number) => void;
+  narratorPitchPercent?: number;
+  onNarratorPitchChange?: (pitchPercent: number) => void;
+  narratorCustomVoiceId?: string;
+  onNarratorCustomVoiceIdChange?: (voiceId: string) => void;
   isGeneratingNarrator?: boolean;
   narratorProgress?: string;
   narratorError?: string | null;
@@ -354,8 +368,17 @@ export function TimelineWorkbench({
   onApplyThemePack,
   defaultAspectMode = '9:16',
   narratorClips,
+  narratorProvider = DEFAULT_NARRATOR_PROVIDER_ID,
+  onNarratorProviderChange,
+  narratorProviderStatus = null,
   narratorVoiceId = DEFAULT_NARRATOR_VOICE_ID,
   onNarratorVoiceChange,
+  narratorRatePercent = 0,
+  onNarratorRateChange,
+  narratorPitchPercent = 0,
+  onNarratorPitchChange,
+  narratorCustomVoiceId = '',
+  onNarratorCustomVoiceIdChange,
   isGeneratingNarrator = false,
   narratorProgress = '',
   narratorError = null,
@@ -2949,6 +2972,17 @@ export function TimelineWorkbench({
                 const narratorTotalDur = clipList.reduce((acc, c) => acc + (c.durationSec || 0), 0);
                 const narratorVol = audioMix.narratorVolume ?? 1;
                 const narratorDuck = audioMix.narratorDucking !== false;
+                const providerSet = new Set(clipList.map((c) => c.provider || 'gemini'));
+                const providerTag =
+                  providerSet.size === 0
+                    ? ''
+                    : providerSet.size > 1
+                    ? 'Campuran'
+                    : providerSet.has('edge')
+                    ? 'Edge Neural'
+                    : providerSet.has('elevenlabs')
+                    ? 'ElevenLabs'
+                    : 'Gemini';
                 return (
                   <div className="pt-2.5 border-t border-[#1F2735] space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2964,7 +2998,7 @@ export function TimelineWorkbench({
                         }`}
                       >
                         {narratorReady
-                          ? `Siap diputar · ${clipList.length}/${plan.segments.length} seg (${narratorTotalDur.toFixed(1)}s)`
+                          ? `${providerTag} · ${clipList.length}/${plan.segments.length} seg (${narratorTotalDur.toFixed(1)}s)`
                           : 'Belum dibuat'}
                       </span>
                     </div>
@@ -3966,34 +4000,97 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
-              {/* Suara Narator AI (TTS) — Generate Caption -> Audio */}
-              {(onGenerateNarratorSegment || onGenerateNarratorAll) && (
+              {/* Suara Narator AI (TTS) — Multi-Provider (Gemini / Edge Neural / ElevenLabs) */}
+              {(onGenerateNarratorSegment || onGenerateNarratorAll) && (() => {
+                const providerVoices = getVoicesForProvider(narratorProvider);
+                const resolvedVoice = resolveVoiceForProvider(narratorProvider, narratorVoiceId);
+                const activeProviderMeta =
+                  NARRATOR_PROVIDERS.find((p) => p.id === narratorProvider) ?? NARRATOR_PROVIDERS[0];
+                const elevenReady = narratorProviderStatus?.elevenlabs;
+                const geminiReady = narratorProviderStatus?.gemini;
+                const segClip = narratorClips?.[captionEditorSeg.segment_id];
+                return (
                 <div className="rounded-lg border border-[#1F2735] bg-[#0B0E14] p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                       <Mic className="w-3.5 h-3.5 text-[#38BDF8]" />
                       <span>Suara Narator AI (TTS)</span>
                     </div>
-                    {narratorClips && narratorClips[captionEditorSeg.segment_id] && (
+                    {segClip && (
                       <span className="px-1.5 py-0.5 rounded border border-[#166534] bg-[#0B2416] text-[10px] font-mono text-[#86EFAC]">
-                        Segmen siap · {narratorClips[captionEditorSeg.segment_id].durationSec.toFixed(1)}s
+                        Siap ({segClip.provider === 'edge' ? 'Edge' : segClip.provider === 'elevenlabs' ? '11L' : 'Gemini'}) · {segClip.durationSec.toFixed(1)}s
                       </span>
                     )}
+                  </div>
+
+                  {/* Provider Switcher */}
+                  <div className="space-y-1">
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md border border-[#1F2735] bg-[#11161F]">
+                      {NARRATOR_PROVIDERS.map((prov) => {
+                        const active = narratorProvider === prov.id;
+                        const statusReady =
+                          prov.id === 'edge'
+                            ? true
+                            : prov.id === 'elevenlabs'
+                            ? elevenReady
+                            : geminiReady;
+                        return (
+                          <button
+                            key={prov.id}
+                            type="button"
+                            disabled={isGeneratingNarrator}
+                            onClick={() => onNarratorProviderChange?.(prov.id)}
+                            title={prov.description}
+                            className={`flex flex-col items-center justify-center rounded px-1.5 py-1 text-[10px] leading-tight transition-colors cursor-pointer disabled:opacity-50 ${
+                              active
+                                ? 'bg-[#1D2534] text-white border border-[#38BDF8]/50 font-semibold'
+                                : 'text-[#94A3B8] hover:text-white border border-transparent'
+                            }`}
+                          >
+                            <span className="truncate max-w-full">{prov.shortLabel}</span>
+                            <span
+                              className={`text-[9px] font-normal ${
+                                prov.id === 'edge'
+                                  ? 'text-[#86EFAC]'
+                                  : statusReady === false
+                                  ? 'text-[#FCD34D]'
+                                  : 'text-[#64748B]'
+                              }`}
+                            >
+                              {prov.id === 'edge'
+                                ? 'Gratis'
+                                : statusReady === false
+                                ? 'Perlu Key'
+                                : statusReady === true
+                                ? 'Siap'
+                                : prov.badge}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[10px] text-[#64748B] leading-snug">
+                      {activeProviderMeta.description}
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-1 @md:grid-cols-[1fr_auto] gap-2 items-end">
                     <div>
                       <label className="block text-[10px] text-[#94A3B8] mb-1">
-                        Persona Suara Narator
+                        {narratorProvider === 'edge'
+                          ? 'Suara Edge Neural (Indonesia)'
+                          : narratorProvider === 'elevenlabs'
+                          ? 'Voice ElevenLabs (Multilingual)'
+                          : 'Persona Suara Narator'}
                       </label>
                       <select
                         aria-label="Persona suara narator AI"
-                        value={narratorVoiceId}
+                        value={resolvedVoice}
                         disabled={isGeneratingNarrator}
                         onChange={(e) => onNarratorVoiceChange?.(e.target.value as NarratorVoiceId)}
                         className="w-full rounded-md border border-[#242E3F] bg-[#11161F] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#38BDF8] disabled:opacity-50"
                       >
-                        {NARRATOR_VOICES.map((v) => (
+                        {providerVoices.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.label} ({v.hint})
                           </option>
@@ -4016,6 +4113,72 @@ export function TimelineWorkbench({
                       </button>
                     )}
                   </div>
+
+                  {/* Edge Neural TTS Speed & Pitch controls */}
+                  {narratorProvider === 'edge' && (
+                    <div className="grid grid-cols-2 gap-3 pt-1.5 border-t border-[#1F2735]/80">
+                      <div>
+                        <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
+                          <span>Kecepatan</span>
+                          <span className="font-mono text-white">
+                            {narratorRatePercent >= 0 ? `+${narratorRatePercent}%` : `${narratorRatePercent}%`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-30}
+                          max={40}
+                          step={5}
+                          value={narratorRatePercent}
+                          disabled={isGeneratingNarrator}
+                          onChange={(e) => onNarratorRateChange?.(Number(e.target.value))}
+                          className="w-full accent-[#38BDF8] cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between text-[10px] text-[#94A3B8] mb-0.5">
+                          <span>Pitch Nada</span>
+                          <span className="font-mono text-white">
+                            {narratorPitchPercent >= 0 ? `+${narratorPitchPercent}%` : `${narratorPitchPercent}%`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-15}
+                          max={15}
+                          step={1}
+                          value={narratorPitchPercent}
+                          disabled={isGeneratingNarrator}
+                          onChange={(e) => onNarratorPitchChange?.(Number(e.target.value))}
+                          className="w-full accent-[#38BDF8] cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ElevenLabs optional Custom Voice ID & setup status note */}
+                  {narratorProvider === 'elevenlabs' && (
+                    <div className="space-y-1.5 pt-1.5 border-t border-[#1F2735]/80">
+                      <div>
+                        <label className="block text-[10px] text-[#94A3B8] mb-0.5">
+                          Custom Voice ID ElevenLabs (opsional — kosongkan untuk pakai suara pilihan)
+                        </label>
+                        <input
+                          type="text"
+                          value={narratorCustomVoiceId}
+                          disabled={isGeneratingNarrator}
+                          onChange={(e) => onNarratorCustomVoiceIdChange?.(e.target.value)}
+                          placeholder="Contoh: 21m00Tcm4TlvDq8ikWAM"
+                          className="w-full rounded-md border border-[#242E3F] bg-[#11161F] px-2.5 py-1 text-[11px] font-mono text-white placeholder-[#475569] focus:outline-none focus:border-[#38BDF8]"
+                        />
+                      </div>
+                      {elevenReady === false && (
+                        <p className="text-[10px] text-[#FCD34D] bg-[#451A03]/40 border border-[#78350F] rounded px-2 py-1 leading-snug">
+                          Tambahkan <span className="font-mono">ELEVENLABS_API_KEY</span> di Environment Variables server/Vercel untuk mengaktifkan ElevenLabs.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
@@ -4069,7 +4232,8 @@ export function TimelineWorkbench({
                     </p>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* 1-Click Style Profile Theme Packs (Global Style + Caption + B-Roll Theme) */}
               {onApplyThemePack && (

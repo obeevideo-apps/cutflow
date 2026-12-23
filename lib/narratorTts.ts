@@ -1,16 +1,32 @@
 import { GoogleGenAI } from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
-export type NarratorVoiceId = 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+export type NarratorProviderId = 'gemini' | 'edge' | 'elevenlabs';
+
+export type GeminiNarratorVoiceId = 'arya' | 'nadia' | 'bima' | 'siti' | 'raka' | 'laras';
+export type EdgeNarratorVoiceId = 'edge_ardi' | 'edge_gadis';
+export type ElevenLabsNarratorVoiceId =
+  | 'el_rachel'
+  | 'el_adam'
+  | 'el_sarah'
+  | 'el_liam'
+  | 'el_aria'
+  | 'el_george';
+
+export type NarratorVoiceId =
+  | GeminiNarratorVoiceId
+  | EdgeNarratorVoiceId
+  | ElevenLabsNarratorVoiceId;
 
 export interface NarratorVoiceConfig {
-  id: NarratorVoiceId;
+  id: GeminiNarratorVoiceId;
   label: string;
   voiceName: 'Puck' | 'Kore' | 'Charon' | 'Zephyr' | 'Fenrir' | 'Aoede';
   hint: string;
   styleInstruction: string;
 }
 
-export const NARRATOR_VOICE_MAP: Record<NarratorVoiceId, NarratorVoiceConfig> = {
+export const NARRATOR_VOICE_MAP: Record<GeminiNarratorVoiceId, NarratorVoiceConfig> = {
   arya: {
     id: 'arya',
     label: 'Arya — Energik & Ramah',
@@ -61,11 +77,86 @@ export const NARRATOR_VOICE_MAP: Record<NarratorVoiceId, NarratorVoiceConfig> = 
   },
 };
 
+export interface EdgeVoiceConfig {
+  id: EdgeNarratorVoiceId;
+  shortName: 'id-ID-ArdiNeural' | 'id-ID-GadisNeural';
+  label: string;
+  hint: string;
+}
+
+export const EDGE_VOICE_MAP: Record<EdgeNarratorVoiceId, EdgeVoiceConfig> = {
+  edge_ardi: {
+    id: 'edge_ardi',
+    shortName: 'id-ID-ArdiNeural',
+    label: 'Ardi Neural — Pria Jernih',
+    hint: 'Edukasi, review & bisnis',
+  },
+  edge_gadis: {
+    id: 'edge_gadis',
+    shortName: 'id-ID-GadisNeural',
+    label: 'Gadis Neural — Wanita Natural',
+    hint: 'Storytelling, promo & lifestyle',
+  },
+};
+
+export interface ElevenLabsVoiceConfig {
+  id: ElevenLabsNarratorVoiceId;
+  voiceId: string;
+  label: string;
+  hint: string;
+}
+
+export const ELEVENLABS_VOICE_MAP: Record<ElevenLabsNarratorVoiceId, ElevenLabsVoiceConfig> = {
+  el_rachel: {
+    id: 'el_rachel',
+    voiceId: '21m00Tcm4TlvDq8ikWAM',
+    label: 'Rachel — Lembut & Storytelling',
+    hint: 'Narasi hangat & produk',
+  },
+  el_adam: {
+    id: 'el_adam',
+    voiceId: 'pNInz6obpgDQGcFmaJgB',
+    label: 'Adam — Berat & Dokumenter',
+    hint: 'Brand premium & edukasi',
+  },
+  el_sarah: {
+    id: 'el_sarah',
+    voiceId: 'EXAVITQu4vr4xnSDxMaL',
+    label: 'Sarah — Hangat & Profesional',
+    hint: 'Presentasi & bisnis',
+  },
+  el_liam: {
+    id: 'el_liam',
+    voiceId: 'TX3LPaxmHKxFdv7VOQHJ',
+    label: 'Liam — Muda & Energik',
+    hint: 'Reels & TikTok cepat',
+  },
+  el_aria: {
+    id: 'el_aria',
+    voiceId: '9BWtsMINqrJLrRacOk9x',
+    label: 'Aria — Ekspresif & Dinamis',
+    hint: 'Sosial media & iklan',
+  },
+  el_george: {
+    id: 'el_george',
+    voiceId: 'JBFqnCBsd6RMkjVDRZzb',
+    label: 'George — Tenang & Elegan',
+    hint: 'Voice-over editorial',
+  },
+};
+
 export interface NarratorTtsResult {
   audioBase64: string;
-  mimeType: 'audio/wav';
-  voiceId: NarratorVoiceId;
+  mimeType: 'audio/wav' | 'audio/mpeg';
+  provider: NarratorProviderId;
+  voiceId: string;
   durationSec: number;
+}
+
+export interface NarratorProviderStatus {
+  gemini: boolean;
+  edge: boolean;
+  elevenlabs: boolean;
 }
 
 class NarratorTtsError extends Error {
@@ -78,17 +169,30 @@ class NarratorTtsError extends Error {
 
 const MAX_TEXT_LENGTH = 2000;
 const TTS_MODEL = 'gemini-2.5-flash-preview-tts';
+const ELEVENLABS_MODEL_ID = 'eleven_multilingual_v2';
+const ELEVENLABS_API_BASE = 'https://api.elevenlabs.io/v1/text-to-speech';
 const DEFAULT_SAMPLE_RATE = 24000;
+const ELEVENLABS_VOICE_ID_RE = /^[A-Za-z0-9]{10,40}$/;
 
 let cachedTtsClient: GoogleGenAI | null = null;
 let cachedApiKey = '';
+
+export function getNarratorProviderStatus(): { providers: NarratorProviderStatus } {
+  return {
+    providers: {
+      gemini: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      edge: true,
+      elevenlabs: Boolean((process.env.ELEVENLABS_API_KEY || '').trim()),
+    },
+  };
+}
 
 function getTtsClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     throw new NarratorTtsError(
       500,
-      'GEMINI_API_KEY belum tersedia di environment server. Pastikan sudah diatur di Environment Variables atau Settings > Secrets.'
+      'GEMINI_API_KEY belum tersedia di environment server. Anda tetap bisa memakai Edge Neural TTS (gratis tanpa key) atau atur GEMINI_API_KEY di Environment Variables.'
     );
   }
   if (!cachedTtsClient || cachedApiKey !== apiKey) {
@@ -106,10 +210,56 @@ function getTtsClient(): GoogleGenAI {
   return cachedTtsClient;
 }
 
-function normalizeVoiceId(raw: unknown): NarratorVoiceId {
-  const id = String(raw || '').trim().toLowerCase() as NarratorVoiceId;
+function normalizeProvider(raw: unknown): NarratorProviderId {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'edge' || val === 'elevenlabs' || val === 'gemini') return val;
+  return 'gemini';
+}
+
+function normalizeGeminiVoiceId(raw: unknown): GeminiNarratorVoiceId {
+  const id = String(raw || '').trim().toLowerCase() as GeminiNarratorVoiceId;
   if (id in NARRATOR_VOICE_MAP) return id;
   return 'nadia';
+}
+
+function normalizeEdgeVoiceId(raw: unknown): EdgeNarratorVoiceId {
+  const id = String(raw || '').trim().toLowerCase() as EdgeNarratorVoiceId;
+  if (id in EDGE_VOICE_MAP) return id;
+  return 'edge_gadis';
+}
+
+function normalizeElevenLabsVoice(
+  rawVoiceId: unknown,
+  rawCustomVoiceId: unknown
+): { keyId: string; apiVoiceId: string } {
+  const custom = typeof rawCustomVoiceId === 'string' ? rawCustomVoiceId.trim() : '';
+  if (custom) {
+    if (!ELEVENLABS_VOICE_ID_RE.test(custom)) {
+      throw new NarratorTtsError(
+        400,
+        'Custom Voice ID ElevenLabs tidak valid (gunakan 10–40 karakter huruf/angka).'
+      );
+    }
+    return { keyId: custom, apiVoiceId: custom };
+  }
+  const id = String(rawVoiceId || '').trim().toLowerCase() as ElevenLabsNarratorVoiceId;
+  const preset = ELEVENLABS_VOICE_MAP[id] || ELEVENLABS_VOICE_MAP.el_rachel;
+  return { keyId: preset.id, apiVoiceId: preset.voiceId };
+}
+
+function clampNumber(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
 /**
@@ -119,7 +269,7 @@ function normalizeVoiceId(raw: unknown): NarratorVoiceId {
 function sanitizeNarrationText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let text = raw.replace(/\r\n?/g, '\n');
-  // Remove bracketed markers like [HOOK], [Script: BODY 1], (tertawa)
+  // Remove bracketed markers like [HOOK], [Script: BODY 1]
   text = text.replace(/\[[^\]]*\]/g, ' ');
   // Remove leading label prefixes like "HOOK:", "CTA:", "BODY:"
   text = text.replace(/^\s*(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|visual|narasi|vo)\s*:\s*/gim, '');
@@ -168,8 +318,8 @@ export function pcmToWavBuffer(
   header.writeUInt32LE(36 + dataSize, 4);
   header.write('WAVE', 8, 'ascii');
   header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16); // PCM chunk size
-  header.writeUInt16LE(1, 20); // AudioFormat = 1 (PCM)
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
   header.writeUInt16LE(numChannels, 22);
   header.writeUInt32LE(sampleRate, 24);
   header.writeUInt32LE(byteRate, 28);
@@ -187,7 +337,6 @@ function computeWavDurationSec(wavBuffer: Buffer, fallbackSampleRate: number): n
     const channels = wavBuffer.readUInt16LE(22) || 1;
     const bitsPerSample = wavBuffer.readUInt16LE(34) || 16;
     const byteRate = wavBuffer.readUInt32LE(28) || (sampleRate * channels * bitsPerSample) / 8;
-    // Locate 'data' chunk reliably
     let offset = 12;
     while (offset + 8 <= wavBuffer.length) {
       const chunkId = wavBuffer.subarray(offset, offset + 4).toString('ascii');
@@ -204,15 +353,17 @@ function computeWavDurationSec(wavBuffer: Buffer, fallbackSampleRate: number): n
   return Number((wavBuffer.byteLength / byteRate).toFixed(3));
 }
 
-export async function generateNarratorTts(body: Record<string, unknown>): Promise<NarratorTtsResult> {
-  const voiceId = normalizeVoiceId(body.voiceId);
+function estimateMp3DurationSec(mp3Buffer: Buffer, kbps: number): number {
+  const bytesPerSec = (kbps * 1000) / 8;
+  if (bytesPerSec <= 0) return 1.5;
+  return Math.max(0.25, Number((mp3Buffer.byteLength / bytesPerSec).toFixed(3)));
+}
+
+async function generateWithGemini(
+  text: string,
+  voiceId: GeminiNarratorVoiceId
+): Promise<NarratorTtsResult> {
   const voice = NARRATOR_VOICE_MAP[voiceId];
-  const text = sanitizeNarrationText(body.text);
-
-  if (!text) {
-    throw new NarratorTtsError(400, 'Teks narasi kosong. Isi teks caption terlebih dahulu.');
-  }
-
   const client = getTtsClient();
   const prompt = [
     `Bacakan naskah berikut dalam bahasa Indonesia yang natural, ekspresif, tidak terdengar seperti robot.`,
@@ -254,7 +405,7 @@ export async function generateNarratorTts(body: Record<string, unknown>): Promis
   if (!audioData) {
     throw new NarratorTtsError(
       502,
-      'Model suara AI belum mengembalikan audio. Coba ulangi beberapa saat lagi.'
+      'Model suara Gemini TTS belum mengembalikan audio. Coba ulangi beberapa saat lagi.'
     );
   }
 
@@ -268,9 +419,236 @@ export async function generateNarratorTts(body: Record<string, unknown>): Promis
   return {
     audioBase64: wavBuffer.toString('base64'),
     mimeType: 'audio/wav',
+    provider: 'gemini',
     voiceId,
     durationSec,
   };
+}
+
+async function generateWithEdgeTts(
+  text: string,
+  voiceId: EdgeNarratorVoiceId,
+  ratePercent: number,
+  pitchPercent: number
+): Promise<NarratorTtsResult> {
+  const voice = EDGE_VOICE_MAP[voiceId];
+  const safeRate = `${ratePercent >= 0 ? '+' : ''}${ratePercent}%`;
+  const safePitch = `${pitchPercent >= 0 ? '+' : ''}${pitchPercent}%`;
+  const escapedText = escapeXml(text);
+
+  const tts = new MsEdgeTTS({
+    connectionTimeoutMs: 12000,
+    synthesisTimeoutMs: 25000,
+  });
+
+  try {
+    await tts.setMetadata(voice.shortName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(escapedText, {
+      rate: safeRate,
+      pitch: safePitch,
+      volume: '+0%',
+    });
+
+    const mp3Buffer = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new NarratorTtsError(504, 'Koneksi Microsoft Edge TTS melebihi batas waktu. Coba lagi atau gunakan Gemini TTS.'));
+      }, 25000);
+
+      audioStream.on('data', (chunk: Buffer | Uint8Array) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      audioStream.on('error', (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+      audioStream.on('end', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks));
+      });
+      audioStream.on('close', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks));
+      });
+    });
+
+    if (mp3Buffer.byteLength < 100) {
+      throw new NarratorTtsError(
+        502,
+        'Microsoft Edge TTS tidak mengembalikan data audio. Coba ulangi atau pilih Gemini TTS.'
+      );
+    }
+
+    return {
+      audioBase64: mp3Buffer.toString('base64'),
+      mimeType: 'audio/mpeg',
+      provider: 'edge',
+      voiceId,
+      durationSec: estimateMp3DurationSec(mp3Buffer, 96),
+    };
+  } catch (err) {
+    if (err instanceof NarratorTtsError) throw err;
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (/403|401|forbidden|sec-ms-gec/i.test(msg)) {
+      throw new NarratorTtsError(
+        503,
+        'Akses Microsoft Edge Neural TTS sedang dibatasi dari server ini. Silakan coba lagi nanti atau pilih Gemini TTS / ElevenLabs.'
+      );
+    }
+    throw new NarratorTtsError(
+      502,
+      `Gagal terhubung ke Microsoft Edge Neural TTS. Coba ulangi atau beralih ke Gemini TTS. (${msg.slice(0, 120)})`
+    );
+  } finally {
+    try {
+      tts.close();
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+}
+
+async function generateWithElevenLabs(
+  text: string,
+  voiceInfo: { keyId: string; apiVoiceId: string }
+): Promise<NarratorTtsResult> {
+  const apiKey = (process.env.ELEVENLABS_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new NarratorTtsError(
+      400,
+      'ELEVENLABS_API_KEY belum diatur di environment server (.env atau Vercel Environment Variables). Sementara itu Anda bisa gunakan Edge Neural TTS (gratis tanpa key) atau Gemini TTS.'
+    );
+  }
+
+  const endpoint = `${ELEVENLABS_API_BASE}/${encodeURIComponent(voiceInfo.apiVoiceId)}?output_format=mp3_44100_128`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25000);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg',
+      },
+      body: JSON.stringify({
+        text,
+        model_id: ELEVENLABS_MODEL_ID,
+        voice_settings: {
+          stability: 0.45,
+          similarity_boost: 0.78,
+          style: 0.35,
+          use_speaker_boost: true,
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      let detailMsg = '';
+      try {
+        const parsed = JSON.parse(errBody) as {
+          detail?: { status?: string; message?: string } | string;
+        };
+        if (typeof parsed.detail === 'string') {
+          detailMsg = parsed.detail;
+        } else if (parsed.detail?.message) {
+          detailMsg = parsed.detail.message;
+        }
+      } catch {
+        detailMsg = errBody.slice(0, 160);
+      }
+
+      if (response.status === 401 || response.status === 403) {
+        throw new NarratorTtsError(
+          403,
+          'ELEVENLABS_API_KEY tidak valid atau belum memiliki izin Text-to-Speech. Periksa kembali key di server/Vercel.'
+        );
+      }
+      if (response.status === 402 || /quota_exceeded|insufficient_credits/i.test(errBody)) {
+        throw new NarratorTtsError(
+          429,
+          'Kuota karakter ElevenLabs Free Tier sudah habis bulan ini. Beralihlah ke Edge Neural TTS (gratis) atau Gemini TTS.'
+        );
+      }
+      if (response.status === 404) {
+        throw new NarratorTtsError(
+          404,
+          'Voice ID ElevenLabs tidak ditemukan. Periksa kembali pilihan suara atau Custom Voice ID Anda.'
+        );
+      }
+      if (response.status === 429) {
+        throw new NarratorTtsError(
+          429,
+          'Terlalu banyak permintaan ElevenLabs secara bersamaan. Tunggu sebentar lalu coba lagi.'
+        );
+      }
+      throw new NarratorTtsError(
+        502,
+        detailMsg || `ElevenLabs gagal memproses suara (HTTP ${response.status}).`
+      );
+    }
+
+    const arrayBuf = await response.arrayBuffer();
+    const mp3Buffer = Buffer.from(arrayBuf);
+    if (mp3Buffer.byteLength < 100) {
+      throw new NarratorTtsError(502, 'ElevenLabs tidak mengembalikan data audio.');
+    }
+
+    return {
+      audioBase64: mp3Buffer.toString('base64'),
+      mimeType: 'audio/mpeg',
+      provider: 'elevenlabs',
+      voiceId: voiceInfo.keyId,
+      durationSec: estimateMp3DurationSec(mp3Buffer, 128),
+    };
+  } catch (err) {
+    if (err instanceof NarratorTtsError) throw err;
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new NarratorTtsError(504, 'Permintaan ElevenLabs melebihi batas waktu. Coba lagi.');
+    }
+    throw new NarratorTtsError(
+      502,
+      err instanceof Error ? err.message : 'Gagal menghubungi layanan ElevenLabs.'
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function generateNarratorTts(body: Record<string, unknown>): Promise<NarratorTtsResult> {
+  const provider = normalizeProvider(body.provider);
+  const text = sanitizeNarrationText(body.text);
+
+  if (!text) {
+    throw new NarratorTtsError(400, 'Teks narasi kosong. Isi teks caption terlebih dahulu.');
+  }
+
+  if (provider === 'edge') {
+    const edgeVoiceId = normalizeEdgeVoiceId(body.voiceId);
+    const ratePercent = clampNumber(body.ratePercent, -40, 50, 0);
+    const pitchPercent = clampNumber(body.pitchPercent, -25, 25, 0);
+    return generateWithEdgeTts(text, edgeVoiceId, ratePercent, pitchPercent);
+  }
+
+  if (provider === 'elevenlabs') {
+    const voiceInfo = normalizeElevenLabsVoice(body.voiceId, body.customVoiceId);
+    return generateWithElevenLabs(text, voiceInfo);
+  }
+
+  const geminiVoiceId = normalizeGeminiVoiceId(body.voiceId);
+  return generateWithGemini(text, geminiVoiceId);
 }
 
 export function mapNarratorTtsError(err: unknown): { status: number; error: string } {
@@ -281,19 +659,19 @@ export function mapNarratorTtsError(err: unknown): { status: number; error: stri
   if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/i.test(msg)) {
     return {
       status: 403,
-      error: 'GEMINI_API_KEY tidak valid atau belum memiliki akses. Periksa di Settings > Secrets atau Vercel.',
+      error: 'API key layanan TTS tidak valid atau belum memiliki akses. Periksa di Settings > Secrets atau Vercel.',
     };
   }
   if (/RESOURCE_EXHAUSTED|429|quota/i.test(msg)) {
     return {
       status: 429,
-      error: 'Kuota TTS AI sedang penuh. Tunggu sebentar lalu coba lagi.',
+      error: 'Kuota TTS sedang penuh. Coba tunggu sebentar atau beralih ke mesin suara alternatif.',
     };
   }
   if (/NOT_FOUND|404/i.test(msg)) {
     return {
       status: 404,
-      error: 'Model suara TTS tidak ditemukan pada endpoint aktif. Coba periksa konfigurasi server.',
+      error: 'Model atau voice suara TTS tidak ditemukan.',
     };
   }
   return {
