@@ -3466,6 +3466,7 @@ export default function App() {
     plan ? (
       <TimelineWorkbench
         plan={plan}
+        defaultAspectMode={aspectMode}
         selectedSegmentId={selectedSegmentId}
         onSelectSegment={(id, seekTime) => {
           setSelectedSegmentId(id);

@@ -32,6 +32,7 @@ import {
   VolumeX,
   BoxSelect,
   CheckSquare,
+  Search,
 } from 'lucide-react';
 import {
   CAPTION_COLOR_PALETTES,
@@ -101,6 +102,7 @@ import {
   mergePresetWithSegment,
   type BRollPresetMeta,
 } from './BRollPresetGallery';
+import { StockBRollSearchPanel } from './StockBRollSearchPanel';
 
 export type TimelineTrackType =
   | 'footage'
@@ -205,6 +207,7 @@ interface TimelineWorkbenchProps {
   onToggleTrackVisibility?: (track: ToggleableTrackKey) => void;
   onShowAllTracks?: () => void;
   onApplyThemePack?: (packId: StyleThemePackId) => void;
+  defaultAspectMode?: '16:9' | '9:16';
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -324,6 +327,7 @@ export function TimelineWorkbench({
   onToggleTrackVisibility,
   onShowAllTracks,
   onApplyThemePack,
+  defaultAspectMode = '9:16',
 }: TimelineWorkbenchProps) {
   const vis = { ...DEFAULT_TRACK_VISIBILITY, ...(trackVisibility ?? {}) };
   const hiddenTrackCount = (Object.keys(vis) as ToggleableTrackKey[]).filter((k) => !vis[k]).length;
@@ -340,6 +344,7 @@ export function TimelineWorkbench({
   const MAX_TIMELINE_ZOOM = 12;
   const [internalShowExtras, setInternalShowExtras] = useState<boolean>(false);
   const [detailSubTab, setDetailSubTab] = useState<'footage' | 'caption' | 'motion' | 'broll' | 'sfx'>('caption');
+  const [brollPanelTab, setBrollPanelTab] = useState<'presets' | 'stock'>('presets');
   const [speedTab, setSpeedTab] = useState<'normal' | 'curve'>('normal');
   const [dragOverSegId, setDragOverSegId] = useState<number | null>(null);
   const [autoSyncSfx, setAutoSyncSfx] = useState<boolean>(true);
@@ -4179,6 +4184,70 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
+              {/* Switcher: Preset Motion vs Cari Stok (Pexels / Pixabay / Unsplash) */}
+              <div
+                onDoubleClick={(e) => e.stopPropagation()}
+                className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0E14] border border-[#1F2735]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setBrollPanelTab('presets')}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    brollPanelTab === 'presets'
+                      ? 'bg-[#1D2534] text-white'
+                      : 'text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#EA580C]" />
+                  Preset Motion
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBrollPanelTab('stock')}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    brollPanelTab === 'stock'
+                      ? 'bg-[#1D2534] text-white'
+                      : 'text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5 text-[#38BDF8]" />
+                  Cari Stok (Pexels / Pixabay)
+                </button>
+              </div>
+
+              {brollPanelTab === 'stock' ? (
+                <div onDoubleClick={(e) => e.stopPropagation()} className="space-y-2.5">
+                  <StockBRollSearchPanel
+                    initialQuery={
+                      selectedSegment.b_roll.stock_search_query_en ||
+                      selectedSegment.caption.text ||
+                      ''
+                    }
+                    defaultAspectMode={defaultAspectMode}
+                    onQueryChange={(nextQuery) =>
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        b_roll: {
+                          ...seg.b_roll,
+                          stock_search_query_en: nextQuery,
+                        },
+                      }))
+                    }
+                    onAttachBrollFile={(file, usedQuery) => {
+                      onAttachBroll(selectedSegment.segment_id, file);
+                      onUpdateSegment(selectedSegment.segment_id, (seg) => ({
+                        ...seg,
+                        b_roll: {
+                          ...seg.b_roll,
+                          needed: true,
+                          stock_search_query_en: usedQuery,
+                        },
+                      }));
+                    }}
+                  />
+                </div>
+              ) : (
+                <>
               {/* Dropdown Template Motion Graphic di Inspektor Segmen */}
               <div className="rounded-md border border-[#1F2735] bg-[#0B0E14] p-2.5 space-y-1.5">
                 <label className="block text-[10px] font-medium text-[#94A3B8]">
@@ -4369,9 +4438,19 @@ export function TimelineWorkbench({
                   })()}
 
                   <div>
-                    <label className="block text-[11px] text-[#94A3B8] mb-1">
-                      Kata Kunci Video Stok (Inggris)
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-[11px] text-[#94A3B8]">
+                        Kata Kunci Video Stok (Inggris)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setBrollPanelTab('stock')}
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-[#38BDF8] hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Search className="w-2.5 h-2.5" />
+                        Cari Stok
+                      </button>
+                    </div>
                     <input
                       type="text"
                       disabled={!selectedSegment.b_roll.needed}
@@ -4830,6 +4909,8 @@ export function TimelineWorkbench({
                   </p>
                 </div>
               </div>
+                </>
+              )}
             </div>
 
             {/* SFX Controls */}
