@@ -323,8 +323,8 @@ function drawDynamicCaption(
   ctx.font = `800 ${baseFontSize}px ${fontFamily}`;
   ctx.textBaseline = 'middle';
 
-  // Split into 1 or 2 balanced lines if wide
-  const maxLineWidth = width * 0.84;
+  // Split into 1 or 2 balanced lines if wide (respecting 9:16 safe-zone width)
+  const maxLineWidth = height > width ? width * 0.72 : width * 0.84;
   const lines: string[][] = [];
   let currentLine: string[] = [];
 
@@ -342,14 +342,18 @@ function drawDynamicCaption(
   const lineHeight = baseFontSize * 1.22;
   const totalBlockHeight = lines.length * lineHeight;
 
+  const isVerticalFrame = height > width;
   let anchorY = height * 0.5;
   if (seg.caption.position === 'upper_center') {
-    anchorY = height * 0.24;
+    anchorY = isVerticalFrame ? height * 0.27 : height * 0.24;
   } else if (seg.caption.position === 'lower_third') {
-    anchorY = height * 0.78;
+    // Vertical 9:16 safe-zone text bottom boundary is 74.5% (25.5% margin from bottom)
+    anchorY = isVerticalFrame ? height * 0.67 : height * 0.78;
   }
 
-  ctx.translate(width / 2, anchorY + offsetY);
+  // Horizontal center within 8% left and 16.5% right safe-zone on vertical 9:16
+  const anchorX = isVerticalFrame ? width * (0.08 + (1 - 0.08 - 0.165) / 2) : width / 2;
+  ctx.translate(anchorX, anchorY + offsetY);
   ctx.scale(scale, scale);
 
   const spaceWidth = ctx.measureText(' ').width;

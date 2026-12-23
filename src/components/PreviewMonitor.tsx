@@ -1550,13 +1550,20 @@ export function PreviewMonitor({
   );
 
   const captionPositionClass = (() => {
+    const isVertical = aspectMode === '9:16';
     switch (displayCaptionSeg?.caption.position) {
       case 'upper_center':
-        return 'items-start pt-10';
+        return isVertical
+          ? 'items-start pt-[22%] pl-[8%] pr-[16.5%]'
+          : 'items-start pt-10';
       case 'lower_third':
-        return 'items-end pb-12';
+        return isVertical
+          ? 'items-end pb-[26.5%] pl-[8%] pr-[16.5%]'
+          : 'items-end pb-12';
       default:
-        return 'items-center';
+        return isVertical
+          ? 'items-center pl-[8%] pr-[16.5%]'
+          : 'items-center';
     }
   })();
 
@@ -1800,15 +1807,18 @@ export function PreviewMonitor({
           <button
             type="button"
             onClick={() => setShowSafeZone((p) => !p)}
-            title={`Panduan Safe Zone (${aspectMode === '9:16' ? 'Reels/TikTok/Shorts' : '16:9 Title Safe'})`}
-            aria-label="Toggle panduan Safe Zone"
-            className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
+            title={`Panduan Safe-Zone (${aspectMode === '9:16' ? 'Reels / TikTok MARKETEAM' : '16:9 Title Safe'})`}
+            aria-label="Toggle panduan Safe-Zone 9:16"
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
               showSafeZone
                 ? 'border-[#38BDF8]/60 bg-[#0F2038] text-[#7DD3FC]'
                 : 'border-[#1F2735] bg-[#0B0E14] text-[#64748B] hover:text-[#CBD5E1]'
             }`}
           >
-            <Frame className="w-3.5 h-3.5" />
+            <Frame className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">
+              {aspectMode === '9:16' ? 'Safe-Zone 9:16' : 'Safe-Zone'}
+            </span>
           </button>
 
           {plan && (
@@ -2443,11 +2453,32 @@ export function PreviewMonitor({
           {showSafeZone && (
             <div className="pointer-events-none absolute inset-0 z-30">
               {aspectMode === '9:16' ? (
-                <div className="absolute top-[11%] bottom-[22%] left-[7%] right-[16%] border border-dashed border-[#38BDF8]/75 rounded-md">
-                  <span className="absolute -top-4 left-1 text-[9px] font-mono text-[#7DD3FC] bg-black/75 px-1 rounded">
-                    Area Aman Reels / TikTok / Shorts
-                  </span>
-                </div>
+                <>
+                  {/* Top danger zone: 13.5% */}
+                  <div className="absolute top-0 left-0 right-0 h-[13.5%] bg-red-500/18 border-b border-red-400/50 flex items-center justify-center">
+                    <span className="text-[8px] font-mono tracking-wide text-red-200/90 bg-black/55 px-1 rounded">
+                      ATAS 13.5%
+                    </span>
+                  </div>
+                  {/* Bottom danger zone: 24.0% */}
+                  <div className="absolute bottom-0 left-0 right-0 h-[24%] bg-red-500/18 border-t border-red-400/50 flex items-center justify-center">
+                    <span className="text-[8px] font-mono tracking-wide text-red-200/90 bg-black/55 px-1 rounded">
+                      BAWAH 24.0%
+                    </span>
+                  </div>
+                  {/* Right danger zone (icons): 16.5% */}
+                  <div className="absolute top-[13.5%] bottom-[24%] right-0 w-[16.5%] bg-amber-500/15 border-l border-amber-400/45 flex items-center justify-center">
+                    <span className="-rotate-90 text-[8px] font-mono tracking-wide text-amber-200/90 whitespace-nowrap bg-black/55 px-1 rounded">
+                      IKON 16.5%
+                    </span>
+                  </div>
+                  {/* Safe text box: top 22.0%, bottom 25.5%, left 8.0%, right 16.5% */}
+                  <div className="absolute top-[22%] bottom-[25.5%] left-[8%] right-[16.5%] border border-dashed border-[#34D399]/85 rounded-md">
+                    <span className="absolute -top-4 left-0 text-[8px] font-mono font-semibold tracking-wide text-[#6EE7B7] bg-black/75 px-1.5 py-0.5 rounded whitespace-nowrap">
+                      SAFE-ZONE TEKS
+                    </span>
+                  </div>
+                </>
               ) : (
                 <div className="absolute inset-[8%] border border-dashed border-[#38BDF8]/70 rounded">
                   <span className="absolute -top-4 left-1 text-[9px] font-mono text-[#7DD3FC] bg-black/75 px-1 rounded">

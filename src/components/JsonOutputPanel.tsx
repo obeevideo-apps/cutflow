@@ -17,6 +17,10 @@ import {
   serializePureJson,
   validateEditingPlan,
 } from '../utils/formatters';
+import {
+  detectMarketeamJsonPayload,
+  type MarketeamQueueItem,
+} from '../lib/marketeamBridge';
 
 interface JsonOutputPanelProps {
   plan: EditingPlan | null;
@@ -26,6 +30,7 @@ interface JsonOutputPanelProps {
   onDownloadPremiereXml?: () => void;
   onDownloadSrtMarkerBundle?: () => void;
   onImportPlan?: (plan: EditingPlan) => void;
+  onDetectMarketeamItems?: (items: MarketeamQueueItem[]) => void;
 }
 
 function highlightJsonLine(line: string): React.ReactNode {
@@ -63,6 +68,7 @@ export function JsonOutputPanel({
   onDownloadPremiereXml,
   onDownloadSrtMarkerBundle,
   onImportPlan,
+  onDetectMarketeamItems,
 }: JsonOutputPanelProps) {
   const [minified, setMinified] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -93,6 +99,16 @@ export function JsonOutputPanel({
 
   const handleApplyImport = (rawSource?: string) => {
     const targetText = rawSource ?? importText;
+    if (onDetectMarketeamItems) {
+      const marketeamItems = detectMarketeamJsonPayload(targetText);
+      if (marketeamItems) {
+        setImportError(null);
+        setImportOpen(false);
+        setImportText('');
+        onDetectMarketeamItems(marketeamItems);
+        return;
+      }
+    }
     try {
       const importedPlan = parseImportedEditingPlan(targetText);
       setImportError(null);

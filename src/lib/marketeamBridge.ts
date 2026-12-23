@@ -1,0 +1,656 @@
+import type {
+  CameraMotionType,
+  EditingPlan,
+  EditSegment,
+  SfxType,
+  TransitionType,
+} from '../types/editor';
+import { DEFAULT_CAPTION_FONT_SCALE } from '../types/editor';
+
+export const MARKETEAM_STORAGE_KEY = 'cutflow_marketeam_bridge_v1';
+export const MAX_MARKETEAM_JSON_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export interface MarketeamQueueItem {
+  id: string;
+  brand: string;
+  title: string;
+  script: string;
+  tagline: string;
+  cta: string;
+  channel: string;
+  contentType: string;
+  scheduledFor?: string;
+  scheduledTime?: string;
+  brandColor: string;
+}
+
+export interface MarketeamStudioFields {
+  transcript: string;
+  visualContext: string;
+  directorNotes: string;
+  durationSec: number;
+}
+
+const STANDALONE_HEADER_PATTERN =
+  /^\s*(?:\[\s*)?(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|call\s+to\s+action|visual(?:\s+direction|\s+cue|\s+note)?|hero\s+headline|subheadline|sub\s+headline|headline|opening|closing|outro|intro|narasi|vo|voice\s*over|script|teks\s+layar|caption|scene(?:\s*\d+)?|adegan(?:\s*\d+)?)(?:\s*[-–—:]\s*|\s*\]\s*:?\s*)?$/i;
+
+const INLINE_VISUAL_LINE_PATTERN =
+  /^\s*(?:\[\s*)?(?:visual(?:\s+direction|\s+cue|\s+note)?|arahan\s+visual|b-?roll)\s*[:\-–—]\s*(.+)$/i;
+
+const INLINE_SECTION_PREFIX_PATTERN =
+  /^\s*(?:\[\s*(?:script\s*:\s*)?(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|opening|closing|outro|intro|scene(?:\s*\d+)?)\s*\]\s*[:\-–—]?\s*|(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|hero\s+headline|subheadline|opening|closing|outro|intro|narasi|vo|voice\s*over)\s*[:\-–—]\s*)/i;
+
+const STOP_WORDS_ID = new Set([
+  'yang',
+  'dan',
+  'di',
+  'ke',
+  'dari',
+  'untuk',
+  'dengan',
+  'pada',
+  'ini',
+  'itu',
+  'atau',
+  'adalah',
+  'akan',
+  'bisa',
+  'juga',
+  'agar',
+  'supaya',
+  'karena',
+  'kalau',
+  'jika',
+  'saat',
+  'tidak',
+  'bukan',
+  'sudah',
+  'belum',
+  'kita',
+  'kami',
+  'kamu',
+  'anda',
+  'mereka',
+  'saya',
+  'aku',
+  'aja',
+  'saja',
+  'lebih',
+  'paling',
+  'banget',
+  'tapi',
+  'namun',
+  'jadi',
+  'buat',
+  'biar',
+  'dalam',
+  'tanpa',
+  'harus',
+  'mau',
+  'yuk',
+]);
+
+function stripControlChars(input: string, preserveNewlines: boolean): string {
+  const normalized = input.replace(/\r\n?/g, '\n');
+  let out = '';
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    const isLineBreak = code === 10 || code === 9;
+    if (code < 32 && !(preserveNewlines && isLineBreak)) continue;
+    if (code === 127) continue;
+    out += normalized[i];
+  }
+  return out;
+}
+
+function sanitizeText(raw: unknown, maxLen: number, preserveNewlines = false): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripControlChars(raw, preserveNewlines);
+  const trimmed = preserveNewlines
+    ? cleaned
+        .split('\n')
+        .map((line) => line.replace(/[ \t]+$/g, ''))
+        .join('\n')
+        .trim()
+    : cleaned.replace(/\s+/g, ' ').trim();
+  return trimmed.slice(0, maxLen);
+}
+
+/**
+ * Validates and normalizes hex brand color to uppercase #RRGGBB format.
+ * Returns empty string if invalid.
+ */
+export function normalizeBrandColor(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const expanded = cleaned
+      .split('')
+      .map((ch) => ch + ch)
+      .join('')
+      .toUpperCase();
+    return `#${expanded}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `#${cleaned.toUpperCase()}`;
+  }
+  return '';
+}
+
+function normalizeQueueItem(raw: unknown, index: number): MarketeamQueueItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+
+  const brand = sanitizeText(
+    obj.brand ?? obj.brandName ?? obj.brand_name ?? obj.client ?? '',
+    100
+  );
+  const title = sanitizeText(
+    obj.title ?? obj.headline ?? obj.topic ?? obj.hook ?? '',
+    200
+  );
+  const script = sanitizeText(
+    obj.script ?? obj.copy ?? obj.caption ?? obj.narration ?? obj.body ?? '',
+    15000,
+    true
+  );
+  const tagline = sanitizeText(obj.tagline ?? obj.subheadline ?? obj.subtitle ?? '', 240);
+  const cta = sanitizeText(obj.cta ?? obj.callToAction ?? obj.call_to_action ?? '', 240);
+  const channel = sanitizeText(obj.channel ?? obj.platform ?? '', 80);
+  const contentType = sanitizeText(
+    obj.contentType ?? obj.content_type ?? obj.format ?? obj.type ?? '',
+    80
+  );
+  const scheduledFor = sanitizeText(obj.scheduledFor ?? obj.scheduled_for ?? obj.date ?? '', 40);
+  const scheduledTime = sanitizeText(obj.scheduledTime ?? obj.scheduled_time ?? obj.time ?? '', 20);
+  const brandColor = normalizeBrandColor(
+    obj.brandColor ?? obj.brand_color ?? obj.accentColor ?? obj.accent_color ?? obj.color ?? ''
+  );
+
+  if (!brand && !title && !script) return null;
+
+  const rawId = sanitizeText(obj.id ?? obj.itemId ?? obj.item_id ?? '', 80);
+  return {
+    id: rawId || `marketeam-${index + 1}`,
+    brand,
+    title: title || (script ? script.split('\n')[0].slice(0, 72) : 'Konten MARKETEAM'),
+    script,
+    tagline,
+    cta,
+    channel,
+    contentType,
+    scheduledFor: scheduledFor || undefined,
+    scheduledTime: scheduledTime || undefined,
+    brandColor,
+  };
+}
+
+/**
+ * Parses URL query string for MARKETEAM deep-link parameters.
+ * Returns null if URL does not carry MARKETEAM data.
+ */
+export function parseMarketeamDeepLink(search: string): MarketeamQueueItem | null {
+  if (!search || search.length < 2) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(search);
+  } catch {
+    return null;
+  }
+
+  const source = (params.get('source') || '').trim().toLowerCase();
+  const hasScript = Boolean(params.get('script')?.trim());
+  const hasTitle = Boolean(params.get('title')?.trim());
+
+  if (source !== 'marketeam' && !hasScript && !hasTitle) {
+    return null;
+  }
+
+  const item = normalizeQueueItem(
+    {
+      id: params.get('id') || 'marketeam-deeplink',
+      brand: params.get('brand') || '',
+      title: params.get('title') || '',
+      script: params.get('script') || '',
+      tagline: params.get('tagline') || '',
+      cta: params.get('cta') || '',
+      channel: params.get('channel') || '',
+      contentType: params.get('contentType') || params.get('content_type') || '',
+      scheduledFor: params.get('scheduledFor') || params.get('scheduled_for') || '',
+      scheduledTime: params.get('scheduledTime') || params.get('scheduled_time') || '',
+      brandColor: params.get('brandColor') || params.get('brand_color') || '',
+    },
+    0
+  );
+
+  return item;
+}
+
+function extractRawQueueList(parsed: unknown): unknown[] | null {
+  if (Array.isArray(parsed)) {
+    return parsed;
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+
+  // Strictly leave CutFlow EditingPlan JSON untouched
+  if (Array.isArray(obj.segments)) {
+    return null;
+  }
+
+  for (const key of ['items', 'queue', 'data']) {
+    const candidate = obj[key];
+    if (Array.isArray(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (
+    typeof obj.script === 'string' ||
+    typeof obj.title === 'string' ||
+    typeof obj.brand === 'string'
+  ) {
+    return [obj];
+  }
+
+  return null;
+}
+
+/**
+ * Parses MARKETEAM exported batch JSON (array, wrapper {items|queue|data}, or single object).
+ * Throws a clean Indonesian error if invalid or empty.
+ */
+export function parseMarketeamQueueJson(rawText: string): MarketeamQueueItem[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error('Isi file JSON MARKETEAM kosong.');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error('Format JSON tidak valid. Pastikan file berasal dari ekspor MARKETEAM.');
+  }
+
+  const rawList = extractRawQueueList(parsed);
+  if (!rawList) {
+    throw new Error('Struktur JSON bukan antrean konten MARKETEAM yang dikenali.');
+  }
+
+  const items = rawList
+    .slice(0, 100)
+    .map((entry, idx) => normalizeQueueItem(entry, idx))
+    .filter((entry): entry is MarketeamQueueItem => entry !== null);
+
+  if (!items.length) {
+    throw new Error('Tidak ditemukan item naskah valid di dalam file JSON MARKETEAM.');
+  }
+
+  return items;
+}
+
+/**
+ * Non-destructive detector used inside the existing CutFlow JSON import modal.
+ * Returns normalized MARKETEAM items if the JSON is clearly a MARKETEAM queue
+ * (no `segments[]`, has `script`/`title`/`brand`), otherwise returns null.
+ */
+export function detectMarketeamJsonPayload(rawText: string): MarketeamQueueItem[] | null {
+  try {
+    const parsed = JSON.parse(rawText.trim());
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (Array.isArray((parsed as Record<string, unknown>).segments)) {
+        return null;
+      }
+    }
+    const items = parseMarketeamQueueJson(rawText);
+    return items.length > 0 ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveMarketeamItemsToSession(items: MarketeamQueueItem[]): void {
+  try {
+    if (!items.length) {
+      window.sessionStorage.removeItem(MARKETEAM_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(MARKETEAM_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function loadMarketeamItemsFromSession(): MarketeamQueueItem[] {
+  try {
+    const raw = window.sessionStorage.getItem(MARKETEAM_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((entry, idx) => normalizeQueueItem(entry, idx))
+      .filter((entry): entry is MarketeamQueueItem => entry !== null);
+  } catch {
+    return [];
+  }
+}
+
+export function clearMarketeamItemsFromSession(): void {
+  try {
+    window.sessionStorage.removeItem(MARKETEAM_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function isVerticalMarketeamFormat(item: MarketeamQueueItem): boolean {
+  const combined = `${item.channel} ${item.contentType}`.toLowerCase();
+  return /(reels|reel|tiktok|shorts|short|story|stories|vertical|vertikal|9\s*[:x]\s*16)/.test(
+    combined
+  );
+}
+
+/**
+ * Strips standalone script section labels (HOOK:, BODY:, CTA:, VISUAL:, etc.)
+ * and separates visual direction lines so spoken transcript & captions stay pure.
+ */
+export function extractCleanScriptAndVisualNotes(
+  rawScript: string,
+  cta?: string
+): { cleanScript: string; spokenLines: string[]; visualNotes: string[] } {
+  const lines = stripControlChars(rawScript || '', true).split('\n');
+  const spokenLines: string[] = [];
+  const visualNotes: string[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Ignore decorative separator lines
+    if (/^[-–—=_*•·]{2,}$/.test(trimmed)) continue;
+
+    // Capture inline visual direction lines separately instead of putting them in captions
+    const visualMatch = trimmed.match(INLINE_VISUAL_LINE_PATTERN);
+    if (visualMatch) {
+      const note = visualMatch[1].trim();
+      if (note) visualNotes.push(note);
+      continue;
+    }
+
+    // Drop standalone 1–2 word section labels (HOOK:, BODY:, CTA:, VISUAL DIRECTION:, etc.)
+    if (STANDALONE_HEADER_PATTERN.test(trimmed)) {
+      continue;
+    }
+
+    // Strip inline prefixes like "[Script: HOOK] " or "HOOK: " while preserving the actual sentence
+    let sentence = trimmed.replace(INLINE_SECTION_PREFIX_PATTERN, '').trim();
+    // Strip any leftover bracketed script marker prefix at start
+    sentence = sentence.replace(/^\[\s*Script\s*:[^\]]*\]\s*/i, '').trim();
+    // Strip surrounding quotes if whole line is wrapped in quotes
+    if (/^["“].*["”]$/.test(sentence) && sentence.length > 2) {
+      sentence = sentence.slice(1, -1).trim();
+    }
+
+    if (sentence) {
+      spokenLines.push(sentence);
+    }
+  }
+
+  const cleanCta = (cta || '').trim();
+  if (cleanCta) {
+    const joinedLower = spokenLines.join(' ').toLowerCase();
+    const ctaProbe = cleanCta.toLowerCase().slice(0, Math.min(24, cleanCta.length));
+    if (!ctaProbe || !joinedLower.includes(ctaProbe)) {
+      spokenLines.push(cleanCta);
+    }
+  }
+
+  return {
+    cleanScript: spokenLines.join('\n'),
+    spokenLines,
+    visualNotes,
+  };
+}
+
+export function estimateScriptDurationSec(text: string): number {
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (words <= 0) return 30;
+  // Natural Bahasa Indonesia talking-head pace ~2.4 words/sec
+  const rawSec = Math.round(words / 2.4);
+  return Math.max(15, Math.min(60, rawSec));
+}
+
+export function buildStudioFormFieldsFromMarketeam(item: MarketeamQueueItem): MarketeamStudioFields {
+  const { cleanScript, visualNotes } = extractCleanScriptAndVisualNotes(item.script, item.cta);
+  const transcript = cleanScript || item.title || item.tagline || '';
+
+  const contextParts: string[] = [];
+  if (item.brand) contextParts.push(`Brand: ${item.brand}`);
+  if (item.channel) contextParts.push(`Channel: ${item.channel}`);
+  if (item.contentType) contextParts.push(`Content Type: ${item.contentType}`);
+  if (item.tagline) contextParts.push(`Tagline: ${item.tagline}`);
+  if (visualNotes.length > 0) {
+    contextParts.push(`Catatan visual naskah: ${visualNotes.join(' | ')}`);
+  }
+
+  const notesParts: string[] = [];
+  if (item.title) notesParts.push(`Judul: ${item.title}`);
+  if (item.cta) notesParts.push(`CTA: ${item.cta}`);
+  if (item.brandColor) notesParts.push(`Warna aksen brand: ${item.brandColor}`);
+  if (item.scheduledFor) {
+    notesParts.push(
+      `Jadwal: ${item.scheduledFor}${item.scheduledTime ? ` ${item.scheduledTime}` : ''}`
+    );
+  }
+
+  return {
+    transcript,
+    visualContext: contextParts.join('\n'),
+    directorNotes: notesParts.join('\n'),
+    durationSec: estimateScriptDurationSec(transcript),
+  };
+}
+
+function splitLineIntoReadableChunks(line: string): string[] {
+  const clean = line.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+
+  // First split by natural sentence boundaries if line is long
+  const sentences = clean
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  for (const sentence of sentences) {
+    const words = sentence.split(/\s+/).filter(Boolean);
+    if (words.length <= 6) {
+      chunks.push(sentence);
+      continue;
+    }
+
+    // Group into tight punchy caption beats (3–5 words per beat)
+    let cursor = 0;
+    while (cursor < words.length) {
+      const remaining = words.length - cursor;
+      const take = remaining <= 5 ? remaining : remaining === 6 ? 3 : 4;
+      chunks.push(words.slice(cursor, cursor + take).join(' '));
+      cursor += take;
+    }
+  }
+  return chunks;
+}
+
+function pickHighlightWord(text: string): string {
+  const tokens = text
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^a-zA-Z0-9%]+|[^a-zA-Z0-9%]+$/g, ''))
+    .filter(Boolean);
+  if (!tokens.length) return '';
+
+  // Prioritize numeric metrics / percentages / money
+  const metric = tokens.find((t) => /\d/.test(t));
+  if (metric) return metric;
+
+  // Otherwise pick longest non-stopword
+  const meaningful = tokens.filter((t) => !STOP_WORDS_ID.has(t.toLowerCase()) && t.length >= 3);
+  const pool = meaningful.length > 0 ? meaningful : tokens;
+  return pool.reduce((best, curr) => (curr.length > best.length ? curr : best), pool[0]);
+}
+
+function buildStockHintFromExcerpt(text: string, brand: string, index: number): string {
+  const lower = text.toLowerCase();
+  if (/(uang|omzet|profit|rp|juta|miliar|harga|diskon|promo|jual|hemat)/.test(lower)) {
+    return 'business finance money growth chart';
+  }
+  if (/(data|riset|grafik|persen|%|angka|statistik|hasil|laporan)/.test(lower)) {
+    return 'analytics dashboard data screen modern';
+  }
+  if (/(tim|kerja|kantor|meeting|bisnis|brand|klien|strategi)/.test(lower)) {
+    return 'modern creative team office meeting';
+  }
+  if (/(hp|konten|sosial|reels|tiktok|upload|posting|video|kamera)/.test(lower)) {
+    return 'content creator filming smartphone studio';
+  }
+  if (/(chat|dm|komentar|klik|link|daftar|follow|simpan|save|bagikan)/.test(lower)) {
+    return 'person tapping smartphone screen closeup';
+  }
+  if (index === 0) {
+    return 'confident presenter talking studio moody';
+  }
+  return brand
+    ? 'modern lifestyle brand aesthetic vertical'
+    : 'minimal dark studio b-roll background';
+}
+
+/**
+ * Converts a MARKETEAM queue item directly into a valid CutFlow EditingPlan
+ * ready for instant preview & editing in the Timeline tab — with ZERO dummy video URLs
+ * and clean caption text (no [Script: HOOK] prefixes or standalone section labels).
+ */
+export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): EditingPlan {
+  const isVertical = isVerticalMarketeamFormat(item);
+  const accentColor = item.brandColor || '#FACC15';
+  const { spokenLines, visualNotes } = extractCleanScriptAndVisualNotes(item.script, item.cta);
+
+  const sourceLines =
+    spokenLines.length > 0
+      ? spokenLines
+      : [item.title, item.tagline, item.cta].map((v) => v.trim()).filter(Boolean);
+
+  const captionBeats: string[] = [];
+  for (const line of sourceLines) {
+    captionBeats.push(...splitLineIntoReadableChunks(line));
+  }
+  if (!captionBeats.length) {
+    captionBeats.push('Mulai hook pembuka Anda');
+  }
+
+  // Cap segment count reasonably so Timeline remains snappy
+  const finalBeats = captionBeats.slice(0, 32);
+
+  let cursor = 0;
+  const segments: EditSegment[] = finalBeats.map((beatText, idx) => {
+    const wordCount = beatText.split(/\s+/).filter(Boolean).length;
+    const isOpening = idx === 0;
+    const isClosing = idx === finalBeats.length - 1;
+    const duration = Number(
+      Math.max(1.8, Math.min(4.0, 1.15 + wordCount * 0.42)).toFixed(2)
+    );
+    const startTime = Number(cursor.toFixed(2));
+    const endTime = Number((startTime + duration).toFixed(2));
+    cursor = endTime;
+
+    const cameraMotion: CameraMotionType = isOpening
+      ? 'zoom_in'
+      : isClosing
+      ? 'zoom_out'
+      : idx % 3 === 1
+      ? 'static'
+      : 'zoom_in';
+
+    const sfxType: SfxType = isOpening
+      ? 'bass_drop'
+      : isClosing
+      ? 'pop'
+      : idx % 2 === 0
+      ? 'whoosh'
+      : 'pop';
+
+    const transition: TransitionType = isOpening
+      ? 'none'
+      : idx % 3 === 0
+      ? 'whip_pan_left'
+      : idx % 2 === 0
+      ? 'zoom_blur'
+      : 'fade_flash';
+
+    const visualHint =
+      visualNotes[idx] ||
+      (isOpening
+        ? 'Hook pembuka: fokus ekspresi pembicara atau visual kontras tinggi.'
+        : isClosing
+        ? 'Penutup & ajakan aksi (CTA) tegas di dalam area aman.'
+        : 'Sisipkan B-Roll relevan dari tab Cari Stok jika dibutuhkan.');
+
+    return {
+      segment_id: idx + 1,
+      start_time: startTime,
+      end_time: endTime,
+      duration,
+      transcript_excerpt: beatText,
+      intonation_mood: isOpening ? 'Hook Tegas' : isClosing ? 'Ajakan Aksi' : 'Informatif',
+      caption: {
+        text: beatText,
+        highlight_word: pickHighlightWord(beatText),
+        animation: isOpening ? 'punch_impact' : isClosing ? 'pop_scale' : 'slide_up',
+        position: 'lower_third',
+        box_style: 'outline_thick',
+        font_scale: DEFAULT_CAPTION_FONT_SCALE,
+        text_color: '#FFFFFF',
+        highlight_color: accentColor,
+      },
+      camera_motion: {
+        type: cameraMotion,
+        intensity: isOpening ? 0.85 : 0.6,
+        trigger_reason: isOpening
+          ? 'Penekanan hook pembuka'
+          : isClosing
+          ? 'Penekanan kalimat CTA'
+          : 'Ritme pergantian segmen',
+      },
+      b_roll: {
+        needed: idx === 1 || idx === Math.floor(finalBeats.length / 2),
+        stock_search_query_en: buildStockHintFromExcerpt(beatText, item.brand, idx),
+        visual_note: visualHint,
+      },
+      sfx: {
+        type: sfxType,
+        sync_point: isOpening ? 'start' : 'caption_in',
+        volume_db: -10,
+      },
+      transition,
+    };
+  });
+
+  const totalDuration = Number(cursor.toFixed(2));
+  const summaryPrefix = item.brand ? `[${item.brand}] ` : '';
+
+  return {
+    selected_style: isVertical ? 'viral_retention' : 'raymond_explainer',
+    video_summary: `${summaryPrefix}${item.title || 'Draft MARKETEAM'}`.slice(0, 140),
+    total_duration_sec: totalDuration,
+    aspect_mode: isVertical ? '9:16' : '16:9',
+    style_profile: {
+      font_style: '"Plus Jakarta Sans", "Inter", sans-serif',
+      primary_color: '#FFFFFF',
+      highlight_color: accentColor,
+      pacing_rhythm: '2.5–3.5 detik / potong',
+      theme_pack: 'viral_retention',
+      card_style: 'bold_kinetic',
+    },
+    segments,
+  };
+}

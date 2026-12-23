@@ -12,6 +12,7 @@ import {
   Check,
   Cloud,
   Plus,
+  Sparkles,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
@@ -44,6 +45,19 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { JsonOutputPanel } from './components/JsonOutputPanel';
 import { CloudWorkspaceModal } from './components/CloudWorkspaceModal';
 import { ProjectsGallery, type CloudGalleryItem } from './components/ProjectsGallery';
+import { MarketeamImportBanner } from './components/MarketeamImportBanner';
+import {
+  buildInstantPlanFromMarketeam,
+  buildStudioFormFieldsFromMarketeam,
+  clearMarketeamItemsFromSession,
+  isVerticalMarketeamFormat,
+  loadMarketeamItemsFromSession,
+  MAX_MARKETEAM_JSON_BYTES,
+  parseMarketeamDeepLink,
+  parseMarketeamQueueJson,
+  saveMarketeamItemsToSession,
+  type MarketeamQueueItem,
+} from './lib/marketeamBridge';
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import {
   CloudVersionConflictError,
@@ -243,6 +257,9 @@ export default function App() {
   const saveFeedbackTimerRef = useRef<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [plan, setPlan] = useState<EditingPlan | null>(initialDraft.plan ?? null);
+  const [incomingMarketeamItems, setIncomingMarketeamItems] = useState<MarketeamQueueItem[]>([]);
+  const [activeMarketeamIndex, setActiveMarketeamIndex] = useState<number>(0);
+  const marketeamFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Cloud & Team Workspace state
   const [cloudUser, setCloudUser] = useState<User | null>(null);
@@ -2905,6 +2922,129 @@ export default function App() {
     handleRequestSeek(0, firstId ?? undefined);
   };
 
+  // MARKETEAM Bridge: receive deep-link (?source=marketeam) once on mount & restore session queue
+  useEffect(() => {
+    const deepLinkItem = parseMarketeamDeepLink(window.location.search);
+    if (deepLinkItem) {
+      const nextItems = [deepLinkItem];
+      setIncomingMarketeamItems(nextItems);
+      setActiveMarketeamIndex(0);
+      saveMarketeamItemsToSession(nextItems);
+      try {
+        window.history.replaceState({}, '', window.location.pathname);
+      } catch {
+        // Ignore history restrictions
+      }
+      return;
+    }
+    const stored = loadMarketeamItemsFromSession();
+    if (stored.length > 0) {
+      setIncomingMarketeamItems(stored);
+      setActiveMarketeamIndex(0);
+    }
+  }, []);
+
+  const handleLoadMarketeamItems = useCallback((items: MarketeamQueueItem[], sourceLabel?: string) => {
+    setIncomingMarketeamItems(items);
+    setActiveMarketeamIndex(0);
+    saveMarketeamItemsToSession(items);
+    setCloudBanner({
+      tone: 'success',
+      text: `${items.length} naskah MARKETEAM dimuat${sourceLabel ? ` dari ${sourceLabel}` : ''}. Pilih aksi di banner atas (tidak menimpa proyek aktif).`,
+    });
+  }, []);
+
+  const handleMarketeamFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      if (file.size > MAX_MARKETEAM_JSON_BYTES) {
+        setCloudBanner({
+          tone: 'error',
+          text: 'Ukuran file JSON MARKETEAM melebihi batas maksimal 5 MB.',
+        });
+        return;
+      }
+      try {
+        const text = await file.text();
+        const items = parseMarketeamQueueJson(text);
+        handleLoadMarketeamItems(items, file.name);
+      } catch (err: unknown) {
+        setCloudBanner({
+          tone: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Gagal membaca file JSON MARKETEAM.',
+        });
+      }
+    },
+    [handleLoadMarketeamItems]
+  );
+
+  const handleFillStudioFromMarketeam = useCallback(
+    (item: MarketeamQueueItem) => {
+      const fields = buildStudioFormFieldsFromMarketeam(item);
+      // Preserve active video footage & mode if user has already uploaded a video
+      if (!videoFile) {
+        setInputMode('transcript');
+      }
+      setTranscript(fields.transcript);
+      setVisualContext(fields.visualContext);
+      setDirectorNotes(fields.directorNotes);
+      setTargetDuration(fields.durationSec);
+      if (isVerticalMarketeamFormat(item)) {
+        setAspectMode('9:16');
+        setHasExplicitAspectMode(true);
+      }
+      setErrorMsg(null);
+      setActiveTab('studio');
+      setCloudBanner({
+        tone: 'success',
+        text: videoFile
+          ? 'Form analisis Studio diisi dari MARKETEAM. Video aktif tetap dipertahankan.'
+          : 'Form analisis Studio diisi dari MARKETEAM. Siap klik Analisis atau unggah video.',
+      });
+    },
+    [videoFile]
+  );
+
+  const handleCreateDraftFromMarketeam = useCallback(
+    (item: MarketeamQueueItem) => {
+      const hadExistingPlan = Boolean(plan);
+      const draftPlan = buildInstantPlanFromMarketeam(item);
+      setIsPlaying(false);
+      // Save undo history when replacing an existing plan so user can Ctrl+Z safely
+      commitPlan(draftPlan, hadExistingPlan);
+      setSelectedStyle(draftPlan.selected_style);
+      const firstId = draftPlan.segments[0]?.segment_id ?? null;
+      setSelectedSegmentId(firstId);
+      setSelectedClipId(draftPlan.video_clips?.[0]?.clip_id ?? 1);
+      setSelectedTimelineItems([]);
+      if (draftPlan.aspect_mode) {
+        setAspectMode(draftPlan.aspect_mode);
+        setHasExplicitAspectMode(true);
+      }
+      setErrorMsg(null);
+      setActiveTab('timeline');
+      handleRequestSeek(0, firstId ?? undefined);
+      setCloudBanner({
+        tone: 'success',
+        text: hadExistingPlan
+          ? 'Draft Timeline MARKETEAM dibuat. Tekan Undo (Ctrl+Z) untuk kembali ke rencana sebelumnya.'
+          : 'Draft Timeline MARKETEAM siap dipratinjau & diedit. Unggah footage kapan saja.',
+      });
+    },
+    [commitPlan, handleRequestSeek, plan]
+  );
+
+  const handleDismissMarketeam = useCallback(() => {
+    setIncomingMarketeamItems([]);
+    setActiveMarketeamIndex(0);
+    clearMarketeamItemsFromSession();
+  }, []);
+
   const handleToggleTrackVisibility = useCallback((track: ToggleableTrackKey) => {
     setTrackVisibility((prev) => ({
       ...prev,
@@ -3713,6 +3853,23 @@ export default function App() {
               <Download className="w-3.5 h-3.5" />
             </button>
           )}
+          <input
+            ref={marketeamFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleMarketeamFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => marketeamFileInputRef.current?.click()}
+            title="Impor file antrean naskah MARKETEAM (.json, maks. 5 MB)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#11161F] hover:border-[#EA580C] text-xs font-medium text-[#CBD5E1] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+            <span className="hidden lg:inline">MARKETEAM (.json)</span>
+            <span className="lg:hidden">MT</span>
+          </button>
           <button
             type="button"
             onClick={handleResetDraft}
@@ -3743,6 +3900,19 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {/* Non-intrusive MARKETEAM Script Bridge Banner */}
+      {incomingMarketeamItems.length > 0 && (
+        <MarketeamImportBanner
+          items={incomingMarketeamItems}
+          activeIndex={activeMarketeamIndex}
+          hasActivePlan={Boolean(plan)}
+          onSelectIndex={setActiveMarketeamIndex}
+          onFillStudioForm={handleFillStudioFromMarketeam}
+          onCreateInstantDraft={handleCreateDraftFromMarketeam}
+          onDismiss={handleDismissMarketeam}
+        />
+      )}
 
       {/* Main Studio Workspace OR Full-Width Projects Gallery */}
       {activeTab === 'projects' ? (
@@ -3840,6 +4010,7 @@ export default function App() {
               onDownloadPremiereXml={handleDownloadPremiereXml}
               onDownloadSrtMarkerBundle={handleDownloadSrtMarkerBundle}
               onImportPlan={handleImportPlan}
+              onDetectMarketeamItems={(items) => handleLoadMarketeamItems(items, 'Impor JSON')}
             />
           )}
 
@@ -4213,6 +4384,7 @@ export default function App() {
                   onDownloadPremiereXml={handleDownloadPremiereXml}
                   onDownloadSrtMarkerBundle={handleDownloadSrtMarkerBundle}
                   onImportPlan={handleImportPlan}
+                  onDetectMarketeamItems={(items) => handleLoadMarketeamItems(items, 'Impor JSON')}
                 />
               )}
             </>
