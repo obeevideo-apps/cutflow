@@ -352,9 +352,52 @@ export function isVerticalMarketeamFormat(item: MarketeamQueueItem): boolean {
   );
 }
 
+function normalizeForDedupe(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isNearDuplicateText(a: string, b: string): boolean {
+  const na = normalizeForDedupe(a);
+  const nb = normalizeForDedupe(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+
+  const shorter = na.length <= nb.length ? na : nb;
+  const longer = na.length <= nb.length ? nb : na;
+  if (shorter.length >= 16 && longer.startsWith(shorter)) {
+    return true;
+  }
+
+  const tokensA = new Set(na.split(' ').filter((t) => t.length >= 2));
+  const tokensB = new Set(nb.split(' ').filter((t) => t.length >= 2));
+  if (tokensA.size >= 4 && tokensB.size >= 4) {
+    let intersection = 0;
+    tokensA.forEach((t) => {
+      if (tokensB.has(t)) intersection += 1;
+    });
+    const union = tokensA.size + tokensB.size - intersection;
+    if (union > 0 && intersection / union >= 0.8) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function splitIntoSentences(line: string): string[] {
+  return line
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 /**
- * Strips standalone script section labels (HOOK:, BODY:, CTA:, VISUAL:, etc.)
- * and separates visual direction lines so spoken transcript & captions stay pure.
+ * Strips standalone script section labels (HOOK:, BODY:, CTA:, VISUAL:, etc.),
+ * separates visual direction lines, and deduplicates repeated opening/consecutive lines
+ * so spoken transcript & captions stay clean and never play the opening sentence twice.
  */
 export function extractCleanScriptAndVisualNotes(
   rawScript: string,
@@ -363,6 +406,23 @@ export function extractCleanScriptAndVisualNotes(
   const lines = stripControlChars(rawScript || '', true).split('\n');
   const spokenLines: string[] = [];
   const visualNotes: string[] = [];
+  let openingSentence = '';
+
+  const pushUniqueSentence = (candidate: string) => {
+    const clean = candidate.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    // Drop consecutive duplicate or near-duplicate sentences
+    const prev = spokenLines[spokenLines.length - 1];
+    if (prev && isNearDuplicateText(prev, clean)) return;
+    // Prevent opening hook sentence from repeating in the first few spoken entries
+    if (openingSentence && spokenLines.length <= 4 && isNearDuplicateText(openingSentence, clean)) {
+      return;
+    }
+    if (!openingSentence) {
+      openingSentence = clean;
+    }
+    spokenLines.push(clean);
+  };
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
@@ -394,16 +454,26 @@ export function extractCleanScriptAndVisualNotes(
     }
 
     if (sentence) {
-      spokenLines.push(sentence);
+      // Split inline sentences so repeated opening lines on the same paragraph are also deduped
+      const parts = splitIntoSentences(sentence);
+      if (parts.length > 1) {
+        parts.forEach((p) => pushUniqueSentence(p));
+      } else {
+        pushUniqueSentence(sentence);
+      }
     }
   }
 
   const cleanCta = (cta || '').trim();
   if (cleanCta) {
-    const joinedLower = spokenLines.join(' ').toLowerCase();
-    const ctaProbe = cleanCta.toLowerCase().slice(0, Math.min(24, cleanCta.length));
-    if (!ctaProbe || !joinedLower.includes(ctaProbe)) {
-      spokenLines.push(cleanCta);
+    const joinedNorm = normalizeForDedupe(spokenLines.join(' '));
+    const ctaNorm = normalizeForDedupe(cleanCta);
+    const ctaProbe = ctaNorm.slice(0, Math.min(24, ctaNorm.length));
+    const alreadyExists =
+      (ctaProbe && joinedNorm.includes(ctaProbe)) ||
+      spokenLines.some((l) => isNearDuplicateText(l, cleanCta));
+    if (!alreadyExists) {
+      pushUniqueSentence(cleanCta);
     }
   }
 
@@ -502,27 +572,76 @@ function pickHighlightWord(text: string): string {
 
 function buildStockHintFromExcerpt(text: string, brand: string, index: number): string {
   const lower = text.toLowerCase();
-  if (/(uang|omzet|profit|rp|juta|miliar|harga|diskon|promo|jual|hemat)/.test(lower)) {
-    return 'business finance money growth chart';
+  if (/(pulang|macet|kereta|mrt|krl|komuter|jalan|malam|sore|lembur|capek|lelah)/.test(lower)) {
+    return 'person commuting sunset city window vertical';
+  }
+  if (/(deadline|mepet|panik|stres|buruk|salah|gagal|masalah|kelarin|tumpuk)/.test(lower)) {
+    return 'busy office desk laptop late evening working';
+  }
+  if (/(uang|omzet|profit|rp|juta|miliar|harga|diskon|promo|jual|hemat|gaji)/.test(lower)) {
+    return 'modern office workspace laptop finance chart';
   }
   if (/(data|riset|grafik|persen|%|angka|statistik|hasil|laporan)/.test(lower)) {
-    return 'analytics dashboard data screen modern';
+    return 'analytics dashboard screen modern office desk';
   }
-  if (/(tim|kerja|kantor|meeting|bisnis|brand|klien|strategi)/.test(lower)) {
-    return 'modern creative team office meeting';
+  if (/(tim|kerja|kantor|meeting|rapat|bisnis|brand|klien|strategi|atasan|boss)/.test(lower)) {
+    return 'modern office meeting room workspace minimal';
   }
   if (/(hp|konten|sosial|reels|tiktok|upload|posting|video|kamera)/.test(lower)) {
-    return 'content creator filming smartphone studio';
+    return 'minimalist desk laptop smartphone workspace';
   }
   if (/(chat|dm|komentar|klik|link|daftar|follow|simpan|save|bagikan)/.test(lower)) {
-    return 'person tapping smartphone screen closeup';
+    return 'hands typing laptop desk coffee warm light';
   }
+  const facelessFallbacks = [
+    'modern office desk laptop morning light vertical',
+    'minimalist workspace coffee notebook aesthetic',
+    'empty conference room warm sunlight modern',
+    'modern office glass hallway commute city',
+  ];
   if (index === 0) {
-    return 'confident presenter talking studio moody';
+    return facelessFallbacks[0];
   }
   return brand
-    ? 'modern lifestyle brand aesthetic vertical'
-    : 'minimal dark studio b-roll background';
+    ? facelessFallbacks[index % facelessFallbacks.length]
+    : facelessFallbacks[(index + 1) % facelessFallbacks.length];
+}
+
+const MAJOR_SECTION_SFX_PATTERN =
+  /\b(kacamata\s*(?:1|2|3|pertama|kedua|ketiga)|solusi|kesimpulan|intinya|poin\s*(?:1|2|3|pertama|kedua|ketiga)|langkah\s*(?:1|2|3|pertama|kedua|ketiga)|rahasia|faktanya|cara\s+mengatasi|mulai\s+sekarang|simpan\s+video)\b/i;
+
+function computeMajorSfxIndices(beats: string[]): Map<number, SfxType> {
+  const map = new Map<number, SfxType>();
+  if (beats.length === 0) return map;
+
+  // Always accent opening Hook & closing CTA
+  map.set(0, 'bass_drop');
+  if (beats.length > 1) {
+    map.set(beats.length - 1, 'pop');
+  }
+
+  // Only place mid-video whoosh SFX on major section transitions (at least 4 beats apart)
+  let lastPlaced = 0;
+  for (let i = 2; i < beats.length - 2; i++) {
+    if (i - lastPlaced < 4) continue;
+    if (MAJOR_SECTION_SFX_PATTERN.test(beats[i])) {
+      map.set(i, 'whoosh');
+      lastPlaced = i;
+    }
+  }
+
+  // If no explicit section keywords matched, add at most 2 subtle section pivots on longer scripts
+  const middleCount = map.size - (beats.length > 1 ? 2 : 1);
+  if (middleCount === 0 && beats.length >= 9) {
+    const p1 = Math.floor(beats.length / 3);
+    const p2 = Math.floor((beats.length * 2) / 3);
+    map.set(p1, 'whoosh');
+    if (p2 - p1 >= 4 && p2 < beats.length - 1) {
+      map.set(p2, 'whoosh');
+    }
+  }
+
+  return map;
 }
 
 /**
@@ -542,7 +661,12 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
 
   const captionBeats: string[] = [];
   for (const line of sourceLines) {
-    captionBeats.push(...splitLineIntoReadableChunks(line));
+    const chunks = splitLineIntoReadableChunks(line);
+    for (const chunk of chunks) {
+      const prev = captionBeats[captionBeats.length - 1];
+      if (prev && isNearDuplicateText(prev, chunk)) continue;
+      captionBeats.push(chunk);
+    }
   }
   if (!captionBeats.length) {
     captionBeats.push('Mulai hook pembuka Anda');
@@ -550,14 +674,16 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
 
   // Cap segment count reasonably so Timeline remains snappy
   const finalBeats = captionBeats.slice(0, 32);
+  const majorSfxMap = computeMajorSfxIndices(finalBeats);
 
   let cursor = 0;
   const segments: EditSegment[] = finalBeats.map((beatText, idx) => {
     const wordCount = beatText.split(/\s+/).filter(Boolean).length;
     const isOpening = idx === 0;
     const isClosing = idx === finalBeats.length - 1;
+    // Crisp Indonesian short-video pacing (~0.34s/word, min 0.95s, max 2.8s)
     const duration = Number(
-      Math.max(1.8, Math.min(4.0, 1.15 + wordCount * 0.42)).toFixed(2)
+      Math.max(0.95, Math.min(2.8, 0.25 + wordCount * 0.34)).toFixed(2)
     );
     const startTime = Number(cursor.toFixed(2));
     const endTime = Number((startTime + duration).toFixed(2));
@@ -571,29 +697,24 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
       ? 'static'
       : 'zoom_in';
 
-    const sfxType: SfxType = isOpening
-      ? 'bass_drop'
-      : isClosing
-      ? 'pop'
-      : idx % 2 === 0
-      ? 'whoosh'
-      : 'pop';
+    // SFX strictly limited to major section transitions (Hook, Kacamata 1/2, Solusi, CTA)
+    const sfxType: SfxType = majorSfxMap.get(idx) ?? 'none';
 
     const transition: TransitionType = isOpening
       ? 'none'
-      : idx % 3 === 0
+      : majorSfxMap.has(idx)
       ? 'whip_pan_left'
-      : idx % 2 === 0
-      ? 'zoom_blur'
-      : 'fade_flash';
+      : idx % 3 === 0
+      ? 'crossfade'
+      : 'none';
 
     const visualHint =
       visualNotes[idx] ||
       (isOpening
-        ? 'Hook pembuka: fokus ekspresi pembicara atau visual kontras tinggi.'
+        ? 'Hook pembuka: visual suasana kerja/meja kerja kontras tinggi (mode faceless).'
         : isClosing
         ? 'Penutup & ajakan aksi (CTA) tegas di dalam area aman.'
-        : 'Sisipkan B-Roll relevan dari tab Cari Stok jika dibutuhkan.');
+        : 'Sisipkan footage suasana kerja (meja kerja, laptop, kantor, ruang rapat, atau perjalanan pulang).');
 
     return {
       segment_id: idx + 1,
@@ -647,7 +768,7 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
       font_style: '"Plus Jakarta Sans", "Inter", sans-serif',
       primary_color: '#FFFFFF',
       highlight_color: accentColor,
-      pacing_rhythm: '2.5–3.5 detik / potong',
+      pacing_rhythm: '1.2–2.2 detik / potong',
       theme_pack: 'viral_retention',
       card_style: 'bold_kinetic',
     },

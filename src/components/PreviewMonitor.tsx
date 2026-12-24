@@ -80,7 +80,6 @@ import {
   type NarratorClip,
 } from '../utils/narratorAudio';
 
-const DEMO_CREATOR_FRAME = '/src/assets/images/demo_creator_frame_1796439966328.jpg';
 const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
 
 export interface SeekRequest {
@@ -1592,7 +1591,7 @@ export function PreviewMonitor({
         trackVisibility: tv,
         brollAssets,
         narratorClips,
-        fallbackCreatorImageUrl: DEMO_CREATOR_FRAME,
+        fallbackCreatorImageUrl: DEMO_BROLL_FRAME,
         fallbackBrollImageUrl: DEMO_BROLL_FRAME,
         signal: controller.signal,
         onProgress: (p, sec) => {
@@ -2398,8 +2397,8 @@ export function PreviewMonitor({
                 </div>
               ) : (
                 <img
-                  src={DEMO_CREATOR_FRAME}
-                  alt="Frame studio pembicara untuk pratinjau motion dan caption"
+                  src={DEMO_BROLL_FRAME}
+                  alt="Latar suasana kerja faceless untuk pratinjau motion dan caption"
                   referrerPolicy="no-referrer"
                   onError={() => setCreatorImgError(true)}
                   style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}

@@ -325,6 +325,108 @@ async function decodeAudioDurationFromBlob(blob: Blob): Promise<number | null> {
   }
 }
 
+function encodeMonoInt16Wav(pcm: Int16Array, sampleRate: number): Blob {
+  const dataByteLen = pcm.length * 2;
+  const wav = new ArrayBuffer(44 + dataByteLen);
+  const view = new DataView(wav);
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLen, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, dataByteLen, true);
+  const pcmOut = new Int16Array(wav, 44, pcm.length);
+  pcmOut.set(pcm);
+  return new Blob([wav], { type: 'audio/wav' });
+}
+
+/**
+ * Gently trims leading & trailing dead silence from a generated TTS clip so short
+ * segments flow tightly (~0.1–0.2s pauses) without clipping soft trailing consonants.
+ */
+async function trimSilenceToWavBlob(
+  rawBlob: Blob,
+  fallbackDurationSec: number
+): Promise<{ blob: Blob; durationSec: number }> {
+  try {
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) {
+      return { blob: rawBlob, durationSec: fallbackDurationSec };
+    }
+    const ctx = new AudioContextClass();
+    try {
+      const arr = await rawBlob.arrayBuffer();
+      const buffer = await ctx.decodeAudioData(arr.slice(0));
+      const len = buffer.length;
+      const sampleRate = buffer.sampleRate;
+      if (!len || !sampleRate) {
+        return { blob: rawBlob, durationSec: fallbackDurationSec };
+      }
+
+      // Mix to mono float32
+      const mono = new Float32Array(len);
+      for (let c = 0; c < buffer.numberOfChannels; c++) {
+        const ch = buffer.getChannelData(c);
+        const weight = 1 / buffer.numberOfChannels;
+        for (let i = 0; i < len; i++) {
+          mono[i] += ch[i] * weight;
+        }
+      }
+
+      // Gentle amplitude threshold (~ -42 dB) so soft consonant tails remain intact
+      const threshold = 0.008;
+      let startIdx = -1;
+      for (let i = 0; i < len; i++) {
+        if (Math.abs(mono[i]) >= threshold) {
+          startIdx = i;
+          break;
+        }
+      }
+      if (startIdx < 0) {
+        return { blob: rawBlob, durationSec: Number(buffer.duration.toFixed(3)) };
+      }
+      let endIdx = startIdx;
+      for (let i = len - 1; i >= startIdx; i--) {
+        if (Math.abs(mono[i]) >= threshold) {
+          endIdx = i;
+          break;
+        }
+      }
+
+      const padStartSamples = Math.floor(0.03 * sampleRate);
+      const padEndSamples = Math.floor(0.09 * sampleRate);
+      const trimStart = Math.max(0, startIdx - padStartSamples);
+      const trimEnd = Math.min(len, endIdx + 1 + padEndSamples);
+      const trimmedLen = trimEnd - trimStart;
+
+      // Only re-encode if we actually save noticeable dead silence (> 0.14s)
+      const savedSec = (len - trimmedLen) / sampleRate;
+      if (trimmedLen < Math.floor(0.18 * sampleRate) || savedSec < 0.14) {
+        return { blob: rawBlob, durationSec: Number(buffer.duration.toFixed(3)) };
+      }
+
+      const sliced = mono.subarray(trimStart, trimEnd);
+      const pcm = resampleMonoFloatToInt16(sliced, sampleRate, sampleRate);
+      const trimmedBlob = encodeMonoInt16Wav(pcm, sampleRate);
+      const trimmedDur = Number((pcm.length / sampleRate).toFixed(3));
+      return { blob: trimmedBlob, durationSec: Math.max(0.2, trimmedDur) };
+    } finally {
+      ctx.close().catch(() => {});
+    }
+  } catch {
+    return { blob: rawBlob, durationSec: fallbackDurationSec };
+  }
+}
+
 export async function synthesizeNarratorSegment(
   segmentId: number,
   text: string,
@@ -368,18 +470,20 @@ export async function synthesizeNarratorSegment(
   const mimeType = data.mimeType || 'audio/wav';
   const arrayCopy = new Uint8Array(bytes.byteLength);
   arrayCopy.set(bytes);
-  const blob = new Blob([arrayCopy], { type: mimeType });
-  const url = URL.createObjectURL(blob);
+  const rawBlob = new Blob([arrayCopy], { type: mimeType });
 
   const wavDur = mimeType.includes('wav') ? readWavDurationFromBytes(bytes) : null;
-  const decodedDur = wavDur ?? (await decodeAudioDurationFromBlob(blob));
-  const durationSec = Math.max(0.2, decodedDur ?? Number(data.durationSec || 1.5));
+  const decodedDur = wavDur ?? (await decodeAudioDurationFromBlob(rawBlob));
+  const rawDurationSec = Math.max(0.2, decodedDur ?? Number(data.durationSec || 1.5));
+
+  const trimmed = await trimSilenceToWavBlob(rawBlob, rawDurationSec);
+  const url = URL.createObjectURL(trimmed.blob);
 
   return {
     segmentId,
-    blob,
+    blob: trimmed.blob,
     url,
-    durationSec,
+    durationSec: trimmed.durationSec,
     provider: data.provider || provider,
     voiceId: data.voiceId || voiceId,
     text: cleanText,
@@ -573,7 +677,7 @@ export async function stitchNarratorClipsToWav(
 
   if (!decoded.length) return null;
 
-  const totalSec = Math.max(maxEndSec, plan.total_duration_sec || maxEndSec);
+  const totalSec = Math.max(maxEndSec, plan.total_duration_sec || maxEndSec) + 0.6;
   const totalSamples = Math.max(1, Math.ceil(totalSec * targetSampleRate));
   const mixed = new Int16Array(totalSamples);
 

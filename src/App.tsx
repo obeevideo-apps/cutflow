@@ -2779,8 +2779,9 @@ export default function App() {
           return { ...prev, [segmentId]: clip };
         });
 
-        if (syncDurationToNarrator && !audioLock) {
-          const nextDur = Math.max(0.4, Number((clip.durationSec + 0.12).toFixed(2)));
+        const shouldTightenDuration = !videoFile || (syncDurationToNarrator && !audioLock);
+        if (shouldTightenDuration) {
+          const nextDur = Math.max(0.4, Number((clip.durationSec + 0.14).toFixed(2)));
           commitPlan((prev) => {
             const updated = prev.segments.map((item) =>
               item.segment_id === segmentId ? { ...item, duration: nextDur } : item
@@ -2825,6 +2826,7 @@ export default function App() {
       narratorRatePercent,
       narratorVoiceId,
       syncDurationToNarrator,
+      videoFile,
     ]
   );
 
@@ -2872,14 +2874,15 @@ export default function App() {
         return { ...prev, ...created };
       });
 
-      if (syncDurationToNarrator && !audioLock) {
+      const shouldTightenDuration = !videoFile || (syncDurationToNarrator && !audioLock);
+      if (shouldTightenDuration) {
         commitPlan((prev) => {
           const updated = prev.segments.map((seg) => {
             const clip = created[seg.segment_id];
             if (!clip) return seg;
             return {
               ...seg,
-              duration: Math.max(0.4, Number((clip.durationSec + 0.12).toFixed(2))),
+              duration: Math.max(0.4, Number((clip.durationSec + 0.14).toFixed(2))),
             };
           });
           const { segments: synced, totalDuration } = recalculateSegmentTimeline(updated);
@@ -2896,7 +2899,7 @@ export default function App() {
       setCloudBanner({
         tone: 'success',
         text: `Audio narator ${pLabel} selesai untuk ${eligible.length} segmen${
-          syncDurationToNarrator && !audioLock ? ' & durasi diselaraskan' : ''
+          shouldTightenDuration ? ' & durasi dirapatkan' : ''
         }.`,
       });
     } catch (err) {
@@ -2917,6 +2920,7 @@ export default function App() {
     narratorRatePercent,
     narratorVoiceId,
     syncDurationToNarrator,
+    videoFile,
   ]);
 
   const handleDownloadNarratorWav = useCallback(async () => {

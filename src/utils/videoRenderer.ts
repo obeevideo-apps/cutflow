@@ -337,22 +337,48 @@ function drawDynamicCaption(
   ctx.textBaseline = 'middle';
 
   // Split into 1 or 2 balanced lines if wide (respecting 9:16 safe-zone width)
-  const maxLineWidth = height > width ? width * 0.72 : width * 0.84;
-  const lines: string[][] = [];
-  let currentLine: string[] = [];
+  const boxStyle = seg.caption.box_style || 'none';
+  const rawSpaceWidth = ctx.measureText(' ').width;
+  // Thick strokes extend outward by lineWidth/2 on each glyph side; reserve real visible gap
+  // so adjacent words (especially scaled highlighted words) never visually merge.
+  const strokeBleed =
+    boxStyle === 'outline_thick'
+      ? Math.max(8, baseFontSize * 0.16)
+      : boxStyle === 'none'
+      ? Math.max(4, baseFontSize * 0.09)
+      : 0;
+  const spaceWidth = Math.max(rawSpaceWidth, baseFontSize * 0.3) + strokeBleed;
+  const highlightScale = 1.07;
+  const highlightSidePad = Math.max(3, baseFontSize * 0.045);
 
-  for (const w of displayWords) {
-    const testStr = [...currentLine, w].join(' ');
-    if (currentLine.length > 0 && ctx.measureText(testStr).width > maxLineWidth) {
-      lines.push(currentLine);
-      currentLine = [w];
-    } else {
-      currentLine.push(w);
+  const measureTokenWidth = (word: string, flatIdx: number): number => {
+    const baseW = ctx.measureText(word).width;
+    if (highlightedIndices.has(flatIdx)) {
+      return baseW * highlightScale + highlightSidePad * 2;
     }
-  }
+    return baseW;
+  };
+
+  const maxLineWidth = height > width ? width * 0.72 : width * 0.84;
+  const lines: Array<Array<{ word: string; flatIdx: number; tokenW: number }>> = [];
+  let currentLine: Array<{ word: string; flatIdx: number; tokenW: number }> = [];
+  let currentLineW = 0;
+
+  displayWords.forEach((w, flatIdx) => {
+    const tokenW = measureTokenWidth(w, flatIdx);
+    const nextW = currentLine.length > 0 ? currentLineW + spaceWidth + tokenW : tokenW;
+    if (currentLine.length > 0 && nextW > maxLineWidth) {
+      lines.push(currentLine);
+      currentLine = [{ word: w, flatIdx, tokenW }];
+      currentLineW = tokenW;
+    } else {
+      currentLine.push({ word: w, flatIdx, tokenW });
+      currentLineW = nextW;
+    }
+  });
   if (currentLine.length > 0) lines.push(currentLine);
 
-  const lineHeight = baseFontSize * 1.22;
+  const lineHeight = baseFontSize * 1.24;
   const totalBlockHeight = lines.length * lineHeight;
 
   const isVerticalFrame = height > width;
@@ -369,14 +395,12 @@ function drawDynamicCaption(
   ctx.translate(anchorX, anchorY + offsetY);
   ctx.scale(scale, scale);
 
-  const spaceWidth = ctx.measureText(' ').width;
-  const lineWidths = lines.map((lineWords) => {
-    const widths = lineWords.map((w) => ctx.measureText(w).width);
-    return widths.reduce((acc, val) => acc + val, 0) + spaceWidth * Math.max(0, lineWords.length - 1);
+  const lineWidths = lines.map((lineTokens) => {
+    const sumTokens = lineTokens.reduce((acc, t) => acc + t.tokenW, 0);
+    return sumTokens + spaceWidth * Math.max(0, lineTokens.length - 1);
   });
 
   // CapCut-style rounded caption box background if enabled
-  const boxStyle = seg.caption.box_style || 'none';
   const hasBackdropBox =
     boxStyle === 'dark_box' ||
     boxStyle === 'accent_box' ||
@@ -418,46 +442,38 @@ function drawDynamicCaption(
     ctx.restore();
   }
 
-  let flatWordIdx = 0;
-  lines.forEach((lineWords, lineIdx) => {
-    const y = (lineIdx - (lines.length - 1) / 2) * lineHeight;
-    const widths = lineWords.map((w) => ctx.measureText(w).width);
-    const totalLineW = lineWidths[lineIdx];
+  const drawSingleToken = (
+    token: { word: string; flatIdx: number; tokenW: number },
+    centerX: number,
+    y: number,
+    pass: 'stroke' | 'fill'
+  ) => {
+    const isHighlight = highlightedIndices.has(token.flatIdx);
+    ctx.save();
+    ctx.translate(centerX, y);
+    if (isHighlight) {
+      ctx.scale(highlightScale, highlightScale);
+    }
+    ctx.textAlign = 'center';
 
-    let cursorX = -totalLineW / 2;
-
-    lineWords.forEach((word, wordIdx) => {
-      const isHighlight = highlightedIndices.has(flatWordIdx);
-      flatWordIdx += 1;
-      const wordW = widths[wordIdx];
-
-      ctx.save();
-      ctx.translate(cursorX + wordW / 2, y);
-      if (isHighlight) {
-        ctx.scale(1.07, 1.07);
-      }
-
-      if (boxStyle === 'none' || boxStyle === 'outline_thick') {
-        ctx.lineJoin = 'round';
-        ctx.lineWidth =
-          boxStyle === 'outline_thick'
-            ? Math.max(10, baseFontSize * 0.24)
-            : Math.max(6, baseFontSize * 0.14);
-        ctx.strokeStyle = boxStyle === 'outline_thick' ? '#0B0E14' : 'rgba(8, 11, 16, 0.92)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-        ctx.shadowBlur = boxStyle === 'outline_thick' ? 4 : 16;
-        ctx.shadowOffsetY = boxStyle === 'outline_thick' ? 6 : 4;
-        ctx.textAlign = 'center';
-        ctx.strokeText(word, 0, 0);
-      } else if (boxStyle === 'neon_glow') {
+    if (pass === 'stroke') {
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.lineWidth =
+        boxStyle === 'outline_thick'
+          ? Math.max(10, baseFontSize * 0.22)
+          : Math.max(6, baseFontSize * 0.14);
+      ctx.strokeStyle = boxStyle === 'outline_thick' ? '#0B0E14' : 'rgba(8, 11, 16, 0.92)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+      ctx.shadowBlur = boxStyle === 'outline_thick' ? 4 : 16;
+      ctx.shadowOffsetY = boxStyle === 'outline_thick' ? 6 : 4;
+      ctx.strokeText(token.word, 0, 0);
+    } else {
+      if (boxStyle === 'neon_glow') {
         ctx.shadowColor = highlightColor;
         ctx.shadowBlur = Math.max(18, baseFontSize * 0.45);
         ctx.shadowOffsetY = 0;
-        ctx.textAlign = 'center';
-      } else {
-        ctx.textAlign = 'center';
       }
-
       ctx.fillStyle =
         boxStyle === 'accent_box'
           ? isHighlight
@@ -472,11 +488,27 @@ function drawDynamicCaption(
           : isHighlight
           ? highlightColor
           : primaryColor;
-      ctx.fillText(word, 0, 0);
-      ctx.restore();
+      ctx.fillText(token.word, 0, 0);
+    }
+    ctx.restore();
+  };
 
-      cursorX += wordW + spaceWidth;
+  lines.forEach((lineTokens, lineIdx) => {
+    const y = (lineIdx - (lines.length - 1) / 2) * lineHeight;
+    const totalLineW = lineWidths[lineIdx];
+    const hasStrokePass = boxStyle === 'none' || boxStyle === 'outline_thick';
+
+    const positions: Array<{ token: { word: string; flatIdx: number; tokenW: number }; centerX: number }> = [];
+    let cursorX = -totalLineW / 2;
+    lineTokens.forEach((token) => {
+      positions.push({ token, centerX: cursorX + token.tokenW / 2 });
+      cursorX += token.tokenW + spaceWidth;
     });
+
+    if (hasStrokePass) {
+      positions.forEach(({ token, centerX }) => drawSingleToken(token, centerX, y, 'stroke'));
+    }
+    positions.forEach(({ token, centerX }) => drawSingleToken(token, centerX, y, 'fill'));
   });
 
   ctx.restore();
@@ -540,7 +572,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
       ? mainVideo.duration
       : plan.total_duration_sec
   );
-  const totalDuration = Math.max(1, computePlanTotalDuration(plan, videoClips));
+  const baseTotalDuration = Math.max(1, computePlanTotalDuration(plan, videoClips));
 
   const srcMaxDim = mainVideo ? Math.max(mainVideo.videoWidth || 0, mainVideo.videoHeight || 0) : 1280;
   const useFullHd = srcMaxDim >= 1600;
@@ -650,6 +682,14 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   }
   const activeNarratorSources: AudioBufferSourceNode[] = [];
   const triggeredNarratorSegIds = new Set<number>();
+
+  // Guarantee +0.6s tail buffer after BOTH timeline end and last narrator clip end so CTA audio finishes 100%
+  const narratorMaxEnd = decodedNarratorClips.reduce(
+    (max, entry) => Math.max(max, entry.startSec + entry.buffer.duration),
+    0
+  );
+  const RENDER_TAIL_BUFFER_SEC = 0.6;
+  const totalDuration = Math.max(1, Math.max(baseTotalDuration, narratorMaxEnd) + RENDER_TAIL_BUFFER_SEC);
 
   const canvasStream = canvas.captureStream(30);
   const combinedStream = new MediaStream([
@@ -892,10 +932,13 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             }
           }
 
-          // Resolve independent track windows at clampedTime
-          const brollMatch = tv.broll ? findActiveTrackSegmentAtTime(plan, 'broll', clampedTime) : null;
-          const motionMatch = tv.motion ? findActiveTrackSegmentAtTime(plan, 'motion', clampedTime) : null;
-          const capMatch = tv.caption ? findActiveTrackSegmentAtTime(plan, 'caption', clampedTime) : null;
+          // Hold final visual frame smoothly during the +0.6s audio tail buffer instead of flashing black
+          const visualTime = Math.min(clampedTime, Math.max(0, baseTotalDuration - 0.01));
+
+          // Resolve independent track windows at visualTime
+          const brollMatch = tv.broll ? findActiveTrackSegmentAtTime(plan, 'broll', visualTime) : null;
+          const motionMatch = tv.motion ? findActiveTrackSegmentAtTime(plan, 'motion', visualTime) : null;
+          const capMatch = tv.caption ? findActiveTrackSegmentAtTime(plan, 'caption', visualTime) : null;
 
           const brollSeg = brollMatch?.seg ?? null;
           const brollRange = brollMatch?.range ?? null;
@@ -955,7 +998,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
                 baseVisual = brollFallbackImg;
               }
             }
-            if (!baseVisual && activeClip) {
+            if (!baseVisual && (activeClip || (!mainVideo && clampedTime >= baseTotalDuration - 0.02))) {
               baseVisual = mainVideo || creatorFallbackImg;
             }
           }
