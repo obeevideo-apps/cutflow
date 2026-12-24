@@ -23,6 +23,10 @@ import {
   getNarratorProviderStatus,
   mapNarratorTtsError,
 } from './lib/narratorTts.ts';
+import {
+  forwardMarketeamQc,
+  mapMarketeamQcError,
+} from './lib/marketeamQc.ts';
 
 dotenv.config();
 
@@ -186,6 +190,18 @@ async function startServer() {
       const mapped = mapNarratorTtsError(err);
       console.error('Error in /api/tts-narrator:', err);
       res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/marketeam-qc', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await forwardMarketeamQc(body);
+      res.status(result.status).json(result.data);
+    } catch (err: unknown) {
+      const mapped = mapMarketeamQcError(err);
+      console.error('Error in /api/marketeam-qc:', err);
+      res.status(mapped.status).json({ ok: false, error: mapped.error });
     }
   });
 

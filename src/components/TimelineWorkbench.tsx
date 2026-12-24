@@ -36,6 +36,7 @@ import {
   Mic,
   Download,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   CAPTION_COLOR_PALETTES,
@@ -247,6 +248,7 @@ interface TimelineWorkbenchProps {
   onPreviewNarrator?: (segmentId?: number) => void;
   onDownloadNarratorWav?: () => void;
   onClearNarrator?: () => void;
+  onOpenMarketeamQc?: () => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -390,6 +392,7 @@ export function TimelineWorkbench({
   onPreviewNarrator,
   onDownloadNarratorWav,
   onClearNarrator,
+  onOpenMarketeamQc,
 }: TimelineWorkbenchProps) {
   const vis = { ...DEFAULT_TRACK_VISIBILITY, ...(trackVisibility ?? {}) };
   const hiddenTrackCount = (Object.keys(vis) as ToggleableTrackKey[]).filter((k) => !vis[k]).length;
@@ -1652,6 +1655,17 @@ export function TimelineWorkbench({
               <SlidersHorizontal className="w-3 h-3 text-[#EA580C]" />
               Audio &amp; Warna
             </button>
+            {onOpenMarketeamQc && (
+              <button
+                type="button"
+                onClick={onOpenMarketeamQc}
+                title="Audit seluruh segmen ucapan, teks layar, dan kata sorotan lewat MARKETEAM Supervisor QC sebelum render/ekspor"
+                className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#EA580C]/55 bg-[#EA580C]/12 hover:bg-[#EA580C]/25 text-[11px] font-semibold text-[#FDBA74] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <ShieldCheck className="w-3 h-3 text-[#FB923C]" />
+                Cek QC MARKETEAM
+              </button>
+            )}
           </div>
         </div>
 

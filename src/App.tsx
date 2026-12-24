@@ -46,6 +46,7 @@ import { JsonOutputPanel } from './components/JsonOutputPanel';
 import { CloudWorkspaceModal } from './components/CloudWorkspaceModal';
 import { ProjectsGallery, type CloudGalleryItem } from './components/ProjectsGallery';
 import { MarketeamImportBanner } from './components/MarketeamImportBanner';
+import { MarketeamQcModal } from './components/MarketeamQcModal';
 import {
   buildInstantPlanFromMarketeam,
   buildStudioFormFieldsFromMarketeam,
@@ -280,6 +281,7 @@ export default function App() {
   const [incomingMarketeamItems, setIncomingMarketeamItems] = useState<MarketeamQueueItem[]>([]);
   const [activeMarketeamIndex, setActiveMarketeamIndex] = useState<number>(0);
   const marketeamFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [marketeamQcOpen, setMarketeamQcOpen] = useState<boolean>(false);
 
   // Cloud & Team Workspace state
   const [cloudUser, setCloudUser] = useState<User | null>(null);
@@ -3415,6 +3417,108 @@ export default function App() {
     [commitPlan, handleRequestSeek, plan]
   );
 
+  const handleApplyMarketeamQcRevision = useCallback(
+    (
+      beforeSnippet: string,
+      afterSnippet: string,
+      fieldHint?: string
+    ): { applied: boolean; message: string } => {
+      const currentPlan = planRef.current;
+      if (!currentPlan || currentPlan.segments.length === 0) {
+        return { applied: false, message: 'Belum ada rencana editing aktif.' };
+      }
+
+      const needle = beforeSnippet.trim();
+      const replacement = afterSnippet.trim();
+      if (!needle || !replacement) {
+        return { applied: false, message: 'Teks revisi belum lengkap.' };
+      }
+
+      const replaceCaseInsensitive = (source: string): string | null => {
+        if (!source) return null;
+        if (source.includes(needle)) {
+          return source.replace(needle, replacement);
+        }
+        const idx = source.toLowerCase().indexOf(needle.toLowerCase());
+        if (idx === -1) return null;
+        return source.slice(0, idx) + replacement + source.slice(idx + needle.length);
+      };
+
+      const preferCaption = /headline|caption|teks|layar/i.test(fieldHint || '');
+      let matchedSegId: number | null = null;
+      let matchedTarget: 'caption' | 'transcript' | null = null;
+
+      const updatedSegments = currentPlan.segments.map((seg) => {
+        if (matchedSegId !== null) return seg;
+
+        const tryCaption = () => {
+          const nextCap = replaceCaseInsensitive(seg.caption?.text || '');
+          if (nextCap !== null) {
+            matchedSegId = seg.segment_id;
+            matchedTarget = 'caption';
+            return {
+              ...seg,
+              caption: {
+                ...seg.caption,
+                text: nextCap,
+              },
+            };
+          }
+          return null;
+        };
+
+        const tryTranscript = () => {
+          const nextTr = replaceCaseInsensitive(seg.transcript_excerpt || '');
+          if (nextTr !== null) {
+            matchedSegId = seg.segment_id;
+            matchedTarget = 'transcript';
+            return {
+              ...seg,
+              transcript_excerpt: nextTr,
+            };
+          }
+          return null;
+        };
+
+        const first = preferCaption ? tryCaption() : tryTranscript();
+        if (first) return first;
+        const second = preferCaption ? tryTranscript() : tryCaption();
+        if (second) return second;
+        return seg;
+      });
+
+      if (matchedSegId === null) {
+        return {
+          applied: false,
+          message:
+            'Potongan teks tidak ditemukan persis di segmen aktif. Gunakan tombol "Salin Revisi" untuk menempel manual.',
+        };
+      }
+
+      commitPlan(
+        (prev) => ({
+          ...prev,
+          segments: updatedSegments,
+        }),
+        true
+      );
+      setSelectedSegmentId(matchedSegId);
+      setCloudBanner({
+        tone: 'success',
+        text: `Revisi MARKETEAM QC diterapkan ke Segmen #${matchedSegId} (${
+          matchedTarget === 'caption' ? 'Teks Layar' : 'Ucapan'
+        }). Timing segmen tetap utuh.`,
+      });
+      return {
+        applied: true,
+        message: `Diterapkan ke Segmen #${matchedSegId} (${
+          matchedTarget === 'caption' ? 'Teks Layar' : 'Ucapan'
+        }). Tekan Undo untuk membatalkan.`,
+      };
+    },
+    [commitPlan]
+  );
+
   const handleDismissMarketeam = useCallback(() => {
     setIncomingMarketeamItems([]);
     setActiveMarketeamIndex(0);
@@ -4094,6 +4198,7 @@ export default function App() {
         onPreviewNarrator={handlePreviewNarrator}
         onDownloadNarratorWav={handleDownloadNarratorWav}
         onClearNarrator={handleClearNarrator}
+        onOpenMarketeamQc={() => setMarketeamQcOpen(true)}
       />
     ) : null;
 
@@ -4829,6 +4934,22 @@ export default function App() {
           'Proyek CutFlow'
         }
       />
+
+      {plan && (
+        <MarketeamQcModal
+          open={marketeamQcOpen}
+          onClose={() => setMarketeamQcOpen(false)}
+          plan={plan}
+          projectTitle={
+            libraryProjects.find((p) => p.id === activeProjectId)?.title ||
+            plan.video_summary?.slice(0, 60) ||
+            videoFile?.name?.replace(/\.[^/.]+$/, '') ||
+            'Proyek CutFlow Studio'
+          }
+          initialBrandName={incomingMarketeamItems[activeMarketeamIndex]?.brand || undefined}
+          onApplyRevision={handleApplyMarketeamQcRevision}
+        />
+      )}
 
       {cloudBanner && (
         <div
