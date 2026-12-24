@@ -22,8 +22,7 @@
     },
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,
-    "noEmit": true,
-    "types": ["vite/client", "vite-plugin-pwa/client"]
+    "noEmit": true
   },
   "exclude": ["dist"]
 }
