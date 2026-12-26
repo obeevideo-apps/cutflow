@@ -25,6 +25,8 @@ import {
   type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
+  type FootageMediaAsset,
+  type FootageTrackMeta,
   type StyleThemePackId,
   type ToggleableTrackKey,
   type TrackVisibilityMap,
@@ -77,6 +79,8 @@ import {
   clampTrackTiming,
   computePlanTotalDuration,
   freezeSubTrackGlobalTiming,
+  getDefaultFootageLayerName,
+  getEffectiveFootageLayers,
   getEffectiveVideoClips,
   normalizeTrackTiming,
   recalculateSegmentTimeline,
@@ -314,6 +318,21 @@ export default function App() {
   const [brollAssets, setBrollAssets] = useState<Record<number, BRollAsset>>({});
   const brollAssetsRef = useRef<Record<number, BRollAsset>>({});
   brollAssetsRef.current = brollAssets;
+  const [footageMediaAssets, setFootageMediaAssets] = useState<Record<string, FootageMediaAsset>>({});
+  const footageMediaAssetsRef = useRef<Record<string, FootageMediaAsset>>({});
+  footageMediaAssetsRef.current = footageMediaAssets;
+
+  useEffect(() => {
+    return () => {
+      Object.values(footageMediaAssetsRef.current).forEach((asset) => {
+        try {
+          URL.revokeObjectURL(asset.url);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, []);
 
   // BGM & Audio Mixer state
   const [bgmFile, setBgmFile] = useState<File | null>(null);
@@ -2091,7 +2110,9 @@ export default function App() {
 
   const handleUpdateVideoClips = useCallback(
     (nextClips: VideoClip[], recordHistory = true) => {
-      const sorted = [...nextClips].sort((a, b) => a.timeline_start - b.timeline_start);
+      const sorted = [...nextClips].sort(
+        (a, b) => (a.layer ?? 0) - (b.layer ?? 0) || a.timeline_start - b.timeline_start
+      );
       commitPlan((prev) => {
         const nextPlan: EditingPlan = { ...prev, video_clips: sorted };
         return {
@@ -2101,6 +2122,232 @@ export default function App() {
       }, recordHistory);
     },
     [commitPlan]
+  );
+
+  const handleAddFootageLayer = useCallback(() => {
+    const currentPlan = planRef.current;
+    if (!currentPlan) return;
+    const clips = getEffectiveVideoClips(
+      currentPlan,
+      videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+    );
+    const layers = getEffectiveFootageLayers(currentPlan, clips);
+    if (layers.length >= 5) {
+      setCloudBanner({
+        tone: 'warning',
+        text: 'Maksimal 5 layer footage agar timeline tetap rapi & ringan.',
+      });
+      return;
+    }
+    const maxLayer = layers.reduce((m, l) => Math.max(m, l.layer), 0);
+    const nextLayerIdx = maxLayer + 1;
+    const nextLayers: FootageTrackMeta[] = [
+      ...layers.map((l) => ({ ...l })),
+      {
+        layer: nextLayerIdx,
+        name: getDefaultFootageLayerName(nextLayerIdx),
+        visible: true,
+        muted: false,
+      },
+    ].sort((a, b) => a.layer - b.layer);
+    commitPlan(
+      {
+        ...currentPlan,
+        footage_layers: nextLayers,
+      },
+      true
+    );
+    setActiveTrack('footage');
+    setCloudBanner({
+      tone: 'success',
+      text: `Track ${getDefaultFootageLayerName(nextLayerIdx)} ditambahkan. Klik "+ Video" pada track tersebut untuk mengunggah file video.`,
+    });
+  }, [commitPlan, videoDuration]);
+
+  const handleRemoveFootageLayer = useCallback(
+    (layer: number) => {
+      if (layer <= 0) return;
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      const clips = getEffectiveVideoClips(
+        currentPlan,
+        videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+      );
+      const layers = getEffectiveFootageLayers(currentPlan, clips);
+      const nextLayers = layers
+        .filter((l) => l.layer !== layer)
+        .sort((a, b) => a.layer - b.layer);
+      const remainingClips = clips.filter((c) => (c.layer ?? 0) !== layer);
+      commitPlan(
+        {
+          ...currentPlan,
+          footage_layers: nextLayers,
+          video_clips: remainingClips,
+          total_duration_sec: computePlanTotalDuration(currentPlan, remainingClips),
+        },
+        true
+      );
+      if (selectedClipIdRef.current !== null && !remainingClips.some((c) => c.clip_id === selectedClipIdRef.current)) {
+        setSelectedClipId(remainingClips[0]?.clip_id ?? null);
+      }
+    },
+    [commitPlan, videoDuration]
+  );
+
+  const handleToggleFootageLayerVisibility = useCallback(
+    (layer: number) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      const clips = getEffectiveVideoClips(
+        currentPlan,
+        videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
+      );
+      const layers = getEffectiveFootageLayers(currentPlan, clips);
+      const nextLayers = layers
+        .map((l) => (l.layer === layer ? { ...l, visible: l.visible === false ? true : false } : { ...l }))
+        .sort((a, b) => a.layer - b.layer);
+      commitPlan(
+        {
+          ...currentPlan,
+          footage_layers: nextLayers,
+        },
+        true
+      );
+    },
+    [commitPlan, videoDuration]
+  );
+
+  const handleUploadFootageVideo = useCallback(
+    async (layer: number, file: File, targetClipId?: number) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan) return;
+      if (!file.type.startsWith('video/')) {
+        setCloudBanner({
+          tone: 'error',
+          text: 'File harus berupa video (MP4, WebM, MOV).',
+        });
+        return;
+      }
+
+      const url = URL.createObjectURL(file);
+      const detectedDur = await new Promise<number>((resolve) => {
+        const probe = document.createElement('video');
+        probe.preload = 'metadata';
+        probe.muted = true;
+        const done = (val: number) => {
+          probe.onloadedmetadata = null;
+          probe.onerror = null;
+          probe.src = '';
+          resolve(Number.isFinite(val) && val > 0.2 ? Number(val.toFixed(2)) : 6);
+        };
+        probe.onloadedmetadata = () => done(probe.duration);
+        probe.onerror = () => done(6);
+        probe.src = url;
+      });
+
+      const mediaId = `fvid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const asset: FootageMediaAsset = {
+        id: mediaId,
+        file,
+        url,
+        name: file.name,
+        duration: detectedDur,
+      };
+      setFootageMediaAssets((prev) => ({ ...prev, [mediaId]: asset }));
+
+      const latestPlan = planRef.current;
+      if (!latestPlan) return;
+      const clips = getEffectiveVideoClips(
+        latestPlan,
+        videoDuration && videoDuration > 0 ? videoDuration : latestPlan.total_duration_sec
+      );
+      const layers = getEffectiveFootageLayers(latestPlan, clips);
+      const ensuredLayers = layers.some((l) => l.layer === layer)
+        ? layers
+        : [
+            ...layers,
+            { layer, name: getDefaultFootageLayerName(layer), visible: true, muted: false },
+          ];
+      const sortedLayers = [...ensuredLayers].sort((a, b) => a.layer - b.layer);
+
+      if (typeof targetClipId === 'number') {
+        const nextClips = clips.map((c) => {
+          if (c.clip_id !== targetClipId) return c;
+          const rate = Math.min(4, Math.max(0.25, c.playback_rate ?? 1));
+          const nextDur = Number(Math.max(0.4, Math.min(detectedDur / rate, c.duration)).toFixed(2));
+          return {
+            ...c,
+            media_id: mediaId,
+            media_name: file.name,
+            source_start: 0,
+            source_end: Number(Math.min(detectedDur, nextDur * rate).toFixed(2)),
+            duration: nextDur,
+          };
+        });
+        commitPlan(
+          {
+            ...latestPlan,
+            footage_layers: sortedLayers,
+            video_clips: nextClips,
+            total_duration_sec: computePlanTotalDuration(latestPlan, nextClips),
+          },
+          true
+        );
+        setSelectedClipId(targetClipId);
+      } else {
+        const layerClips = clips
+          .filter((c) => (c.layer ?? 0) === layer)
+          .sort((a, b) => a.timeline_start - b.timeline_start);
+        const playhead = playbackBus.getTime();
+        const maxLayerEnd = layerClips.reduce(
+          (m, c) => Math.max(m, c.timeline_start + c.duration),
+          0
+        );
+        const overlapsPlayhead = layerClips.some(
+          (c) => playhead >= c.timeline_start - 0.05 && playhead < c.timeline_start + c.duration + 0.05
+        );
+        const startAt = Number(
+          (layerClips.length === 0 ? Math.max(0, playhead) : overlapsPlayhead ? maxLayerEnd : Math.max(0, playhead)).toFixed(2)
+        );
+        const maxId = clips.reduce((acc, c) => Math.max(acc, c.clip_id), 0);
+        const newId = maxId + 1;
+        const shortName = file.name.replace(/\.[^/.]+$/, '').slice(0, 22);
+        const newClip: VideoClip = {
+          clip_id: newId,
+          timeline_start: startAt,
+          duration: detectedDur,
+          source_start: 0,
+          source_end: detectedDur,
+          playback_rate: 1,
+          muted: layer > 0,
+          label: shortName || `Footage #${newId}`,
+          layer,
+          media_id: mediaId,
+          media_name: file.name,
+        };
+        const nextClips = [...clips, newClip].sort(
+          (a, b) => (a.layer ?? 0) - (b.layer ?? 0) || a.timeline_start - b.timeline_start
+        );
+        commitPlan(
+          {
+            ...latestPlan,
+            footage_layers: sortedLayers,
+            video_clips: nextClips,
+            total_duration_sec: computePlanTotalDuration(latestPlan, nextClips),
+          },
+          true
+        );
+        setSelectedClipId(newId);
+        handleRequestSeek(startAt + 0.01);
+      }
+
+      setActiveTrack('footage');
+      setCloudBanner({
+        tone: 'success',
+        text: `Video "${file.name}" (${detectedDur.toFixed(1)}s) ditambahkan ke ${getDefaultFootageLayerName(layer)}.`,
+      });
+    },
+    [commitPlan, handleRequestSeek, videoDuration]
   );
 
   const handleDeleteVideoClip = useCallback(
@@ -2138,27 +2385,32 @@ export default function App() {
       );
       const src = clips.find((c) => c.clip_id === clipId);
       if (!src) return;
+      const srcLayer = src.layer ?? 0;
+      const sameLayerClips = clips.filter((c) => (c.layer ?? 0) === srcLayer);
       const maxId = clips.reduce((acc, c) => Math.max(acc, c.clip_id), 0);
-      const maxTimelineEnd = clips.reduce(
+      const maxLayerEnd = sameLayerClips.reduce(
         (acc, c) => Math.max(acc, c.timeline_start + c.duration),
         0
       );
       const desiredStart = Number((src.timeline_start + src.duration).toFixed(2));
-      const hasOverlap = clips.some(
+      const hasOverlap = sameLayerClips.some(
         (c) =>
           c.clip_id !== src.clip_id &&
           c.timeline_start < desiredStart + src.duration - 0.01 &&
           c.timeline_start + c.duration > desiredStart + 0.01
       );
-      const nextStart = hasOverlap ? Number(maxTimelineEnd.toFixed(2)) : desiredStart;
+      const nextStart = hasOverlap ? Number(maxLayerEnd.toFixed(2)) : desiredStart;
       const newId = maxId + 1;
       const clone: VideoClip = {
         ...src,
         clip_id: newId,
         timeline_start: nextStart,
-        label: `Footage #${newId}`,
+        label: `${src.label || `Footage #${newId}`} (Salinan)`,
+        layer: srcLayer,
       };
-      const nextClips = [...clips, clone].sort((a, b) => a.timeline_start - b.timeline_start);
+      const nextClips = [...clips, clone].sort(
+        (a, b) => (a.layer ?? 0) - (b.layer ?? 0) || a.timeline_start - b.timeline_start
+      );
       commitPlan(
         {
           ...currentPlan,
@@ -2178,6 +2430,7 @@ export default function App() {
     if (!currentPlan) return;
     const nextPlan: EditingPlan = { ...currentPlan };
     delete nextPlan.video_clips;
+    delete nextPlan.footage_layers;
     nextPlan.total_duration_sec = computePlanTotalDuration(nextPlan);
     commitPlan(nextPlan, true);
     setSelectedClipId(1);
@@ -2351,12 +2604,18 @@ export default function App() {
           videoDuration && videoDuration > 0 ? videoDuration : currentPlan.total_duration_sec
         );
         if (clips.length === 0) return;
-        let targetClip = clips.find(
-          (c) => cursorTime >= c.timeline_start && cursorTime < c.timeline_start + c.duration
-        );
+        const selClipId = selectedClipIdRef.current;
+        const selectedCandidate = clips.find((c) => c.clip_id === selClipId);
+        let targetClip =
+          selectedCandidate &&
+          cursorTime >= selectedCandidate.timeline_start &&
+          cursorTime < selectedCandidate.timeline_start + selectedCandidate.duration
+            ? selectedCandidate
+            : [...clips]
+                .sort((a, b) => (b.layer ?? 0) - (a.layer ?? 0))
+                .find((c) => cursorTime >= c.timeline_start && cursorTime < c.timeline_start + c.duration);
         if (!targetClip) {
-          const selClipId = selectedClipIdRef.current;
-          targetClip = clips.find((c) => c.clip_id === selClipId) || clips[0];
+          targetClip = selectedCandidate || clips[0];
         }
         if (!targetClip) return;
         if (targetClip.duration < 0.4) {
@@ -2390,11 +2649,13 @@ export default function App() {
           timeline_start: Number((targetClip.timeline_start + durA).toFixed(2)),
           duration: durB,
           source_start: splitSource,
-          label: `Footage #${newId}`,
+          label: targetClip.media_name
+            ? `${targetClip.media_name.replace(/\.[^/.]+$/, '').slice(0, 18)} #${newId}`
+            : `Footage #${newId}`,
         };
         const nextClips = clips
           .flatMap((c) => (c.clip_id === targetClip.clip_id ? [clipA, clipB] : [c]))
-          .sort((a, b) => a.timeline_start - b.timeline_start);
+          .sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0) || a.timeline_start - b.timeline_start);
         commitPlan(
           {
             ...currentPlan,
@@ -4072,6 +4333,7 @@ export default function App() {
       onActiveSegmentChange={setSelectedSegmentId}
       onRequestSeek={handleRequestSeek}
       brollAssets={brollAssets}
+      footageMediaAssets={footageMediaAssets}
       narratorClips={narratorClips}
       onDownloadSrt={handleDownloadSrt}
       onProxyFileReady={handleProxyFileReady}
@@ -4119,6 +4381,11 @@ export default function App() {
         onDeleteVideoClip={handleDeleteVideoClip}
         onDuplicateVideoClip={handleDuplicateVideoClip}
         onResetVideoClips={handleResetVideoClips}
+        footageMediaAssets={footageMediaAssets}
+        onAddFootageLayer={handleAddFootageLayer}
+        onRemoveFootageLayer={handleRemoveFootageLayer}
+        onToggleFootageLayerVisibility={handleToggleFootageLayerVisibility}
+        onUploadFootageVideo={handleUploadFootageVideo}
         onBeginTimelineDrag={handleBeginTimelineDrag}
         onInsertSegmentAfter={handleInsertSegmentAfter}
         onDuplicateSegment={handleDuplicateSegment}
@@ -4539,6 +4806,7 @@ export default function App() {
                 onActiveSegmentChange={NOOP_ACTIVE_SEGMENT_CHANGE}
                 onRequestSeek={handleRequestSeek}
                 brollAssets={brollAssets}
+                footageMediaAssets={footageMediaAssets}
                 narratorClips={narratorClips}
                 onDownloadSrt={handleDownloadSrt}
                 onProxyFileReady={handleProxyFileReady}

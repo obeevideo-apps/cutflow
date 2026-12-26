@@ -2,6 +2,7 @@ import type {
   AudioMixConfig,
   EditingPlan,
   EditSegment,
+  FootageMediaAsset,
   TrackVisibilityMap,
   VideoRotation,
 } from '../types/editor';
@@ -13,6 +14,7 @@ import {
   computePlanTotalDuration,
   findActiveTrackSegmentAtTime,
   findFootageClipAtTime,
+  findStackedFootageClipsAtTime,
   getEffectiveVideoClips,
   getHighlightedWordIndices,
   resolveGlobalTrackRange,
@@ -45,6 +47,7 @@ export interface RenderOptions {
   sfxEnabled: boolean;
   trackVisibility?: TrackVisibilityMap;
   brollAssets: Record<number, BRollAsset>;
+  footageMediaAssets?: Record<string, FootageMediaAsset>;
   narratorClips?: Record<number, NarratorClip>;
   fallbackCreatorImageUrl: string;
   fallbackBrollImageUrl: string;
@@ -529,6 +532,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     sfxEnabled,
     trackVisibility,
     brollAssets,
+    footageMediaAssets,
     narratorClips,
     fallbackCreatorImageUrl,
     fallbackBrollImageUrl,
@@ -622,6 +626,40 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   silentOsc.connect(silentGain);
   silentGain.connect(audioDestination);
   silentOsc.start();
+
+  // Preload extra uploaded multi-layer footage video assets
+  const loadedExtraFootageMap = new Map<
+    string,
+    { video: HTMLVideoElement; gainNode: GainNode | null }
+  >();
+  if (footageMediaAssets) {
+    const referencedMediaIds = new Set<string>();
+    for (const clip of videoClips) {
+      if (clip.media_id && footageMediaAssets[clip.media_id]) {
+        referencedMediaIds.add(clip.media_id);
+      }
+    }
+    for (const mediaId of referencedMediaIds) {
+      const asset = footageMediaAssets[mediaId];
+      try {
+        const extraVid = await loadVideoElement(asset.url, false);
+        let extraGain: GainNode | null = null;
+        try {
+          const srcNode = audioCtx.createMediaElementSource(extraVid);
+          extraGain = audioCtx.createGain();
+          extraGain.gain.value = 0;
+          srcNode.connect(extraGain);
+          extraGain.connect(audioDestination);
+        } catch {
+          extraGain = null;
+        }
+        loadedExtraFootageMap.set(mediaId, { video: extraVid, gainNode: extraGain });
+      } catch {
+        // Ignore broken extra footage asset gracefully
+      }
+    }
+  }
+  const activeExtraFootageClipIdMap = new Map<string, number>();
 
   let voiceGainNode: GainNode | null = null;
   if (mainVideo) {
@@ -733,6 +771,11 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
         media.src = '';
       }
     });
+    loadedExtraFootageMap.forEach(({ video: extraVid }) => {
+      extraVid.pause();
+      extraVid.src = '';
+    });
+    loadedExtraFootageMap.clear();
     activeNarratorSources.forEach((src) => {
       try {
         src.stop();
@@ -821,12 +864,17 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
           const clampedTime = Math.min(totalDuration, elapsed);
           onProgress(Math.min(1, clampedTime / totalDuration), clampedTime, totalDuration);
 
-          const activeClip = tv.footage ? findFootageClipAtTime(videoClips, clampedTime) : null;
+          // Hold final visual frame smoothly during the +0.6s audio tail buffer instead of flashing black
+          const visualTime = Math.min(clampedTime, Math.max(0, baseTotalDuration - 0.01));
+          const stackedFootageClips = tv.footage
+            ? findStackedFootageClipsAtTime(videoClips, visualTime, plan.footage_layers)
+            : [];
+          const activeClip = stackedFootageClips.find((c) => !c.media_id) || null;
           if (mainVideo) {
             if (activeClip) {
               const { rate, sourceTime: expectedSrc } = getClipPlaybackStateAtTime(
                 activeClip,
-                clampedTime
+                visualTime
               );
               const switched = activeFootageClipId !== activeClip.clip_id;
               activeFootageClipId = activeClip.clip_id;
@@ -865,6 +913,49 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               }
             }
           }
+
+          // Sync all extra uploaded multi-layer footage videos
+          const activeExtraByMedia = new Map<string, typeof stackedFootageClips[number]>();
+          for (const sc of stackedFootageClips) {
+            if (sc.media_id && loadedExtraFootageMap.has(sc.media_id)) {
+              activeExtraByMedia.set(sc.media_id, sc);
+            }
+          }
+          loadedExtraFootageMap.forEach(({ video: extraVid, gainNode: extraGain }, mediaId) => {
+            const sc = activeExtraByMedia.get(mediaId);
+            if (!sc) {
+              activeExtraFootageClipIdMap.delete(mediaId);
+              if (!extraVid.paused) extraVid.pause();
+              if (extraGain) extraGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.02);
+              return;
+            }
+            const { rate, sourceTime: expectedSrc } = getClipPlaybackStateAtTime(sc, visualTime);
+            const switched = activeExtraFootageClipIdMap.get(mediaId) !== sc.clip_id;
+            activeExtraFootageClipIdMap.set(mediaId, sc.clip_id);
+            if (extraVid.muted !== Boolean(sc.muted)) extraVid.muted = Boolean(sc.muted);
+            if (switched) applyVideoPreservesPitch(extraVid, sc.preserve_pitch !== false);
+            if (Math.abs(extraVid.playbackRate - rate) > 0.01) {
+              try {
+                extraVid.playbackRate = rate;
+              } catch {
+                // ignore
+              }
+            }
+            if (switched || Math.abs(extraVid.currentTime - expectedSrc) > 0.28) {
+              try {
+                extraVid.currentTime = expectedSrc;
+              } catch {
+                // ignore
+              }
+            }
+            if (extraVid.paused && !extraVid.ended) {
+              extraVid.play().catch(() => {});
+            }
+            if (extraGain) {
+              const targetVol = sc.muted ? 0 : Math.max(0, Math.min(1.5, voiceVolume));
+              extraGain.gain.setTargetAtTime(targetVol, audioCtx.currentTime, 0.02);
+            }
+          });
 
           const activeSeg =
             plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
@@ -931,9 +1022,6 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               bgmGainNode.gain.setTargetAtTime(0.001, audioCtx.currentTime, 0.03);
             }
           }
-
-          // Hold final visual frame smoothly during the +0.6s audio tail buffer instead of flashing black
-          const visualTime = Math.min(clampedTime, Math.max(0, baseTotalDuration - 0.01));
 
           // Resolve independent track windows at visualTime
           const brollMatch = tv.broll ? findActiveTrackSegmentAtTime(plan, 'broll', visualTime) : null;
@@ -1058,6 +1146,61 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               ctx.globalCompositeOperation = 'source-over';
             }
             ctx.restore();
+          }
+
+          // Composite stacked upper footage layers (bottom-to-top: fullscreen covers, overlay draws PIP card)
+          if (stackedFootageClips.length > 0 && !useFullscreenMg) {
+            for (const sc of stackedFootageClips) {
+              if (!sc.media_id) continue;
+              const entry = loadedExtraFootageMap.get(sc.media_id);
+              if (!entry) continue;
+              const extraVid = entry.video;
+              const isPip = sc.overlay?.mode === 'overlay';
+              // Skip if this is the base fullscreen media already drawn or still loading
+              if (!isPip) {
+                ctx.save();
+                if (cssColorFilter !== 'none') ctx.filter = cssColorFilter;
+                drawCover(ctx, extraVid, width, height, 0);
+                ctx.filter = 'none';
+                ctx.restore();
+              } else {
+                const rect = computeOverlayRectPct(aspectMode, sc.overlay);
+                const ox = (rect.leftPct / 100) * width;
+                const oy = (rect.topPct / 100) * height;
+                const ow = (rect.widthPct / 100) * width;
+                const oh = (rect.heightPct / 100) * height;
+                const radius = 20;
+                ctx.save();
+                ctx.globalAlpha = rect.opacity;
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+                ctx.shadowBlur = 28;
+                ctx.shadowOffsetY = 10;
+                ctx.beginPath();
+                ctx.moveTo(ox + radius, oy);
+                ctx.lineTo(ox + ow - radius, oy);
+                ctx.quadraticCurveTo(ox + ow, oy, ox + ow, oy + radius);
+                ctx.lineTo(ox + ow, oy + oh - radius);
+                ctx.quadraticCurveTo(ox + ow, oy + oh, ox + ow - radius, oy + oh);
+                ctx.lineTo(ox + radius, oy + oh);
+                ctx.quadraticCurveTo(ox, oy + oh, ox, oy + oh - radius);
+                ctx.lineTo(ox, oy + radius);
+                ctx.quadraticCurveTo(ox, oy, ox + radius, oy);
+                ctx.closePath();
+                ctx.fillStyle = '#0B0E14';
+                ctx.fill();
+                ctx.save();
+                ctx.clip();
+                ctx.translate(ox, oy);
+                if (cssColorFilter !== 'none') ctx.filter = cssColorFilter;
+                drawCover(ctx, extraVid, ow, oh, 0);
+                ctx.filter = 'none';
+                ctx.restore();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
           }
 
           if (flashWhiteAlpha > 0.01) {

@@ -25,6 +25,7 @@ import type {
   AudioMixConfig,
   EditingPlan,
   EditSegment,
+  FootageMediaAsset,
   TrackVisibilityMap,
   VideoRotation,
 } from '../types/editor';
@@ -36,6 +37,7 @@ import {
   computePlanTotalDuration,
   findActiveTrackSegmentAtTime,
   findFootageClipAtTime,
+  findStackedFootageClipsAtTime,
   formatFileSize,
   formatTimecode,
   getEffectiveVideoClips,
@@ -101,6 +103,7 @@ interface PreviewMonitorProps {
   onActiveSegmentChange: (segmentId: number) => void;
   onRequestSeek: (time: number, segmentId?: number) => void;
   brollAssets: Record<number, BRollAsset>;
+  footageMediaAssets?: Record<string, FootageMediaAsset>;
   narratorClips?: Record<number, NarratorClip>;
   trackVisibility?: TrackVisibilityMap;
   onDownloadSrt: () => void;
@@ -258,6 +261,7 @@ export function PreviewMonitor({
   onActiveSegmentChange,
   onRequestSeek,
   brollAssets,
+  footageMediaAssets,
   narratorClips,
   trackVisibility,
   onDownloadSrt,
@@ -415,6 +419,11 @@ export function PreviewMonitor({
   const playbackVideoUrl = activeProxyEntry ? activeProxyEntry.url : videoUrl;
   const playbackVideoUrlRef = useRef(playbackVideoUrl);
   playbackVideoUrlRef.current = playbackVideoUrl;
+  const footageMediaAssetsRef = useRef<Record<string, FootageMediaAsset>>({});
+  footageMediaAssetsRef.current = footageMediaAssets ?? {};
+  const extraFootageVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const extraFootageWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const activeExtraClipByMediaRef = useRef<Map<string, number>>(new Map());
 
   // Reset proxies when user uploads a new video file
   useEffect(() => {
@@ -538,8 +547,14 @@ export function PreviewMonitor({
     const capMatch = findActiveTrackSegmentAtTime(currentPlan, 'caption', t);
     const brollMatch = findActiveTrackSegmentAtTime(currentPlan, 'broll', t);
     const clips = getEffectiveVideoClips(currentPlan, detectedDurationRef.current || totalDurationRef.current);
-    const activeClip = findFootageClipAtTime(clips, t);
-    const footageVisibleNow = Boolean(vis.footage && activeClip);
+    const stackedClips = vis.footage
+      ? findStackedFootageClipsAtTime(clips, t, currentPlan.footage_layers)
+      : [];
+    const mainActiveClip = stackedClips.find((c) => !c.media_id) || null;
+    const hasFullscreenUpperClip = stackedClips.some(
+      (c) => (c.layer ?? 0) > 0 && c.overlay?.mode !== 'overlay' && Boolean(c.media_id && footageMediaAssetsRef.current[c.media_id])
+    );
+    const footageVisibleNow = Boolean(vis.footage && mainActiveClip);
 
     const nextCapId = capMatch?.seg.segment_id ?? null;
     if (nextCapId !== liveCapSegIdRef.current) {
@@ -562,6 +577,7 @@ export function PreviewMonitor({
     const hasMg = Boolean(brollActiveNow && brollSeg && !attached && hasActiveMotionGraphic(brollSeg));
     const hasStockDemo = Boolean(
       !playbackVideoUrlRef.current &&
+        !hasFullscreenUpperClip &&
         brollActiveNow &&
         brollSeg &&
         !attached &&
@@ -575,9 +591,94 @@ export function PreviewMonitor({
       if (!footageVisibleNow) {
         mainVideo.style.opacity = '0';
       } else {
-        mainVideo.style.opacity = brollActiveNow && attached && !isOverlayMode ? '0' : '1';
+        mainVideo.style.opacity =
+          hasFullscreenUpperClip || (brollActiveNow && attached && !isOverlayMode) ? '0' : '1';
       }
     }
+
+    // Sync stacked extra uploaded video layers (layer 0..N with media_id) completely via DOM refs
+    const activeByMedia = new Map<string, typeof stackedClips[number]>();
+    for (const sc of stackedClips) {
+      if (sc.media_id && footageMediaAssetsRef.current[sc.media_id]) {
+        activeByMedia.set(sc.media_id, sc);
+      }
+    }
+    const currentVoiceVol = Math.max(0, Math.min(1, audioMixRef.current?.voiceVolume ?? 1));
+    extraFootageWrapperRefs.current.forEach((wrapper, mediaId) => {
+      const vidEl = extraFootageVideoRefs.current.get(mediaId);
+      const sc = activeByMedia.get(mediaId);
+      if (!sc || !vis.footage) {
+        wrapper.style.opacity = '0';
+        wrapper.style.pointerEvents = 'none';
+        activeExtraClipByMediaRef.current.delete(mediaId);
+        if (vidEl && !vidEl.paused) {
+          vidEl.pause();
+        }
+        return;
+      }
+
+      const layerNum = sc.layer ?? 0;
+      const isPip = sc.overlay?.mode === 'overlay';
+      if (isPip) {
+        const pipRect = computeOverlayRectPct(aspectModeRef.current, sc.overlay);
+        wrapper.style.left = `${pipRect.leftPct}%`;
+        wrapper.style.top = `${pipRect.topPct}%`;
+        wrapper.style.width = `${pipRect.widthPct}%`;
+        wrapper.style.height = `${pipRect.heightPct}%`;
+        wrapper.style.right = '';
+        wrapper.style.bottom = '';
+        wrapper.style.borderRadius = '12px';
+        wrapper.style.border = '1px solid rgba(255,255,255,0.28)';
+        wrapper.style.boxShadow = '0 12px 28px rgba(0,0,0,0.55)';
+        wrapper.style.opacity = String(pipRect.opacity);
+        wrapper.style.zIndex = String(6 + layerNum);
+      } else {
+        wrapper.style.left = '0';
+        wrapper.style.top = '0';
+        wrapper.style.width = '100%';
+        wrapper.style.height = '100%';
+        wrapper.style.borderRadius = '0';
+        wrapper.style.border = 'none';
+        wrapper.style.boxShadow = 'none';
+        wrapper.style.opacity = '1';
+        wrapper.style.zIndex = String(2 + layerNum);
+      }
+
+      if (vidEl) {
+        const { rate, sourceTime } = getClipPlaybackStateAtTime(sc, t);
+        const hasDur = Number.isFinite(vidEl.duration) && vidEl.duration > 0;
+        const clampedSrc = hasDur
+          ? Math.max(0, Math.min(vidEl.duration - 0.02, sourceTime))
+          : Math.max(0, sourceTime);
+        const switched = activeExtraClipByMediaRef.current.get(mediaId) !== sc.clip_id;
+        activeExtraClipByMediaRef.current.set(mediaId, sc.clip_id);
+
+        if (vidEl.muted !== Boolean(sc.muted)) vidEl.muted = Boolean(sc.muted);
+        if (Math.abs(vidEl.volume - currentVoiceVol) > 0.01) vidEl.volume = currentVoiceVol;
+        if (switched) applyVideoPreservesPitch(vidEl, sc.preserve_pitch !== false);
+        if (vidEl.readyState >= 1 && Math.abs(vidEl.playbackRate - rate) > 0.01) {
+          try {
+            vidEl.playbackRate = rate;
+          } catch {
+            // ignore
+          }
+        }
+        if (!vidEl.seeking && (switched || Math.abs(vidEl.currentTime - clampedSrc) > 0.35)) {
+          try {
+            vidEl.currentTime = clampedSrc;
+          } catch {
+            // ignore
+          }
+        }
+        if (isPlayingRef.current) {
+          if (vidEl.paused && !vidEl.ended && vidEl.readyState >= 1) {
+            vidEl.play().catch(() => {});
+          }
+        } else if (!vidEl.paused) {
+          vidEl.pause();
+        }
+      }
+    });
 
     if (customLayer) {
       if (brollActiveNow && attached) {
@@ -1135,7 +1236,8 @@ export function PreviewMonitor({
       let t = virtualTimeRef.current;
 
       if (video && playbackVideoUrl && trackVisibilityRef.current.footage) {
-        const clip = findFootageClipAtTime(clips, t);
+        const stackedNow = findStackedFootageClipsAtTime(clips, t, currentPlan?.footage_layers);
+        const clip = stackedNow.find((c) => !c.media_id) || null;
         if (clip) {
           const { rate, sourceTime: rawExpectedSrc } = getClipPlaybackStateAtTime(clip, t);
           const hasDuration = Number.isFinite(video.duration) && video.duration > 0;
@@ -1256,6 +1358,9 @@ export function PreviewMonitor({
         virtualTimeRef.current = dur;
         updateTimeDom(dur);
         if (video && !video.paused) video.pause();
+        extraFootageVideoRefs.current.forEach((ev) => {
+          if (!ev.paused) ev.pause();
+        });
         if (narratorAudioRef.current && !narratorAudioRef.current.paused) {
           narratorAudioRef.current.pause();
         }
@@ -1399,7 +1504,7 @@ export function PreviewMonitor({
       tv.motion
     );
     applyVisualTimingsToDom(t);
-  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets, tv]);
+  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets, footageMediaAssets, tv]);
 
   const handleStepSegment = (direction: -1 | 1) => {
     if (!plan || plan.segments.length === 0) return;
@@ -1590,6 +1695,7 @@ export function PreviewMonitor({
         sfxEnabled,
         trackVisibility: tv,
         brollAssets,
+        footageMediaAssets,
         narratorClips,
         fallbackCreatorImageUrl: DEMO_BROLL_FRAME,
         fallbackBrollImageUrl: DEMO_BROLL_FRAME,
@@ -2407,6 +2513,35 @@ export function PreviewMonitor({
               )
             )}
           </div>
+
+          {/* Stacked Multi-Layer Uploaded Footage Videos (Layer 0..N above base footage) */}
+          {footageMediaAssets &&
+            Object.values(footageMediaAssets).map((asset) => (
+              <div
+                key={`extra-footage-${asset.id}`}
+                ref={(el) => {
+                  if (el) extraFootageWrapperRefs.current.set(asset.id, el);
+                  else extraFootageWrapperRefs.current.delete(asset.id);
+                }}
+                style={{ opacity: 0, pointerEvents: 'none' }}
+                className="absolute overflow-hidden bg-black transition-opacity duration-75"
+              >
+                <video
+                  ref={(el) => {
+                    if (el) extraFootageVideoRefs.current.set(asset.id, el);
+                    else extraFootageVideoRefs.current.delete(asset.id);
+                  }}
+                  src={asset.url}
+                  playsInline
+                  preload="auto"
+                  onLoadedData={() => {
+                    applyVisualTimingsToDom(virtualTimeRef.current);
+                  }}
+                  style={cssColorFilter !== 'none' ? { filter: cssColorFilter } : undefined}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            ))}
 
           {/* Demo B-Roll Cutaway/Overlay when no user video & no attached B-Roll */}
           {!playbackVideoUrl && isBrollCueActive && !attachedBroll && !hasMotionGraphicVisible && (

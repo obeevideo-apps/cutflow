@@ -193,6 +193,21 @@ export type SpeedCurvePreset =
   | 'flash_in'
   | 'flash_out';
 
+export interface FootageTrackMeta {
+  layer: number; // 0 = Footage 1 (Bawah/Dasar), 1 = Footage 2 (Atas), dst.
+  name?: string;
+  visible?: boolean;
+  muted?: boolean;
+}
+
+export interface FootageMediaAsset {
+  id: string;
+  file: File;
+  url: string;
+  name: string;
+  duration: number;
+}
+
 export interface VideoClip {
   clip_id: number;
   timeline_start: number;
@@ -204,6 +219,14 @@ export interface VideoClip {
   preserve_pitch?: boolean;
   muted?: boolean;
   label?: string;
+  /** Layer tumpukan track footage: 0 = Bawah (dasar), 1+ = Atas (menimpa layer bawah) */
+  layer?: number;
+  /** ID sumber file video lokal untuk multi-video; undefined = video utama */
+  media_id?: string;
+  /** Nama file tampilan untuk klip yang memakai video tambahan */
+  media_name?: string;
+  /** Mode tampilan saat ditumpuk (default fullscreen, atau overlay PIP) */
+  overlay?: BRollOverlayConfig;
 }
 
 export type BRollDisplayMode = 'fullscreen' | 'overlay';
@@ -428,6 +451,7 @@ export interface EditingPlan {
   style_profile: StyleProfile;
   segments: EditSegment[];
   video_clips?: VideoClip[];
+  footage_layers?: FootageTrackMeta[];
   color_filter?: ColorFilterConfig;
   audio_mix?: AudioMixConfig;
   video_rotation?: VideoRotation;

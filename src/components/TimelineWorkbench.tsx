@@ -60,6 +60,7 @@ import {
   type ColorFilterPreset,
   type EditingPlan,
   type EditSegment,
+  type FootageMediaAsset,
   type MotionGraphicTemplate,
   type SfxSyncPoint,
   type SfxType,
@@ -75,6 +76,8 @@ import {
   countWords,
   findActiveTrackSegmentAtTime,
   formatTimecode,
+  getClipsForLayer,
+  getEffectiveFootageLayers,
   getEffectiveVideoClips,
   MIN_TRACK_ITEM_DURATION,
   resolveGlobalTrackRange,
@@ -179,6 +182,11 @@ interface TimelineWorkbenchProps {
   onDeleteVideoClip?: (clipId: number) => void;
   onDuplicateVideoClip?: (clipId: number) => void;
   onResetVideoClips?: () => void;
+  footageMediaAssets?: Record<string, FootageMediaAsset>;
+  onAddFootageLayer?: () => void;
+  onRemoveFootageLayer?: (layer: number) => void;
+  onToggleFootageLayerVisibility?: (layer: number) => void;
+  onUploadFootageVideo?: (layer: number, file: File, targetClipId?: number) => void;
   onBeginTimelineDrag?: () => void;
   onInsertSegmentAfter: (segmentId: number) => void;
   onDuplicateSegment: (segmentId: number) => void;
@@ -328,6 +336,11 @@ export function TimelineWorkbench({
   onDeleteVideoClip,
   onDuplicateVideoClip,
   onResetVideoClips,
+  footageMediaAssets,
+  onAddFootageLayer,
+  onRemoveFootageLayer,
+  onToggleFootageLayerVisibility,
+  onUploadFootageVideo,
   onBeginTimelineDrag,
   onInsertSegmentAfter,
   onDuplicateSegment,
@@ -618,6 +631,7 @@ export function TimelineWorkbench({
     plan,
     videoDuration && videoDuration > 0 ? videoDuration : totalDuration
   );
+  const effectiveFootageLayers = getEffectiveFootageLayers(plan, effectiveVideoClips);
   const selectedVideoClip =
     effectiveVideoClips.find((c) => c.clip_id === selectedClipId) ||
     effectiveVideoClips[0] ||
@@ -976,13 +990,17 @@ export function TimelineWorkbench({
     const initClipsSnapshot = effectiveVideoClips.map((c) => ({ ...c }));
     const totalDurSnapshot = totalDuration;
     const rate = Math.min(4, Math.max(0.25, clip.playback_rate ?? 1));
-    const maxSourceEnd = Math.max(
-      clip.source_end,
-      videoDuration && videoDuration > 0 ? videoDuration : totalDurSnapshot * 2
-    );
+    const clipLayer = clip.layer ?? 0;
+    const clipMediaDur =
+      clip.media_id && footageMediaAssets?.[clip.media_id]
+        ? footageMediaAssets[clip.media_id].duration
+        : videoDuration && videoDuration > 0
+        ? videoDuration
+        : totalDurSnapshot * 2;
+    const maxSourceEnd = Math.max(clip.source_end, clipMediaDur);
 
     const sortedOthers = initClipsSnapshot
-      .filter((c) => c.clip_id !== clip.clip_id)
+      .filter((c) => c.clip_id !== clip.clip_id && (c.layer ?? 0) === clipLayer)
       .sort((a, b) => a.timeline_start - b.timeline_start);
     const prevNeighbor = [...sortedOthers]
       .reverse()
@@ -1680,9 +1698,150 @@ export function TimelineWorkbench({
           <div className="grid grid-cols-[118px_1fr] sm:grid-cols-[144px_1fr] gap-2 sm:gap-2.5 items-stretch">
             {/* Track Labels Column (sticky left so track names + CapCut eye toggles stay visible) */}
             <div className="sticky left-0 z-10 bg-[#0E131B] pr-1.5 flex flex-col gap-1 pt-5 text-[10px] sm:text-[11px] font-medium text-[#94A3B8]">
+              {/* Stacked Footage Track Headers (Highest layer at top -> Layer 0 Base at bottom) */}
+              {effectiveFootageLayers.map((fl, flIdx) => {
+                const layerVisible = vis.footage && fl.visible !== false;
+                const focused = activeTrack === 'footage' && (selectedVideoClip?.layer ?? 0) === fl.layer;
+                const isTopLayerRow = flIdx === 0;
+                const shortLabel =
+                  effectiveFootageLayers.length === 1
+                    ? 'Footage Video'
+                    : fl.layer === 0
+                    ? 'Footage 1 ↓'
+                    : `Footage ${fl.layer + 1} ↑`;
+                return (
+                  <div
+                    key={`fl-hdr-${fl.layer}`}
+                    className={`${
+                      layerVisible ? 'h-9' : 'h-5'
+                    } flex items-center justify-between gap-0.5 pl-1.5 pr-1 rounded-l border-l-2 transition-colors ${
+                      !layerVisible
+                        ? 'border-transparent text-[#64748B] bg-[#0B0E14]/70'
+                        : focused
+                        ? 'border-[#EA580C] text-white bg-[#141A24]/80'
+                        : 'border-transparent text-[#94A3B8] hover:text-[#E2E8F0]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onActiveTrackChange('footage');
+                        const layerClips = getClipsForLayer(effectiveVideoClips, fl.layer);
+                        if (layerClips[0]) onSelectClip?.(layerClips[0].clip_id);
+                      }}
+                      title={`Fokus ${fl.name || `Footage ${fl.layer + 1}`}`}
+                      className={`flex items-center gap-1 min-w-0 flex-1 text-left cursor-pointer ${
+                        !layerVisible ? 'opacity-55' : ''
+                      }`}
+                    >
+                      <Video
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          !layerVisible
+                            ? 'text-[#475569]'
+                            : focused
+                            ? 'text-[#EA580C]'
+                            : fl.layer > 0
+                            ? 'text-[#38BDF8]'
+                            : 'text-[#64748B]'
+                        }`}
+                      />
+                      <span className="truncate text-[10px] sm:text-[11px]">{shortLabel}</span>
+                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {onUploadFootageVideo && layerVisible && (
+                        <label
+                          title={`Unggah file video ke ${fl.name || `Footage ${fl.layer + 1}`}`}
+                          className="p-0.5 rounded text-[#7DD3FC] hover:text-white hover:bg-[#1D2534] cursor-pointer transition-colors"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <input
+                            type="file"
+                            accept="video/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (file) onUploadFootageVideo(fl.layer, file);
+                            }}
+                          />
+                        </label>
+                      )}
+                      {isTopLayerRow && onAddFootageLayer && effectiveFootageLayers.length < 5 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddFootageLayer();
+                          }}
+                          title="Tambah track footage baru di atas (layer tumpukan)"
+                          aria-label="Tambah layer footage"
+                          className="p-0.5 rounded text-[#FDBA74] hover:text-white hover:bg-[#EA580C]/30 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      )}
+                      {fl.layer > 0 && onToggleFootageLayerVisibility ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleFootageLayerVisibility(fl.layer);
+                          }}
+                          title={fl.visible === false ? 'Tampilkan layer footage ini' : 'Sembunyikan layer footage ini'}
+                          aria-label={fl.visible === false ? `Tampilkan ${fl.name}` : `Sembunyikan ${fl.name}`}
+                          className={`p-0.5 rounded transition-colors cursor-pointer ${
+                            fl.visible === false
+                              ? 'text-[#F97316] bg-[#EA580C]/15'
+                              : 'text-[#94A3B8] hover:text-white hover:bg-[#1D2534]'
+                          }`}
+                        >
+                          {fl.visible === false ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        </button>
+                      ) : (
+                        onToggleTrackVisibility && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleTrackVisibility('footage');
+                            }}
+                            title={
+                              vis.footage
+                                ? 'Sembunyikan semua baris Footage di Timeline & Pratinjau'
+                                : 'Tampilkan kembali baris Footage'
+                            }
+                            aria-label={vis.footage ? 'Sembunyikan Footage' : 'Tampilkan Footage'}
+                            aria-pressed={vis.footage}
+                            className={`p-0.5 rounded transition-colors cursor-pointer ${
+                              vis.footage
+                                ? 'text-[#94A3B8] hover:text-white hover:bg-[#1D2534]'
+                                : 'text-[#F97316] hover:text-[#FDBA74] bg-[#EA580C]/15'
+                            }`}
+                          >
+                            {vis.footage ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          </button>
+                        )
+                      )}
+                      {fl.layer > 0 && onRemoveFootageLayer && layerVisible && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveFootageLayer(fl.layer);
+                          }}
+                          title={`Hapus track ${fl.name || `Footage ${fl.layer + 1}`}`}
+                          aria-label={`Hapus layer ${fl.layer + 1}`}
+                          className="p-0.5 rounded text-[#64748B] hover:text-[#FCA5A5] hover:bg-[#450A0A]/50 cursor-pointer transition-colors"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
               {(
                 [
-                  { id: 'footage', label: 'Footage Video', h: vis.footage ? 'h-9' : 'h-5', icon: Video },
                   { id: 'segment', label: 'Segmen (2–4s)', h: 'h-9', icon: Layers },
                   { id: 'caption', label: 'Captions', h: vis.caption ? 'h-8' : 'h-5', icon: TypeIcon },
                   { id: 'motion', label: 'Motion Camera', h: vis.motion ? 'h-7' : 'h-5', icon: Move },
@@ -1859,139 +2018,197 @@ export function TimelineWorkbench({
                 </div>
               </div>
 
-              {/* Track 0: Footage Video (Cut, Split, Trim, Slide Left/Right) */}
-              {!vis.footage ? (
-                <div className="h-9 mb-1 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]">
-                  <span className="truncate">Baris Footage Video disembunyikan</span>
-                  {onToggleTrackVisibility && (
-                    <button
-                      type="button"
-                      onClick={() => onToggleTrackVisibility('footage')}
-                      className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+              {/* Stacked Footage Video Tracks (Highest layer at top -> Layer 0 Base at bottom) */}
+              {effectiveFootageLayers.map((fl) => {
+                const layerVisible = vis.footage && fl.visible !== false;
+                const layerClips = getClipsForLayer(effectiveVideoClips, fl.layer);
+                const isUpperLayer = fl.layer > 0;
+                if (!layerVisible) {
+                  return (
+                    <div
+                      key={`fl-lane-hidden-${fl.layer}`}
+                      className="h-5 mb-1 rounded border border-dashed border-[#1A202C] bg-[#080B10]/55 px-2.5 flex items-center justify-between text-[10px] text-[#475569]"
                     >
-                      Tampilkan
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div
-                  onClick={(e) => {
-                    if (performance.now() < suppressClickUntilRef.current) return;
-                    onActiveTrackChange('footage');
-                    onScrubTime?.(clientXToTimelineTime(e.clientX));
-                  }}
-                  className="relative h-9 mb-1 rounded bg-[#080B10]/85 border border-[#171D28] overflow-hidden cursor-pointer"
-                >
-                  {effectiveVideoClips.length === 0 ? (
-                    <div className="h-full flex items-center justify-center px-3">
-                      {onResetVideoClips ? (
+                      <span className="truncate">{fl.name || `Footage ${fl.layer + 1}`} disembunyikan</span>
+                      {fl.layer > 0 && onToggleFootageLayerVisibility ? (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onResetVideoClips();
-                          }}
-                          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#38BDF8] hover:text-white cursor-pointer"
+                          onClick={() => onToggleFootageLayerVisibility(fl.layer)}
+                          className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
                         >
-                          <RotateCcw className="w-3 h-3" />
-                          + Kembalikan Footage Utuh
+                          Tampilkan
                         </button>
                       ) : (
-                        <span className="text-[11px] text-[#475569]">Tidak ada klip footage</span>
+                        onToggleTrackVisibility && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleTrackVisibility('footage')}
+                            className="text-[10px] text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
+                          >
+                            Tampilkan
+                          </button>
+                        )
                       )}
                     </div>
-                  ) : (
-                    effectiveVideoClips.map((clip) => {
-                      const leftPct = (clip.timeline_start / totalDuration) * 100;
-                      const widthPct = (clip.duration / totalDuration) * 100;
-                      const isSelectedClip = selectedVideoClip?.clip_id === clip.clip_id;
-                      const isFocused = isSelectedClip && activeTrack === 'footage';
-                      const rate = clip.playback_rate ?? 1;
-                      const isMultiSelected = isItemMultiSelected('footage', clip.clip_id);
-                      return (
-                        <div
-                          key={`tf-${clip.clip_id}`}
-                          data-tl-item="true"
-                          data-tl-track="footage"
-                          data-tl-id={clip.clip_id}
-                          onPointerDown={(e) => startVideoClipDrag(clip, 'move', e)}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (performance.now() < suppressClickUntilRef.current) return;
-                            onActiveTrackChange('footage');
-                            if (handleMultiSelectItemClick('footage', clip.clip_id, e)) return;
-                            onSelectClip?.(clip.clip_id, clientXToTimelineTime(e.clientX));
-                          }}
-                          title={`${clip.label || `Footage #${clip.clip_id}`} · Sumber ${formatTimecode(
-                            clip.source_start
-                          )}–${formatTimecode(clip.source_end)} · Seret geser posisi atau ujung untuk trim/cut`}
-                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                          className={`group absolute inset-y-0 px-2 py-0.5 rounded border text-left overflow-hidden flex flex-col justify-center transition-colors select-none ${
-                            boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
-                          } ${
-                            isMultiSelected
-                              ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/25 text-white z-[4]'
-                              : isFocused
-                              ? 'border-[#EA580C] bg-[#0E2B42] text-white z-[2]'
-                              : isSelectedClip
-                              ? 'border-[#38BDF8]/80 bg-[#0B2235] text-[#E0F2FE] z-[1]'
-                              : 'border-[#075985] bg-[#081A2B] text-[#BAE6FD] hover:border-[#38BDF8]'
-                          }`}
-                        >
+                  );
+                }
+
+                return (
+                  <div
+                    key={`fl-lane-${fl.layer}`}
+                    onClick={(e) => {
+                      if (performance.now() < suppressClickUntilRef.current) return;
+                      onActiveTrackChange('footage');
+                      onScrubTime?.(clientXToTimelineTime(e.clientX));
+                    }}
+                    className={`relative h-9 mb-1 rounded border overflow-hidden cursor-pointer ${
+                      isUpperLayer
+                        ? 'bg-[#0A1019]/90 border-[#1E3A5F]/65'
+                        : 'bg-[#080B10]/85 border-[#171D28]'
+                    }`}
+                  >
+                    {layerClips.length === 0 ? (
+                      <div className="h-full flex items-center justify-center px-3">
+                        {isUpperLayer && onUploadFootageVideo ? (
+                          <label
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1.5 text-[10px] sm:text-[11px] font-medium text-[#7DD3FC] hover:text-white cursor-pointer"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>+ Unggah Video ke {fl.name || `Footage ${fl.layer + 1}`}</span>
+                            <input
+                              type="file"
+                              accept="video/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) onUploadFootageVideo(fl.layer, file);
+                              }}
+                            />
+                          </label>
+                        ) : onResetVideoClips && fl.layer === 0 ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onResetVideoClips();
+                            }}
+                            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#38BDF8] hover:text-white cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            + Kembalikan Footage Utuh
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-[#475569]">Tidak ada klip footage</span>
+                        )}
+                      </div>
+                    ) : (
+                      layerClips.map((clip) => {
+                        const leftPct = (clip.timeline_start / totalDuration) * 100;
+                        const widthPct = (clip.duration / totalDuration) * 100;
+                        const isSelectedClip = selectedVideoClip?.clip_id === clip.clip_id;
+                        const isFocused = isSelectedClip && activeTrack === 'footage';
+                        const rate = clip.playback_rate ?? 1;
+                        const isMultiSelected = isItemMultiSelected('footage', clip.clip_id);
+                        const isMissingMedia = Boolean(
+                          clip.media_id && !footageMediaAssets?.[clip.media_id]
+                        );
+                        const isOverlayPip = clip.overlay?.mode === 'overlay';
+                        return (
                           <div
-                            onPointerDown={(e) => startVideoClipDrag(clip, 'left', e)}
-                            title="Potong / trim awal klip footage"
-                            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#38BDF8]/80 active:bg-[#38BDF8] z-10 transition-colors"
-                          />
-                          <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums leading-tight">
-                            <span className="truncate font-semibold flex items-center gap-1">
-                              {clip.muted && <VolumeX className="w-2.5 h-2.5 text-[#FCA5A5] shrink-0" />}
-                              <span className="truncate">
-                                {clip.label || `Footage #${clip.clip_id}`}
-                              </span>
-                            </span>
-                            <div className="flex items-center gap-1 shrink-0 relative z-20">
-                              {(rate !== 1 || (clip.speed_curve && clip.speed_curve !== 'normal')) && (
-                                <span className="text-[9px] text-[#FDBA74]">
-                                  {rate !== 1 ? `${Number(rate.toFixed(2))}x` : ''}
-                                  {rate !== 1 && clip.speed_curve && clip.speed_curve !== 'normal' ? ' · ' : ''}
-                                  {clip.speed_curve && clip.speed_curve !== 'normal'
-                                    ? getSpeedCurveDef(clip.speed_curve).label
-                                    : ''}
+                            key={`tf-${clip.clip_id}`}
+                            data-tl-item="true"
+                            data-tl-track="footage"
+                            data-tl-id={clip.clip_id}
+                            onPointerDown={(e) => startVideoClipDrag(clip, 'move', e)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (performance.now() < suppressClickUntilRef.current) return;
+                              onActiveTrackChange('footage');
+                              if (handleMultiSelectItemClick('footage', clip.clip_id, e)) return;
+                              onSelectClip?.(clip.clip_id, clientXToTimelineTime(e.clientX));
+                            }}
+                            title={`${clip.label || `Footage #${clip.clip_id}`}${
+                              clip.media_name ? ` (${clip.media_name})` : ''
+                            } · ${isUpperLayer ? `Layer ${fl.layer + 1} Atas` : 'Layer 1 Bawah'} · Sumber ${formatTimecode(
+                              clip.source_start
+                            )}–${formatTimecode(clip.source_end)} · Seret geser posisi atau ujung untuk trim/cut`}
+                            style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                            className={`group absolute inset-y-0 px-2 py-0.5 rounded border text-left overflow-hidden flex flex-col justify-center transition-colors select-none ${
+                              boxSelectMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+                            } ${
+                              isMultiSelected
+                                ? 'ring-2 ring-[#F97316] ring-inset border-[#F97316] bg-[#EA580C]/25 text-white z-[4]'
+                                : isFocused
+                                ? 'border-[#EA580C] bg-[#0E2B42] text-white z-[2]'
+                                : isSelectedClip
+                                ? 'border-[#38BDF8]/80 bg-[#0B2235] text-[#E0F2FE] z-[1]'
+                                : isUpperLayer
+                                ? 'border-[#0E7490] bg-[#0A2530] text-[#CFFAFE] hover:border-[#22D3EE]'
+                                : 'border-[#075985] bg-[#081A2B] text-[#BAE6FD] hover:border-[#38BDF8]'
+                            }`}
+                          >
+                            <div
+                              onPointerDown={(e) => startVideoClipDrag(clip, 'left', e)}
+                              title="Potong / trim awal klip footage"
+                              className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-[#38BDF8]/80 active:bg-[#38BDF8] z-10 transition-colors"
+                            />
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums leading-tight">
+                              <span className="truncate font-semibold flex items-center gap-1">
+                                {clip.muted && <VolumeX className="w-2.5 h-2.5 text-[#FCA5A5] shrink-0" />}
+                                {isOverlayPip && <PictureInPicture2 className="w-2.5 h-2.5 text-[#22D3EE] shrink-0" />}
+                                <span className="truncate">
+                                  {clip.label || `Footage #${clip.clip_id}`}
                                 </span>
-                              )}
-                              <span>{clip.duration.toFixed(1)}s</span>
-                              {onDeleteVideoClip && (
-                                <button
-                                  type="button"
-                                  onPointerDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onDeleteVideoClip(clip.clip_id);
-                                  }}
-                                  title="Potong / Hapus klip footage ini"
-                                  aria-label={`Hapus klip footage ${clip.clip_id}`}
-                                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/90 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer"
-                                >
-                                  <X className="w-2.5 h-2.5" />
-                                </button>
-                              )}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0 relative z-20">
+                                {(rate !== 1 || (clip.speed_curve && clip.speed_curve !== 'normal')) && (
+                                  <span className="text-[9px] text-[#FDBA74]">
+                                    {rate !== 1 ? `${Number(rate.toFixed(2))}x` : ''}
+                                    {rate !== 1 && clip.speed_curve && clip.speed_curve !== 'normal' ? ' · ' : ''}
+                                    {clip.speed_curve && clip.speed_curve !== 'normal'
+                                      ? getSpeedCurveDef(clip.speed_curve).label
+                                      : ''}
+                                  </span>
+                                )}
+                                <span>{clip.duration.toFixed(1)}s</span>
+                                {onDeleteVideoClip && (
+                                  <button
+                                    type="button"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onDeleteVideoClip(clip.clip_id);
+                                    }}
+                                    title="Potong / Hapus klip footage ini"
+                                    aria-label={`Hapus klip footage ${clip.clip_id}`}
+                                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded bg-[#0B0E14]/90 text-[#94A3B8] hover:text-[#FCA5A5] transition-opacity cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
+                            <p className={`text-[9px] font-mono truncate leading-tight ${isMissingMedia ? 'text-[#FCA5A5]' : 'text-[#7DD3FC]/80'}`}>
+                              {isMissingMedia
+                                ? 'File video perlu diunggah ulang'
+                                : clip.media_name
+                                ? `${clip.media_name} · ${formatTimecode(clip.source_start)}–${formatTimecode(clip.source_end)}`
+                                : `src ${formatTimecode(clip.source_start)}–${formatTimecode(clip.source_end)}`}
+                            </p>
+                            <div
+                              onPointerDown={(e) => startVideoClipDrag(clip, 'right', e)}
+                              title="Potong / trim akhir klip footage"
+                              className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#38BDF8]/80 active:bg-[#38BDF8] z-10 transition-colors"
+                            />
                           </div>
-                          <p className="text-[9px] font-mono text-[#7DD3FC]/80 truncate leading-tight">
-                            src {formatTimecode(clip.source_start)}–{formatTimecode(clip.source_end)}
-                          </p>
-                          <div
-                            onPointerDown={(e) => startVideoClipDrag(clip, 'right', e)}
-                            title="Potong / trim akhir klip footage"
-                            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-[#38BDF8]/80 active:bg-[#38BDF8] z-10 transition-colors"
-                          />
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
+                        );
+                      })
+                    )}
+                  </div>
+                );
+              })}
 
               {/* Track 1: Segments (Independently Movable Left/Right + Draggable Start/End Edges) */}
               <div
@@ -3206,20 +3423,32 @@ export function TimelineWorkbench({
                     Inspektor Footage Video
                   </span>
                   <span className="text-[10px] font-mono text-[#7DD3FC]">
-                    {effectiveVideoClips.length} klip
+                    {effectiveFootageLayers.length} layer · {effectiveVideoClips.length} klip
                   </span>
                 </div>
-                {onResetVideoClips && (
-                  <button
-                    type="button"
-                    onClick={onResetVideoClips}
-                    title="Kembalikan satu klip footage utuh tanpa potongan"
-                    className="inline-flex items-center gap-1 text-[10px] font-mono text-[#7DD3FC] hover:text-white cursor-pointer"
-                  >
-                    <RotateCcw className="w-2.5 h-2.5" />
-                    Reset Utuh
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {onAddFootageLayer && effectiveFootageLayers.length < 5 && (
+                    <button
+                      type="button"
+                      onClick={onAddFootageLayer}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#EA580C]/60 bg-[#EA580C]/15 hover:bg-[#EA580C]/25 text-[10px] font-semibold text-[#FDBA74] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Tambah Layer Atas
+                    </button>
+                  )}
+                  {onResetVideoClips && (
+                    <button
+                      type="button"
+                      onClick={onResetVideoClips}
+                      title="Kembalikan satu klip footage utuh tanpa potongan"
+                      className="inline-flex items-center gap-1 text-[10px] font-mono text-[#7DD3FC] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      Reset Utuh
+                    </button>
+                  )}
+                </div>
               </div>
 
               {effectiveVideoClips.length > 0 && (
@@ -3335,6 +3564,243 @@ export function TimelineWorkbench({
                         <span>{selectedVideoClip.muted ? 'Audio Mati' : 'Audio Aktif'}</span>
                       </button>
                     </div>
+                  </div>
+
+                  {/* Multi-Layer Stack & Video Source Controls */}
+                  <div className="rounded-md border border-[#1E3A5F]/80 bg-[#0B0E14]/90 p-2.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-semibold uppercase tracking-wider text-[#7DD3FC]">
+                          Sumber Video Klip
+                        </div>
+                        <p className="text-[11px] font-mono text-[#E2E8F0] truncate">
+                          {selectedVideoClip.media_name
+                            ? `${selectedVideoClip.media_name}${
+                                selectedVideoClip.media_id &&
+                                !footageMediaAssets?.[selectedVideoClip.media_id]
+                                  ? ' (unggah ulang file)'
+                                  : ''
+                              }`
+                            : 'Video Utama'}
+                        </p>
+                      </div>
+                      {onUploadFootageVideo && (
+                        <div className="flex items-center gap-1.5">
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0284C7] bg-[#0C4A6E]/35 hover:bg-[#0C4A6E]/60 text-[11px] font-medium text-[#BAE6FD] hover:text-white cursor-pointer transition-colors">
+                            <Upload className="w-3 h-3" />
+                            <span>{selectedVideoClip.media_id ? 'Ganti Video' : 'Upload Video'}</span>
+                            <input
+                              type="file"
+                              accept="video/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) {
+                                  onUploadFootageVideo(
+                                    selectedVideoClip.layer ?? 0,
+                                    file,
+                                    selectedVideoClip.clip_id
+                                  );
+                                }
+                              }}
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#242E3F] bg-[#11161F] hover:border-[#38BDF8] text-[11px] text-[#CBD5E1] cursor-pointer">
+                            <Plus className="w-3 h-3" />
+                            <span>Tambah Baru</span>
+                            <input
+                              type="file"
+                              accept="video/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) {
+                                  onUploadFootageVideo(selectedVideoClip.layer ?? 0, file);
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#1F2735]">
+                      <div>
+                        <label className="block text-[10px] text-[#94A3B8] mb-1">
+                          Posisi Layer (Tumpukan)
+                        </label>
+                        <select
+                          aria-label="Pilih layer footage"
+                          value={selectedVideoClip.layer ?? 0}
+                          onChange={(e) => {
+                            if (!onUpdateVideoClips) return;
+                            const nextLayer = Number(e.target.value);
+                            onUpdateVideoClips(
+                              effectiveVideoClips.map((c) =>
+                                c.clip_id === selectedVideoClip.clip_id
+                                  ? { ...c, layer: nextLayer }
+                                  : c
+                              )
+                            );
+                          }}
+                          className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2 py-1 text-xs text-white focus:outline-none focus:border-[#EA580C]"
+                        >
+                          {[...effectiveFootageLayers]
+                            .sort((a, b) => a.layer - b.layer)
+                            .map((fl) => (
+                              <option key={`sel-fl-${fl.layer}`} value={fl.layer}>
+                                {fl.name || `Footage ${fl.layer + 1}`}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] text-[#94A3B8] mb-1">
+                          Mode Tampilan Layer
+                        </label>
+                        <div className="flex rounded border border-[#242E3F] bg-[#11161F] p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!onUpdateVideoClips) return;
+                              onUpdateVideoClips(
+                                effectiveVideoClips.map((c) =>
+                                  c.clip_id === selectedVideoClip.clip_id
+                                    ? {
+                                        ...c,
+                                        overlay: {
+                                          mode: 'fullscreen',
+                                          position: c.overlay?.position ?? 'top_center',
+                                          scale: c.overlay?.scale ?? 0.56,
+                                          opacity: c.overlay?.opacity ?? 1,
+                                        },
+                                      }
+                                    : c
+                                )
+                              );
+                            }}
+                            className={`flex-1 flex items-center justify-center gap-1 py-0.5 rounded cursor-pointer transition-colors ${
+                              (selectedVideoClip.overlay?.mode ?? 'fullscreen') === 'fullscreen'
+                                ? 'bg-[#EA580C] text-white'
+                                : 'text-[#94A3B8] hover:text-white'
+                            }`}
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                            <span>Penuh</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!onUpdateVideoClips) return;
+                              onUpdateVideoClips(
+                                effectiveVideoClips.map((c) =>
+                                  c.clip_id === selectedVideoClip.clip_id
+                                    ? {
+                                        ...c,
+                                        overlay: {
+                                          mode: 'overlay',
+                                          position: c.overlay?.position ?? 'top_right',
+                                          scale: c.overlay?.scale ?? 0.48,
+                                          opacity: c.overlay?.opacity ?? 1,
+                                        },
+                                      }
+                                    : c
+                                )
+                              );
+                            }}
+                            className={`flex-1 flex items-center justify-center gap-1 py-0.5 rounded cursor-pointer transition-colors ${
+                              selectedVideoClip.overlay?.mode === 'overlay'
+                                ? 'bg-[#0284C7] text-white'
+                                : 'text-[#94A3B8] hover:text-white'
+                            }`}
+                          >
+                            <PictureInPicture2 className="w-3 h-3" />
+                            <span>Overlay PIP</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {selectedVideoClip.overlay?.mode === 'overlay' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-[#1F2735]">
+                        <div>
+                          <label className="block text-[10px] text-[#94A3B8] mb-1">Posisi PIP</label>
+                          <select
+                            aria-label="Posisi overlay footage"
+                            value={selectedVideoClip.overlay.position}
+                            onChange={(e) => {
+                              if (!onUpdateVideoClips) return;
+                              const nextPos = e.target.value as BRollOverlayPosition;
+                              onUpdateVideoClips(
+                                effectiveVideoClips.map((c) =>
+                                  c.clip_id === selectedVideoClip.clip_id && c.overlay
+                                    ? { ...c, overlay: { ...c.overlay, position: nextPos } }
+                                    : c
+                                )
+                              );
+                            }}
+                            className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-[#0284C7]"
+                          >
+                            {OVERLAY_POSITIONS.map((p) => (
+                              <option key={p.value} value={p.value}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[#94A3B8] mb-1">
+                            Ukuran ({Math.round((selectedVideoClip.overlay.scale ?? 0.48) * 100)}%)
+                          </label>
+                          <input
+                            type="range"
+                            min={0.35}
+                            max={0.85}
+                            step={0.02}
+                            value={selectedVideoClip.overlay.scale ?? 0.48}
+                            onChange={(e) => {
+                              if (!onUpdateVideoClips) return;
+                              const nextScale = Number(e.target.value);
+                              onUpdateVideoClips(
+                                effectiveVideoClips.map((c) =>
+                                  c.clip_id === selectedVideoClip.clip_id && c.overlay
+                                    ? { ...c, overlay: { ...c.overlay, scale: nextScale } }
+                                    : c
+                                )
+                              );
+                            }}
+                            className="w-full accent-[#0284C7] cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[#94A3B8] mb-1">
+                            Opasitas ({Math.round((selectedVideoClip.overlay.opacity ?? 1) * 100)}%)
+                          </label>
+                          <input
+                            type="range"
+                            min={0.3}
+                            max={1}
+                            step={0.05}
+                            value={selectedVideoClip.overlay.opacity ?? 1}
+                            onChange={(e) => {
+                              if (!onUpdateVideoClips) return;
+                              const nextOp = Number(e.target.value);
+                              onUpdateVideoClips(
+                                effectiveVideoClips.map((c) =>
+                                  c.clip_id === selectedVideoClip.clip_id && c.overlay
+                                    ? { ...c, overlay: { ...c.overlay, opacity: nextOp } }
+                                    : c
+                                )
+                              );
+                            }}
+                            className="w-full accent-[#0284C7] cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* CapCut-style Speed Control (Normal Slider + Presets + Visual Curve Ramp) */}

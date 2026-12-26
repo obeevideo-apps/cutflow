@@ -7,6 +7,7 @@ import {
   type ColorFilterConfig,
   type EditingPlan,
   type EditSegment,
+  type FootageTrackMeta,
   type StyleThemePackId,
   type TrackTimingWindow,
   type VideoClip,
@@ -234,22 +235,105 @@ export function getEffectiveVideoClips(
   ];
 }
 
-export function findFootageClipAtTime(clips: VideoClip[], t: number): VideoClip | null {
-  if (clips.length === 0) return null;
-  for (let i = 0; i < clips.length; i++) {
-    const c = clips[i];
-    const start = c.timeline_start;
-    const end = start + c.duration;
-    if (t >= start - 0.001 && t < end - 0.0005) {
-      return c;
+export function getDefaultFootageLayerName(layer: number): string {
+  return layer === 0 ? 'Footage 1 (Bawah)' : `Footage ${layer + 1} (Atas)`;
+}
+
+/**
+ * Returns footage layers sorted top-to-bottom (highest layer first for Timeline UI).
+ * Always includes base layer 0 so existing single-track plans work seamlessly.
+ */
+export function getEffectiveFootageLayers(
+  plan: EditingPlan | null,
+  clips: VideoClip[]
+): FootageTrackMeta[] {
+  const map = new Map<number, FootageTrackMeta>();
+  map.set(0, { layer: 0, name: getDefaultFootageLayerName(0), visible: true, muted: false });
+
+  if (Array.isArray(plan?.footage_layers)) {
+    for (const meta of plan.footage_layers) {
+      if (!meta || typeof meta !== 'object') continue;
+      const idx = Math.max(0, Math.floor(Number(meta.layer ?? 0)));
+      map.set(idx, {
+        layer: idx,
+        name: typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : getDefaultFootageLayerName(idx),
+        visible: meta.visible !== false,
+        muted: Boolean(meta.muted),
+      });
     }
   }
-  const last = clips[clips.length - 1];
-  const lastEnd = last.timeline_start + last.duration;
-  if (Math.abs(t - lastEnd) <= 0.02 && t >= last.timeline_start) {
-    return last;
+
+  for (const clip of clips) {
+    const idx = Math.max(0, Math.floor(Number(clip.layer ?? 0)));
+    if (!map.has(idx)) {
+      map.set(idx, {
+        layer: idx,
+        name: getDefaultFootageLayerName(idx),
+        visible: true,
+        muted: false,
+      });
+    }
   }
-  return null;
+
+  return Array.from(map.values()).sort((a, b) => b.layer - a.layer);
+}
+
+export function getClipsForLayer(clips: VideoClip[], layer: number): VideoClip[] {
+  return clips
+    .filter((c) => Math.max(0, Math.floor(Number(c.layer ?? 0))) === layer)
+    .sort((a, b) => a.timeline_start - b.timeline_start);
+}
+
+/**
+ * Returns all visible footage clips active at timeline time `t`, sorted bottom-to-top
+ * (layer ascending) so PreviewMonitor and videoRenderer can composite them in painter's order.
+ */
+export function findStackedFootageClipsAtTime(
+  clips: VideoClip[],
+  t: number,
+  layersMeta?: FootageTrackMeta[]
+): VideoClip[] {
+  if (clips.length === 0) return [];
+  const hiddenLayers = new Set<number>();
+  if (Array.isArray(layersMeta)) {
+    for (const m of layersMeta) {
+      if (m && m.visible === false) {
+        hiddenLayers.add(Math.max(0, Math.floor(Number(m.layer ?? 0))));
+      }
+    }
+  }
+
+  const byLayer = new Map<number, VideoClip>();
+  for (let i = 0; i < clips.length; i++) {
+    const c = clips[i];
+    const layer = Math.max(0, Math.floor(Number(c.layer ?? 0)));
+    if (hiddenLayers.has(layer)) continue;
+    const start = c.timeline_start;
+    const end = start + c.duration;
+    const matchesWindow = t >= start - 0.001 && t < end - 0.0005;
+    const matchesExactEnd = Math.abs(t - end) <= 0.02 && t >= start;
+    if (matchesWindow || matchesExactEnd) {
+      const existing = byLayer.get(layer);
+      if (!existing || c.timeline_start >= existing.timeline_start) {
+        byLayer.set(layer, c);
+      }
+    }
+  }
+
+  return Array.from(byLayer.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, clip]) => clip);
+}
+
+export function findFootageClipAtTime(
+  clips: VideoClip[],
+  t: number,
+  layersMeta?: FootageTrackMeta[]
+): VideoClip | null {
+  const stacked = findStackedFootageClipsAtTime(clips, t, layersMeta);
+  if (stacked.length === 0) return null;
+  // Prefer highest layer (topmost visible clip)
+  return stacked[stacked.length - 1];
 }
 
 export function computePlanTotalDuration(
@@ -722,8 +806,28 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
             source_start: Number(sourceStart.toFixed(2)),
             source_end: Number(sourceEnd.toFixed(2)),
             playback_rate: rate,
+            speed_curve: c.speed_curve,
+            preserve_pitch: c.preserve_pitch,
             muted: Boolean(c.muted),
             label: typeof c.label === 'string' ? c.label : `Footage #${idx + 1}`,
+            ...(typeof c.layer === 'number' && c.layer > 0 ? { layer: Math.floor(c.layer) } : {}),
+            ...(typeof c.media_id === 'string' && c.media_id ? { media_id: c.media_id } : {}),
+            ...(typeof c.media_name === 'string' && c.media_name ? { media_name: c.media_name } : {}),
+            ...(c.overlay && typeof c.overlay === 'object' ? { overlay: c.overlay } : {}),
+          };
+        })
+    : undefined;
+
+  const normalizedFootageLayers: FootageTrackMeta[] | undefined = Array.isArray(parsed.footage_layers)
+    ? parsed.footage_layers
+        .filter((l) => l && typeof l === 'object')
+        .map((l) => {
+          const layerIdx = Math.max(0, Math.floor(Number(l.layer ?? 0)));
+          return {
+            layer: layerIdx,
+            name: typeof l.name === 'string' && l.name.trim() ? l.name.trim() : getDefaultFootageLayerName(layerIdx),
+            visible: l.visible !== false,
+            muted: Boolean(l.muted),
           };
         })
     : undefined;
@@ -743,6 +847,7 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
     },
     segments,
     video_clips: normalizedClips,
+    ...(normalizedFootageLayers ? { footage_layers: normalizedFootageLayers } : {}),
     color_filter: parsed.color_filter,
     audio_mix: parsed.audio_mix,
     video_rotation:
