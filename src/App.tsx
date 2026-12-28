@@ -13,6 +13,10 @@ import {
   Cloud,
   Plus,
   Sparkles,
+  Loader2,
+  RotateCcw,
+  Volume2,
+  X,
 } from 'lucide-react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
@@ -94,9 +98,11 @@ import {
   DEFAULT_NARRATOR_VOICE_ID,
   fetchNarratorProviderStatus,
   getDefaultVoiceForProvider,
+  hashNarrationText,
   resolveVoiceForProvider,
   stitchNarratorClipsToWav,
   synthesizeNarratorSegment,
+  synthesizeNarratorSegmentResilient,
   type NarratorClip,
   type NarratorProviderId,
   type NarratorProviderStatusMap,
@@ -112,15 +118,18 @@ import {
 } from './utils/projectExporter';
 import {
   deleteMediaFile,
+  deleteProjectNarratorClipsFromDb,
   getAllProjectMediaSizes,
   getProjectMediaSizeBytes,
   loadMediaFile,
   loadProjectBrollFiles,
+  loadProjectNarratorClipsFromDb,
   projectBgmKey,
   projectBrollKey,
   projectMainVideoKey,
   replaceProjectBrollFiles,
   saveMediaFile,
+  saveNarratorClipToDb,
 } from './utils/mediaStorage';
 import {
   createLibraryProject,
@@ -144,6 +153,78 @@ import {
   type StoredProjectSnapshot,
 } from './utils/projectLibrary';
 import { captureVideoThumbnail } from './utils/thumbnailGenerator';
+
+const AUTO_VO_PREF_STORAGE_KEY = 'cutflow_auto_vo_marketeam_v1';
+const MARKETEAM_AUTOVO_DONE_STORAGE_KEY = 'cutflow_marketeam_autovo_done_v1';
+
+interface NarratorBatchState {
+  visible: boolean;
+  running: boolean;
+  completed: number;
+  total: number;
+  currentSegmentId: number | null;
+  failedSegmentIds: number[];
+  fallbackCount: number;
+  cancelled: boolean;
+  message: string;
+  error?: string;
+}
+
+const INITIAL_NARRATOR_BATCH_STATE: NarratorBatchState = {
+  visible: false,
+  running: false,
+  completed: 0,
+  total: 0,
+  currentSegmentId: null,
+  failedSegmentIds: [],
+  fallbackCount: 0,
+  cancelled: false,
+  message: '',
+};
+
+function readAutoVoPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(AUTO_VO_PREF_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw === 'true' || raw === '1';
+  } catch {
+    return true;
+  }
+}
+
+function readMarketeamAutoVoDoneMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(MARKETEAM_AUTOVO_DONE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function markMarketeamAutoVoDone(packageKey: string, projectId: string): void {
+  try {
+    const current = readMarketeamAutoVoDoneMap();
+    current[packageKey] = projectId;
+    const keys = Object.keys(current);
+    if (keys.length > 60) {
+      for (const oldKey of keys.slice(0, keys.length - 60)) {
+        delete current[oldKey];
+      }
+    }
+    window.localStorage.setItem(MARKETEAM_AUTOVO_DONE_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function buildMarketeamPackageKey(item: MarketeamQueueItem): string {
+  const sig = hashNarrationText(`${item.title}|${item.script}|${item.cta}`);
+  return `${item.id || 'item'}::${sig}`;
+}
 
 type WorkspaceTab = 'projects' | 'studio' | 'timeline' | 'json';
 type WorkspaceLayoutPreset = 'default' | 'vertical';
@@ -374,7 +455,23 @@ export default function App() {
   const [narratorProgress, setNarratorProgress] = useState<string>('');
   const [narratorError, setNarratorError] = useState<string | null>(null);
   const [syncDurationToNarrator, setSyncDurationToNarrator] = useState<boolean>(false);
+  const [autoVoEnabled, setAutoVoEnabled] = useState<boolean>(() => readAutoVoPref());
+  const [narratorBatchState, setNarratorBatchState] = useState<NarratorBatchState>(
+    INITIAL_NARRATOR_BATCH_STATE
+  );
+  const narratorAbortRef = useRef<AbortController | null>(null);
   const narratorPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const videoFileRef = useRef<File | null>(videoFile);
+  videoFileRef.current = videoFile;
+
+  const handleAutoVoEnabledChange = useCallback((enabled: boolean) => {
+    setAutoVoEnabled(enabled);
+    try {
+      window.localStorage.setItem(AUTO_VO_PREF_STORAGE_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -390,6 +487,10 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      if (narratorAbortRef.current) {
+        narratorAbortRef.current.abort();
+        narratorAbortRef.current = null;
+      }
       if (narratorPreviewAudioRef.current) {
         narratorPreviewAudioRef.current.pause();
         narratorPreviewAudioRef.current = null;
@@ -794,10 +895,11 @@ export default function App() {
 
   const loadProjectMediaIntoState = useCallback(async (projectId: string) => {
     await waitForLegacyMigration();
-    const [restoredVideo, restoredBgm, restoredBrolls] = await Promise.all([
+    const [restoredVideo, restoredBgm, restoredBrolls, restoredNarrator] = await Promise.all([
       loadMediaFile(projectMainVideoKey(projectId)),
       loadMediaFile(projectBgmKey(projectId)),
       loadProjectBrollFiles(projectId),
+      loadProjectNarratorClipsFromDb(projectId),
     ]);
     if (activeProjectIdRef.current !== projectId) return;
 
@@ -822,6 +924,29 @@ export default function App() {
       });
       return next;
     });
+    setNarratorClips((prev) => {
+      Object.values(prev).forEach((clip) => {
+        try {
+          URL.revokeObjectURL(clip.url);
+        } catch {
+          // Ignore
+        }
+      });
+      const next: Record<number, NarratorClip> = {};
+      for (const rec of restoredNarrator) {
+        next[rec.segmentId] = {
+          segmentId: rec.segmentId,
+          blob: rec.blob,
+          url: URL.createObjectURL(rec.blob),
+          durationSec: rec.durationSec,
+          provider: rec.provider,
+          voiceId: rec.voiceId,
+          text: rec.text,
+          textHash: rec.textHash,
+        };
+      }
+      return next;
+    });
 
     // Ensure thumbnail exists for local video if missing
     if (restoredVideo) {
@@ -840,6 +965,28 @@ export default function App() {
   }, []);
 
   const resetInMemoryMedia = useCallback(() => {
+    if (narratorAbortRef.current) {
+      narratorAbortRef.current.abort();
+      narratorAbortRef.current = null;
+    }
+    if (narratorPreviewAudioRef.current) {
+      narratorPreviewAudioRef.current.pause();
+      narratorPreviewAudioRef.current = null;
+    }
+    setNarratorClips((prev) => {
+      Object.values(prev).forEach((clip) => {
+        try {
+          URL.revokeObjectURL(clip.url);
+        } catch {
+          // Ignore
+        }
+      });
+      return {};
+    });
+    setIsGeneratingNarrator(false);
+    setNarratorProgress('');
+    setNarratorError(null);
+    setNarratorBatchState(INITIAL_NARRATOR_BATCH_STATE);
     setBrollAssets((prev) => {
       Object.values(prev).forEach((asset) => URL.revokeObjectURL(asset.url));
       return {};
@@ -2962,7 +3109,18 @@ export default function App() {
     }));
   }, []);
 
+  const handleCancelNarratorBatch = useCallback(() => {
+    if (narratorAbortRef.current) {
+      narratorAbortRef.current.abort();
+      narratorAbortRef.current = null;
+    }
+  }, []);
+
   const handleClearNarrator = useCallback(() => {
+    if (narratorAbortRef.current) {
+      narratorAbortRef.current.abort();
+      narratorAbortRef.current = null;
+    }
     if (narratorPreviewAudioRef.current) {
       narratorPreviewAudioRef.current.pause();
       narratorPreviewAudioRef.current = null;
@@ -2977,8 +3135,11 @@ export default function App() {
       });
       return {};
     });
+    void deleteProjectNarratorClipsFromDb(activeProjectIdRef.current);
+    setIsGeneratingNarrator(false);
     setNarratorError(null);
     setNarratorProgress('');
+    setNarratorBatchState(INITIAL_NARRATOR_BATCH_STATE);
   }, []);
 
   const handlePreviewNarrator = useCallback(
@@ -3021,6 +3182,7 @@ export default function App() {
       setNarratorError(null);
       setNarratorProgress(`Membuat segmen #${segmentId}...`);
 
+      const targetProjectId = activeProjectIdRef.current;
       try {
         const clip = await synthesizeNarratorSegment(segmentId, spokenText, narratorVoiceId, {
           provider: narratorProvider,
@@ -3028,6 +3190,14 @@ export default function App() {
           pitchPercent: narratorPitchPercent,
           customVoiceId: narratorCustomVoiceId,
         });
+        if (activeProjectIdRef.current !== targetProjectId) {
+          try {
+            URL.revokeObjectURL(clip.url);
+          } catch {
+            // Ignore
+          }
+          return;
+        }
         setNarratorClips((prev) => {
           const old = prev[segmentId];
           if (old) {
@@ -3040,9 +3210,19 @@ export default function App() {
           return { ...prev, [segmentId]: clip };
         });
 
+        void saveNarratorClipToDb(targetProjectId, {
+          segmentId: clip.segmentId,
+          blob: clip.blob,
+          provider: clip.provider,
+          voiceId: clip.voiceId,
+          durationSec: clip.durationSec,
+          text: clip.text,
+          textHash: clip.textHash || hashNarrationText(clip.text),
+        });
+
         const shouldTightenDuration = !videoFile || (syncDurationToNarrator && !audioLock);
         if (shouldTightenDuration) {
-          const nextDur = Math.max(0.4, Number((clip.durationSec + 0.14).toFixed(2)));
+          const nextDur = Math.max(0.4, Number((clip.durationSec + 0.16).toFixed(2)));
           commitPlan((prev) => {
             const updated = prev.segments.map((item) =>
               item.segment_id === segmentId ? { ...item, duration: nextDur } : item
@@ -3091,98 +3271,254 @@ export default function App() {
     ]
   );
 
-  const handleGenerateNarratorAll = useCallback(async () => {
-    const currentPlan = planRef.current;
-    if (!currentPlan || currentPlan.segments.length === 0) return;
+  const runNarratorBatch = useCallback(
+    async (opts?: {
+      planSnapshot?: EditingPlan;
+      onlyMissing?: boolean;
+      targetSegmentIds?: number[];
+      isAutoMarketeam?: boolean;
+    }) => {
+      const targetProjectId = activeProjectIdRef.current;
+      const sourcePlan = opts?.planSnapshot ?? planRef.current;
+      if (!sourcePlan || sourcePlan.segments.length === 0) return;
 
-    const eligible = currentPlan.segments.filter((s) =>
-      Boolean((s.caption?.text || s.transcript_excerpt || '').trim())
-    );
-    if (eligible.length === 0) {
-      setNarratorError('Tidak ada teks caption yang bisa dibacakan.');
-      return;
-    }
-
-    setIsGeneratingNarrator(true);
-    setNarratorError(null);
-    const created: Record<number, NarratorClip> = {};
-
-    try {
-      for (let i = 0; i < eligible.length; i++) {
-        const seg = eligible[i];
-        const spokenText = (seg.caption?.text || seg.transcript_excerpt || '').trim();
-        setNarratorProgress(`${i + 1}/${eligible.length} · Segmen #${seg.segment_id}`);
-        const clip = await synthesizeNarratorSegment(seg.segment_id, spokenText, narratorVoiceId, {
-          provider: narratorProvider,
-          ratePercent: narratorRatePercent,
-          pitchPercent: narratorPitchPercent,
-          customVoiceId: narratorCustomVoiceId,
-        });
-        created[seg.segment_id] = clip;
-      }
-
-      setNarratorClips((prev) => {
-        Object.keys(created).forEach((key) => {
-          const old = prev[Number(key)];
-          if (old) {
-            try {
-              URL.revokeObjectURL(old.url);
-            } catch {
-              // Ignore
-            }
+      const targetIdSet = opts?.targetSegmentIds ? new Set(opts.targetSegmentIds) : null;
+      const eligible = sourcePlan.segments.filter((s) => {
+        const spoken = (s.caption?.text || s.transcript_excerpt || '').trim();
+        if (!spoken) return false;
+        if (targetIdSet && !targetIdSet.has(s.segment_id)) return false;
+        if (opts?.onlyMissing) {
+          const existing = narratorClipsRef.current[s.segment_id];
+          if (existing) {
+            const spokenHash = hashNarrationText(spoken);
+            const matchesText = existing.textHash
+              ? existing.textHash === spokenHash
+              : existing.text.trim() === spoken;
+            if (matchesText) return false;
           }
-        });
-        return { ...prev, ...created };
+        }
+        return true;
       });
 
-      const shouldTightenDuration = !videoFile || (syncDurationToNarrator && !audioLock);
-      if (shouldTightenDuration) {
-        commitPlan((prev) => {
-          const updated = prev.segments.map((seg) => {
-            const clip = created[seg.segment_id];
-            if (!clip) return seg;
-            return {
-              ...seg,
-              duration: Math.max(0.4, Number((clip.durationSec + 0.14).toFixed(2))),
-            };
-          });
-          const { segments: synced, totalDuration } = recalculateSegmentTimeline(updated);
-          return { ...prev, segments: synced, total_duration_sec: totalDuration };
-        }, true);
+      if (eligible.length === 0) {
+        if (!opts?.isAutoMarketeam) {
+          setNarratorError('Tidak ada segmen caption yang perlu dibuat ulang.');
+        }
+        return;
       }
 
-      const pLabel =
-        narratorProvider === 'edge'
-          ? 'Edge Neural'
-          : narratorProvider === 'elevenlabs'
-          ? 'ElevenLabs'
-          : 'Gemini';
-      setCloudBanner({
-        tone: 'success',
-        text: `Audio narator ${pLabel} selesai untuk ${eligible.length} segmen${
-          shouldTightenDuration ? ' & durasi dirapatkan' : ''
-        }.`,
-      });
-    } catch (err) {
-      setNarratorError(err instanceof Error ? err.message : 'Gagal membuat suara narator AI.');
-      if (Object.keys(created).length > 0) {
-        setNarratorClips((prev) => ({ ...prev, ...created }));
+      // Cancel any previous running batch before starting a new one
+      if (narratorAbortRef.current) {
+        narratorAbortRef.current.abort();
       }
-    } finally {
-      setIsGeneratingNarrator(false);
-      setNarratorProgress('');
-    }
-  }, [
-    audioLock,
-    commitPlan,
-    narratorCustomVoiceId,
-    narratorPitchPercent,
-    narratorProvider,
-    narratorRatePercent,
-    narratorVoiceId,
-    syncDurationToNarrator,
-    videoFile,
-  ]);
+      const controller = new AbortController();
+      narratorAbortRef.current = controller;
+
+      setIsGeneratingNarrator(true);
+      setNarratorError(null);
+      setNarratorProgress(`0/${eligible.length}`);
+      setNarratorBatchState({
+        visible: true,
+        running: true,
+        completed: 0,
+        total: eligible.length,
+        currentSegmentId: eligible[0]?.segment_id ?? null,
+        failedSegmentIds: [],
+        fallbackCount: 0,
+        cancelled: false,
+        message: `Membuat VO 0/${eligible.length}...`,
+      });
+
+      let completedCount = 0;
+      let fallbackCount = 0;
+      const failedSegmentIds: number[] = [];
+      let lastErrorMsg = '';
+      let wasCancelled = false;
+
+      const shouldTightenDuration =
+        !videoFileRef.current || (syncDurationToNarrator && !audioLock);
+
+      try {
+        for (let i = 0; i < eligible.length; i++) {
+          if (controller.signal.aborted || activeProjectIdRef.current !== targetProjectId) {
+            wasCancelled = true;
+            break;
+          }
+
+          const seg = eligible[i];
+          const spokenText = (seg.transcript_excerpt || seg.caption?.text || '').trim();
+          const stepLabel = `Membuat VO ${i + 1}/${eligible.length}...`;
+          setNarratorProgress(`${i + 1}/${eligible.length} · Segmen #${seg.segment_id}`);
+          setNarratorBatchState((prev) => ({
+            ...prev,
+            running: true,
+            completed: completedCount,
+            total: eligible.length,
+            currentSegmentId: seg.segment_id,
+            fallbackCount,
+            failedSegmentIds: [...failedSegmentIds],
+            message: stepLabel,
+          }));
+
+          try {
+            const result = await synthesizeNarratorSegmentResilient(
+              seg.segment_id,
+              spokenText,
+              narratorVoiceId,
+              {
+                provider: narratorProvider,
+                ratePercent: narratorRatePercent,
+                pitchPercent: narratorPitchPercent,
+                customVoiceId: narratorCustomVoiceId,
+                signal: controller.signal,
+                timeoutMs: 28000,
+              }
+            );
+
+            if (controller.signal.aborted || activeProjectIdRef.current !== targetProjectId) {
+              try {
+                URL.revokeObjectURL(result.clip.url);
+              } catch {
+                // Ignore
+              }
+              wasCancelled = true;
+              break;
+            }
+
+            const clip = result.clip;
+            if (result.usedFallback) {
+              fallbackCount += 1;
+            }
+            completedCount += 1;
+
+            // Update clip immediately so user can preview finished segments while rest generate
+            setNarratorClips((prev) => {
+              const old = prev[seg.segment_id];
+              if (old) {
+                try {
+                  URL.revokeObjectURL(old.url);
+                } catch {
+                  // Ignore
+                }
+              }
+              return { ...prev, [seg.segment_id]: clip };
+            });
+
+            // Persist permanently in local IndexedDB (never synced to Firestore)
+            void saveNarratorClipToDb(targetProjectId, {
+              segmentId: clip.segmentId,
+              blob: clip.blob,
+              provider: clip.provider,
+              voiceId: clip.voiceId,
+              durationSec: clip.durationSec,
+              text: clip.text,
+              textHash: clip.textHash || hashNarrationText(clip.text),
+            });
+
+            // Sync duration tightly ONLY in faceless/no-main-video mode (or when explicitly unlocked)
+            if (shouldTightenDuration && activeProjectIdRef.current === targetProjectId) {
+              const nextDur = Math.max(0.4, Number((clip.durationSec + 0.16).toFixed(2)));
+              commitPlan((prev) => {
+                const updated = prev.segments.map((item) =>
+                  item.segment_id === seg.segment_id ? { ...item, duration: nextDur } : item
+                );
+                const { segments: synced, totalDuration } = recalculateSegmentTimeline(updated);
+                return { ...prev, segments: synced, total_duration_sec: totalDuration };
+              }, false);
+            }
+          } catch (err) {
+            if (controller.signal.aborted) {
+              wasCancelled = true;
+              break;
+            }
+            failedSegmentIds.push(seg.segment_id);
+            lastErrorMsg = err instanceof Error ? err.message : 'Gagal membuat suara segmen.';
+          }
+        }
+      } finally {
+        if (narratorAbortRef.current === controller) {
+          narratorAbortRef.current = null;
+        }
+        if (activeProjectIdRef.current === targetProjectId) {
+          setIsGeneratingNarrator(false);
+          setNarratorProgress('');
+
+          const fallbackNote =
+            fallbackCount > 0 ? ` (${fallbackCount} pakai fallback Edge Neural)` : '';
+
+          if (wasCancelled) {
+            setNarratorBatchState({
+              visible: true,
+              running: false,
+              completed: completedCount,
+              total: eligible.length,
+              currentSegmentId: null,
+              failedSegmentIds,
+              fallbackCount,
+              cancelled: true,
+              message: `Pembuatan VO dibatalkan (${completedCount}/${eligible.length} siap).`,
+            });
+          } else if (failedSegmentIds.length > 0) {
+            const summary = `${completedCount}/${eligible.length} segmen siap, ${failedSegmentIds.length} gagal — klik Ulangi${fallbackNote}`;
+            setNarratorError(lastErrorMsg || summary);
+            setNarratorBatchState({
+              visible: true,
+              running: false,
+              completed: completedCount,
+              total: eligible.length,
+              currentSegmentId: null,
+              failedSegmentIds,
+              fallbackCount,
+              cancelled: false,
+              message: summary,
+              error: lastErrorMsg,
+            });
+          } else {
+            const summary = `VO siap untuk ${completedCount}/${eligible.length} segmen${
+              shouldTightenDuration ? ' & durasi tersinkron' : ''
+            }${fallbackNote}.`;
+            setNarratorBatchState({
+              visible: true,
+              running: false,
+              completed: completedCount,
+              total: eligible.length,
+              currentSegmentId: null,
+              failedSegmentIds: [],
+              fallbackCount,
+              cancelled: false,
+              message: summary,
+            });
+            setCloudBanner({
+              tone: 'success',
+              text: summary,
+            });
+          }
+        }
+      }
+    },
+    [
+      audioLock,
+      commitPlan,
+      narratorCustomVoiceId,
+      narratorPitchPercent,
+      narratorProvider,
+      narratorRatePercent,
+      narratorVoiceId,
+      syncDurationToNarrator,
+    ]
+  );
+
+  const handleGenerateNarratorAll = useCallback(async () => {
+    await runNarratorBatch({ onlyMissing: false });
+  }, [runNarratorBatch]);
+
+  const handleRetryFailedNarratorSegments = useCallback(async () => {
+    if (narratorBatchState.failedSegmentIds.length === 0) return;
+    await runNarratorBatch({
+      onlyMissing: false,
+      targetSegmentIds: narratorBatchState.failedSegmentIds,
+    });
+  }, [narratorBatchState.failedSegmentIds, runNarratorBatch]);
 
   const handleDownloadNarratorWav = useCallback(async () => {
     const currentPlan = planRef.current;
@@ -3672,14 +4008,35 @@ export default function App() {
       setErrorMsg(null);
       setActiveTab('timeline');
       handleRequestSeek(0, firstId ?? undefined);
-      setCloudBanner({
-        tone: 'success',
-        text: hadExistingPlan
-          ? 'Draft Timeline MARKETEAM dibuat. Tekan Undo (Ctrl+Z) untuk kembali ke rencana sebelumnya.'
-          : 'Draft Timeline MARKETEAM siap dipratinjau & diedit. Unggah footage kapan saja.',
-      });
+
+      // Idempotent non-blocking Auto-VO trigger for new MARKETEAM packages
+      const pkgKey = buildMarketeamPackageKey(item);
+      const doneMap = readMarketeamAutoVoDoneMap();
+      const alreadyTriggered = Boolean(doneMap[pkgKey]);
+
+      if (autoVoEnabled && !alreadyTriggered) {
+        markMarketeamAutoVoDone(pkgKey, activeProjectIdRef.current);
+        setCloudBanner({
+          tone: 'success',
+          text: 'Draft Timeline MARKETEAM dibuat. Membuat suara VO otomatis di latar belakang...',
+        });
+        window.setTimeout(() => {
+          void runNarratorBatch({
+            planSnapshot: draftPlan,
+            onlyMissing: true,
+            isAutoMarketeam: true,
+          });
+        }, 50);
+      } else {
+        setCloudBanner({
+          tone: 'success',
+          text: hadExistingPlan
+            ? 'Draft Timeline MARKETEAM dibuat. Tekan Undo (Ctrl+Z) untuk kembali ke rencana sebelumnya.'
+            : 'Draft Timeline MARKETEAM siap dipratinjau & diedit. Unggah footage kapan saja.',
+        });
+      }
     },
-    [commitPlan, handleRequestSeek, plan]
+    [autoVoEnabled, commitPlan, handleRequestSeek, plan, runNarratorBatch]
   );
 
   const handleApplyMarketeamQcRevision = useCallback(
@@ -4687,7 +5044,90 @@ export default function App() {
           onFillStudioForm={handleFillStudioFromMarketeam}
           onCreateInstantDraft={handleCreateDraftFromMarketeam}
           onDismiss={handleDismissMarketeam}
+          autoVoEnabled={autoVoEnabled}
+          onAutoVoEnabledChange={handleAutoVoEnabledChange}
+          narratorProvider={narratorProvider}
+          onNarratorProviderChange={handleNarratorProviderChange}
+          narratorVoiceId={narratorVoiceId}
+          onNarratorVoiceChange={handleNarratorVoiceChange}
+          narratorProviderStatus={narratorProviderStatus}
         />
+      )}
+
+      {/* Compact Non-Blocking Auto-VO / Batch TTS Progress Bar */}
+      {narratorBatchState.visible && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`mx-3 sm:mx-4 mt-2 px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+            narratorBatchState.failedSegmentIds.length > 0
+              ? 'border-[#B45309]/60 bg-[#1C1610] text-[#FDE68A]'
+              : narratorBatchState.running
+              ? 'border-[#EA580C]/50 bg-[#11161F] text-[#F8FAFC]'
+              : narratorBatchState.cancelled
+              ? 'border-[#334155] bg-[#11161F] text-[#CBD5E1]'
+              : 'border-[#166534]/60 bg-[#0D1A13] text-[#BBF7D0]'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {narratorBatchState.running ? (
+              <Loader2 className="w-3.5 h-3.5 text-[#EA580C] animate-spin shrink-0" />
+            ) : narratorBatchState.failedSegmentIds.length > 0 ? (
+              <AlertCircle className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
+            )}
+            <span className="font-medium truncate">
+              {narratorBatchState.message}
+              {narratorBatchState.running && narratorBatchState.fallbackCount > 0
+                ? ` · ${narratorBatchState.fallbackCount} fallback Edge`
+                : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {narratorBatchState.running ? (
+              <button
+                type="button"
+                onClick={handleCancelNarratorBatch}
+                className="px-2.5 py-1 rounded border border-[#334155] bg-[#0B0E14] hover:border-[#F87171] hover:text-[#FCA5A5] text-[11px] font-medium text-[#E2E8F0] transition-colors cursor-pointer"
+              >
+                Batal
+              </button>
+            ) : (
+              <>
+                {narratorBatchState.failedSegmentIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryFailedNarratorSegments()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#EA580C] hover:bg-[#F97316] text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Ulangi Gagal ({narratorBatchState.failedSegmentIds.length})
+                  </button>
+                )}
+                {narratorBatchState.cancelled && (
+                  <button
+                    type="button"
+                    onClick={() => void runNarratorBatch({ onlyMissing: true })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#EA580C] hover:bg-[#F97316] text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Lanjutkan
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setNarratorBatchState(INITIAL_NARRATOR_BATCH_STATE)}
+                  aria-label="Tutup status VO"
+                  className="p-1 rounded text-[#94A3B8] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Main Studio Workspace OR Full-Width Projects Gallery */}

@@ -1,6 +1,20 @@
 const DB_NAME = 'cutflow_media_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'media';
+const NARRATOR_STORE_NAME = 'narrator_clips';
+
+export interface StoredNarratorClipRecord {
+  key: string;
+  projectId: string;
+  segmentId: number;
+  blob: Blob;
+  provider: 'gemini' | 'edge' | 'elevenlabs';
+  voiceId: string;
+  durationSec: number;
+  text: string;
+  textHash: string;
+  updatedAt: number;
+}
 
 interface StoredMediaRecord {
   blob: Blob;
@@ -30,6 +44,10 @@ function openMediaDb(): Promise<IDBDatabase | null> {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME);
+        }
+        if (!db.objectStoreNames.contains(NARRATOR_STORE_NAME)) {
+          const narratorStore = db.createObjectStore(NARRATOR_STORE_NAME, { keyPath: 'key' });
+          narratorStore.createIndex('by_project', 'projectId', { unique: false });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -346,7 +364,11 @@ export async function copyProjectMediaFiles(
   return new Promise((resolve) => {
     let totalBytes = 0;
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const hasNarratorStore = db.objectStoreNames.contains(NARRATOR_STORE_NAME);
+      const tx = db.transaction(
+        hasNarratorStore ? [STORE_NAME, NARRATOR_STORE_NAME] : [STORE_NAME],
+        'readwrite'
+      );
       const store = tx.objectStore(STORE_NAME);
       const req = store.openCursor();
       req.onsuccess = () => {
@@ -363,6 +385,25 @@ export async function copyProjectMediaFiles(
         }
         cursor.continue();
       };
+      if (hasNarratorStore) {
+        const nStore = tx.objectStore(NARRATOR_STORE_NAME);
+        const idx = nStore.index('by_project');
+        const nReq = idx.openCursor(IDBKeyRange.only(sourceProjectId));
+        nReq.onsuccess = () => {
+          const cursor = nReq.result;
+          if (!cursor) return;
+          const rec = cursor.value as StoredNarratorClipRecord | undefined;
+          if (rec && rec.blob instanceof Blob) {
+            nStore.put({
+              ...rec,
+              key: narratorClipKey(targetProjectId, rec.segmentId),
+              projectId: targetProjectId,
+            });
+            totalBytes += rec.blob.size || 0;
+          }
+          cursor.continue();
+        };
+      }
       tx.oncomplete = () => {
         db.close();
         resolve(totalBytes);
@@ -384,7 +425,11 @@ export async function deleteProjectMediaFiles(projectId: string): Promise<void> 
   const prefix = projectKeyPrefix(projectId);
   return new Promise((resolve) => {
     try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const hasNarratorStore = db.objectStoreNames.contains(NARRATOR_STORE_NAME);
+      const tx = db.transaction(
+        hasNarratorStore ? [STORE_NAME, NARRATOR_STORE_NAME] : [STORE_NAME],
+        'readwrite'
+      );
       const store = tx.objectStore(STORE_NAME);
       const keysReq = store.getAllKeys();
       keysReq.onsuccess = () => {
@@ -395,6 +440,17 @@ export async function deleteProjectMediaFiles(projectId: string): Promise<void> 
           }
         }
       };
+      if (hasNarratorStore) {
+        const nStore = tx.objectStore(NARRATOR_STORE_NAME);
+        const idx = nStore.index('by_project');
+        const nReq = idx.openCursor(IDBKeyRange.only(projectId));
+        nReq.onsuccess = () => {
+          const cursor = nReq.result;
+          if (!cursor) return;
+          cursor.delete();
+          cursor.continue();
+        };
+      }
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -538,6 +594,209 @@ export async function migrateLegacyMediaToProject(projectId: string): Promise<nu
     } catch {
       db.close();
       resolve(0);
+    }
+  });
+}
+
+// ============================================================
+// Local-Only Persistent Narrator VO Clips (Never Synced to Cloud)
+// ============================================================
+
+export function narratorClipKey(projectId: string, segmentId: number): string {
+  return `${projectId}::${segmentId}`;
+}
+
+export async function saveNarratorClipToDb(
+  projectId: string,
+  clip: Omit<StoredNarratorClipRecord, 'key' | 'projectId' | 'updatedAt'>
+): Promise<boolean> {
+  if (!projectId) return false;
+  const db = await openMediaDb();
+  if (!db) return false;
+  if (!db.objectStoreNames.contains(NARRATOR_STORE_NAME)) {
+    db.close();
+    return false;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(NARRATOR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(NARRATOR_STORE_NAME);
+      const record: StoredNarratorClipRecord = {
+        key: narratorClipKey(projectId, clip.segmentId),
+        projectId,
+        segmentId: clip.segmentId,
+        blob: clip.blob,
+        provider: clip.provider,
+        voiceId: clip.voiceId,
+        durationSec: clip.durationSec,
+        text: clip.text,
+        textHash: clip.textHash,
+        updatedAt: Date.now(),
+      };
+      store.put(record);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadProjectNarratorClipsFromDb(
+  projectId: string
+): Promise<StoredNarratorClipRecord[]> {
+  if (!projectId) return [];
+  const db = await openMediaDb();
+  if (!db) return [];
+  if (!db.objectStoreNames.contains(NARRATOR_STORE_NAME)) {
+    db.close();
+    return [];
+  }
+  return new Promise((resolve) => {
+    const out: StoredNarratorClipRecord[] = [];
+    try {
+      const tx = db.transaction(NARRATOR_STORE_NAME, 'readonly');
+      const store = tx.objectStore(NARRATOR_STORE_NAME);
+      const idx = store.index('by_project');
+      const req = idx.openCursor(IDBKeyRange.only(projectId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          db.close();
+          resolve(out);
+          return;
+        }
+        const rec = cursor.value as StoredNarratorClipRecord | undefined;
+        if (rec && rec.blob instanceof Blob && Number.isFinite(rec.segmentId)) {
+          out.push(rec);
+        }
+        cursor.continue();
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(out);
+      };
+    } catch {
+      db.close();
+      resolve(out);
+    }
+  });
+}
+
+export async function deleteNarratorClipFromDb(
+  projectId: string,
+  segmentId: number
+): Promise<void> {
+  if (!projectId) return;
+  const db = await openMediaDb();
+  if (!db) return;
+  if (!db.objectStoreNames.contains(NARRATOR_STORE_NAME)) {
+    db.close();
+    return;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(NARRATOR_STORE_NAME, 'readwrite');
+      tx.objectStore(NARRATOR_STORE_NAME).delete(narratorClipKey(projectId, segmentId));
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function deleteProjectNarratorClipsFromDb(projectId: string): Promise<void> {
+  if (!projectId) return;
+  const db = await openMediaDb();
+  if (!db) return;
+  if (!db.objectStoreNames.contains(NARRATOR_STORE_NAME)) {
+    db.close();
+    return;
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(NARRATOR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(NARRATOR_STORE_NAME);
+      const idx = store.index('by_project');
+      const req = idx.openCursor(IDBKeyRange.only(projectId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function pruneOrphanNarratorClipsFromDb(
+  projectId: string,
+  validSegmentIds: number[]
+): Promise<void> {
+  if (!projectId) return;
+  const db = await openMediaDb();
+  if (!db) return;
+  if (!db.objectStoreNames.contains(NARRATOR_STORE_NAME)) {
+    db.close();
+    return;
+  }
+  const validSet = new Set(validSegmentIds);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(NARRATOR_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(NARRATOR_STORE_NAME);
+      const idx = store.index('by_project');
+      const req = idx.openCursor(IDBKeyRange.only(projectId));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const rec = cursor.value as StoredNarratorClipRecord | undefined;
+        if (rec && !validSet.has(rec.segmentId)) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
     }
   });
 }

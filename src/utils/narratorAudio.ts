@@ -215,6 +215,7 @@ export interface NarratorClip {
   provider: NarratorProviderId;
   voiceId: string;
   text: string;
+  textHash?: string;
 }
 
 export interface SynthesizeNarratorOptions {
@@ -222,6 +223,42 @@ export interface SynthesizeNarratorOptions {
   ratePercent?: number;
   pitchPercent?: number;
   customVoiceId?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface ResilientSynthesizeResult {
+  clip: NarratorClip;
+  usedFallback: boolean;
+  fallbackFromProvider?: NarratorProviderId;
+  retried: boolean;
+}
+
+const FEMALE_VOICE_IDS = new Set([
+  'nadia',
+  'siti',
+  'laras',
+  'el_rachel',
+  'el_sarah',
+  'el_aria',
+  'edge_gadis',
+]);
+
+export function resolveEdgeFallbackVoice(voiceId?: string): EdgeNarratorVoiceId {
+  if (voiceId && FEMALE_VOICE_IDS.has(voiceId)) {
+    return 'edge_gadis';
+  }
+  return 'edge_ardi';
+}
+
+export function hashNarrationText(text: string): string {
+  const normalized = text.trim().replace(/\s+/g, ' ');
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 export const CAPTION_TEXT_CASE_OPTIONS: Array<{ value: CaptionTextCase; label: string }> = [
@@ -427,6 +464,41 @@ async function trimSilenceToWavBlob(
   }
 }
 
+class TtsRequestError extends Error {
+  status?: number;
+  retryable: boolean;
+
+  constructor(message: string, status?: number, retryable = false) {
+    super(message);
+    this.name = 'TtsRequestError';
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+function isUserAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError' && signal?.aborted);
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Dibatalkan', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Dibatalkan', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function synthesizeNarratorSegment(
   segmentId: number,
   text: string,
@@ -437,21 +509,55 @@ export async function synthesizeNarratorSegment(
   if (!cleanText) {
     throw new Error('Teks caption segmen ini masih kosong.');
   }
+  if (options?.signal?.aborted) {
+    throw new DOMException('Dibatalkan', 'AbortError');
+  }
 
   const provider: NarratorProviderId = options?.provider || DEFAULT_NARRATOR_PROVIDER_ID;
+  const timeoutMs = Math.max(5000, options?.timeoutMs ?? 28000);
 
-  const res = await fetch('/api/tts-narrator', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text: cleanText,
-      provider,
-      voiceId,
-      ratePercent: options?.ratePercent,
-      pitchPercent: options?.pitchPercent,
-      customVoiceId: options?.customVoiceId?.trim() || undefined,
-    }),
-  });
+  const attemptController = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => attemptController.abort();
+  options?.signal?.addEventListener('abort', onParentAbort, { once: true });
+  const timeoutHandle = window.setTimeout(() => {
+    timedOut = true;
+    attemptController.abort();
+  }, timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch('/api/tts-narrator', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: attemptController.signal,
+      body: JSON.stringify({
+        text: cleanText,
+        provider,
+        voiceId,
+        ratePercent: options?.ratePercent,
+        pitchPercent: options?.pitchPercent,
+        customVoiceId: options?.customVoiceId?.trim() || undefined,
+      }),
+    });
+  } catch (err) {
+    window.clearTimeout(timeoutHandle);
+    options?.signal?.removeEventListener('abort', onParentAbort);
+    if (options?.signal?.aborted) {
+      throw new DOMException('Dibatalkan', 'AbortError');
+    }
+    if (timedOut) {
+      throw new TtsRequestError('Koneksi TTS timeout. Silakan coba lagi.', 408, true);
+    }
+    throw new TtsRequestError(
+      err instanceof Error ? err.message : 'Gagal menghubungi server TTS.',
+      undefined,
+      true
+    );
+  }
+
+  window.clearTimeout(timeoutHandle);
+  options?.signal?.removeEventListener('abort', onParentAbort);
 
   const data = (await res.json().catch(() => ({}))) as {
     audioBase64?: string;
@@ -463,7 +569,8 @@ export async function synthesizeNarratorSegment(
   };
 
   if (!res.ok || !data.audioBase64) {
-    throw new Error(data.error || 'Gagal membuat suara narator AI.');
+    const isRetryable = res.status === 429 || res.status === 408 || res.status >= 500;
+    throw new TtsRequestError(data.error || 'Gagal membuat suara narator AI.', res.status, isRetryable);
   }
 
   const bytes = base64ToUint8Array(data.audioBase64);
@@ -487,7 +594,77 @@ export async function synthesizeNarratorSegment(
     provider: data.provider || provider,
     voiceId: data.voiceId || voiceId,
     text: cleanText,
+    textHash: hashNarrationText(cleanText),
   };
+}
+
+/**
+ * Resilient TTS synthesizer for batch & auto-VO:
+ * - Retries 1x after a short delay on transient errors (429 / 408 / 5xx / timeout / network).
+ * - Automatically falls back to free Indonesian Edge Neural TTS (matching voice gender)
+ *   if a non-edge primary provider still fails.
+ */
+export async function synthesizeNarratorSegmentResilient(
+  segmentId: number,
+  text: string,
+  voiceId: string,
+  options?: SynthesizeNarratorOptions
+): Promise<ResilientSynthesizeResult> {
+  const primaryProvider: NarratorProviderId = options?.provider || DEFAULT_NARRATOR_PROVIDER_ID;
+  let retried = false;
+  let primaryError: unknown = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Dibatalkan', 'AbortError');
+    }
+    try {
+      const clip = await synthesizeNarratorSegment(segmentId, text, voiceId, options);
+      return { clip, usedFallback: false, retried };
+    } catch (err) {
+      if (isUserAbortError(err, options?.signal)) {
+        throw err;
+      }
+      primaryError = err;
+      const shouldRetry = attempt === 0 && (!(err instanceof TtsRequestError) || err.retryable);
+      if (shouldRetry) {
+        retried = true;
+        await abortableSleep(850, options?.signal);
+        continue;
+      }
+      break;
+    }
+  }
+
+  // Automatic fallback to Edge Neural Indonesia if primary provider wasn't already Edge
+  if (primaryProvider !== 'edge' && !options?.signal?.aborted) {
+    const fallbackVoice = resolveEdgeFallbackVoice(voiceId);
+    try {
+      const clip = await synthesizeNarratorSegment(segmentId, text, fallbackVoice, {
+        provider: 'edge',
+        ratePercent: options?.ratePercent,
+        pitchPercent: options?.pitchPercent,
+        signal: options?.signal,
+        timeoutMs: options?.timeoutMs,
+      });
+      return {
+        clip,
+        usedFallback: true,
+        fallbackFromProvider: primaryProvider,
+        retried,
+      };
+    } catch (fallbackErr) {
+      if (isUserAbortError(fallbackErr, options?.signal)) {
+        throw fallbackErr;
+      }
+      // Throw the more informative combined error message
+      const msgPrimary = primaryError instanceof Error ? primaryError.message : 'gagal';
+      const msgFallback = fallbackErr instanceof Error ? fallbackErr.message : 'gagal';
+      throw new Error(`${msgPrimary} (Fallback Edge juga gagal: ${msgFallback})`);
+    }
+  }
+
+  throw primaryError instanceof Error ? primaryError : new Error('Gagal membuat suara narator AI.');
 }
 
 export function isNarratorSpeakingAtTime(

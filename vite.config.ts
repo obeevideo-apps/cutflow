@@ -15,6 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
+          lang: 'id',
           name: 'CutFlow Studio — AI Video Editor',
           short_name: 'CutFlow',
           description:

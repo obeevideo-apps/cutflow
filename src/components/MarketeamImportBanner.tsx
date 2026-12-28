@@ -6,10 +6,18 @@ import {
   Copy,
   FileText,
   Sparkles,
+  Volume2,
   Wand2,
   X,
 } from 'lucide-react';
 import type { MarketeamQueueItem } from '../lib/marketeamBridge';
+import {
+  getVoicesForProvider,
+  NARRATOR_PROVIDERS,
+  type NarratorProviderId,
+  type NarratorProviderStatusMap,
+  type NarratorVoiceId,
+} from '../utils/narratorAudio';
 
 interface MarketeamImportBannerProps {
   items: MarketeamQueueItem[];
@@ -19,6 +27,13 @@ interface MarketeamImportBannerProps {
   onFillStudioForm: (item: MarketeamQueueItem) => void;
   onCreateInstantDraft: (item: MarketeamQueueItem) => void;
   onDismiss: () => void;
+  autoVoEnabled?: boolean;
+  onAutoVoEnabledChange?: (enabled: boolean) => void;
+  narratorProvider?: NarratorProviderId;
+  onNarratorProviderChange?: (provider: NarratorProviderId) => void;
+  narratorVoiceId?: NarratorVoiceId;
+  onNarratorVoiceChange?: (voiceId: NarratorVoiceId) => void;
+  narratorProviderStatus?: NarratorProviderStatusMap | null;
 }
 
 export function MarketeamImportBanner({
@@ -29,7 +44,15 @@ export function MarketeamImportBanner({
   onFillStudioForm,
   onCreateInstantDraft,
   onDismiss,
+  autoVoEnabled = true,
+  onAutoVoEnabledChange,
+  narratorProvider = 'gemini',
+  onNarratorProviderChange,
+  narratorVoiceId,
+  onNarratorVoiceChange,
+  narratorProviderStatus,
 }: MarketeamImportBannerProps) {
+  const voiceOptions = getVoicesForProvider(narratorProvider);
   const [minimized, setMinimized] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
@@ -243,6 +266,68 @@ export function MarketeamImportBanner({
               )}
             </div>
           </div>
+
+          {/* Compact Auto-VO Bar */}
+          {onAutoVoEnabledChange && (
+            <div className="pt-2 border-t border-[#1F2735] flex flex-wrap items-center gap-x-3 gap-y-2">
+              <label className="inline-flex items-center gap-2 text-xs text-[#E2E8F0] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoVoEnabled}
+                  onChange={(e) => onAutoVoEnabledChange(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[#EA580C] cursor-pointer"
+                />
+                <Volume2 className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <span className="font-medium">Buat suara VO otomatis</span>
+              </label>
+
+              {autoVoEnabled && onNarratorProviderChange && onNarratorVoiceChange && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[#94A3B8]">Provider</span>
+                    <select
+                      aria-label="Pilih provider suara VO otomatis"
+                      value={narratorProvider}
+                      onChange={(e) => onNarratorProviderChange(e.target.value as NarratorProviderId)}
+                      className="h-7 px-2 rounded border border-[#242E3F] bg-[#0B0E14] text-[11px] text-white focus:outline-none focus:border-[#EA580C] cursor-pointer"
+                    >
+                      {NARRATOR_PROVIDERS.map((p) => {
+                        const isReady =
+                          p.id === 'edge'
+                            ? narratorProviderStatus?.edge !== false
+                            : Boolean(narratorProviderStatus?.[p.id]);
+                        const statusNote =
+                          narratorProviderStatus && !isReady ? ' (belum aktif)' : '';
+                        const displayLabel =
+                          p.id === 'edge' ? 'Edge Neural ID' : p.id === 'elevenlabs' ? 'ElevenLabs' : 'Gemini';
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {displayLabel}{statusNote}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[#94A3B8]">Suara</span>
+                    <select
+                      aria-label="Pilih karakter suara VO otomatis"
+                      value={narratorVoiceId || voiceOptions[0]?.id || ''}
+                      onChange={(e) => onNarratorVoiceChange(e.target.value as NarratorVoiceId)}
+                      className="h-7 px-2 rounded border border-[#242E3F] bg-[#0B0E14] text-[11px] text-white focus:outline-none focus:border-[#EA580C] cursor-pointer max-w-[200px]"
+                    >
+                      {voiceOptions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </section>

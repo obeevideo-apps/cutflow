@@ -31,14 +31,18 @@ export interface MarketeamStudioFields {
   durationSec: number;
 }
 
+const CAPTION_SEPARATOR_PATTERN = /^\s*[-–—=]{2,}\s*caption\b/i;
+
 const STANDALONE_HEADER_PATTERN =
-  /^\s*(?:\[\s*)?(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|call\s+to\s+action|visual(?:\s+direction|\s+cue|\s+note)?|hero\s+headline|subheadline|sub\s+headline|headline|opening|closing|outro|intro|narasi|vo|voice\s*over|script|teks\s+layar|caption|scene(?:\s*\d+)?|adegan(?:\s*\d+)?)(?:\s*[-–—:]\s*|\s*\]\s*:?\s*)?$/i;
+  /^\s*(?:\[\s*(?:script\s*:\s*)?(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|call\s+to\s+action|visual(?:\s*\/\s*shot|\s+direction|\s+cue|\s+note)?|arahan\s+visual|b-?roll|hero\s+headline|subheadline|sub\s+headline|headline|opening|closing|outro|intro|narasi|vo|voice\s*over|script|teks\s+layar|caption|scene(?:\s*\d+)?|adegan(?:\s*\d+)?)(?:\s*(?:[-–—:|•·]|[\d:.,]+).*)?\s*\]\s*:?\s*|(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|call\s+to\s+action|visual(?:\s*\/\s*shot|\s+direction|\s+cue|\s+note)?|arahan\s+visual|b-?roll|hero\s+headline|subheadline|sub\s+headline|headline|opening|closing|outro|intro|narasi|vo|voice\s*over|script|teks\s+layar|caption|scene(?:\s*\d+)?|adegan(?:\s*\d+)?)(?:\s*[-–—:]\s*[\d:–—\-\s]+)?\s*[:\-–—]?\s*)$/i;
 
 const INLINE_VISUAL_LINE_PATTERN =
-  /^\s*(?:\[\s*)?(?:visual(?:\s+direction|\s+cue|\s+note)?|arahan\s+visual|b-?roll)\s*[:\-–—]\s*(.+)$/i;
+  /^\s*(?:\[\s*)?(?:visual(?:\s*\/\s*shot|\s+direction|\s+cue|\s+note)?|arahan\s+visual|b-?roll|shot(?:\s*list)?)\s*(?:\]\s*)?[:\-–—]\s*(.+)$/i;
 
 const INLINE_SECTION_PREFIX_PATTERN =
-  /^\s*(?:\[\s*(?:script\s*:\s*)?(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|opening|closing|outro|intro|scene(?:\s*\d+)?)\s*\]\s*[:\-–—]?\s*|(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|hero\s+headline|subheadline|opening|closing|outro|intro|narasi|vo|voice\s*over)\s*[:\-–—]\s*)/i;
+  /^\s*(?:(?:\[\s*(?:script\s*:\s*)?[^\]]{1,60}\]\s*[:\-–—]?\s*)+|(?:hook|body(?:\s*\d+)?|isi(?:\s*\d+)?|cta|call\s+to\s+action|hero\s+headline|subheadline|opening|closing|outro|intro|narasi|vo|voice\s*over|teks\s+layar|caption)(?:\s*\([^)]*\))?\s*[:\-–—]\s*)+/i;
+
+const TITLE_INTERNAL_PREFIX_PATTERN = /^\s*#\d+\s*\[[^\]]*\]\s*[·•\-–—:|]?\s*/;
 
 const STOP_WORDS_ID = new Set([
   'yang',
@@ -117,6 +121,32 @@ function sanitizeText(raw: unknown, maxLen: number, preserveNewlines = false): s
 }
 
 /**
+ * Strips light inline markdown (**bold**, __bold__, *italic*, _italic_, `code`)
+ * so TTS never spells markdown symbols out loud.
+ */
+export function stripLightMarkdown(input: string): string {
+  if (!input) return '';
+  return input
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|\s)\*([^*\s][^*]*?)\*(?=$|\s|[.,!?;:)"”])/g, '$1$2')
+    .replace(/(^|\s)_([^_\s][^_]*?)_(?=$|\s|[.,!?;:)"”])/g, '$1$2')
+    .replace(/\*{2,}|`+/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+export function cleanMarketeamTitle(rawTitle: string): string {
+  if (!rawTitle) return '';
+  let cleaned = stripLightMarkdown(rawTitle.replace(/\s+/g, ' ').trim());
+  cleaned = cleaned.replace(TITLE_INTERNAL_PREFIX_PATTERN, '').trim();
+  // Handle repeated bracket prefixes if any remain, e.g. "[REELS] Judul"
+  cleaned = cleaned.replace(/^\[\s*(?:reels|tiktok|shorts|ig|instagram|video|script)[^\]]*\]\s*[·•\-–—:|]?\s*/i, '').trim();
+  return cleaned;
+}
+
+/**
  * Validates and normalizes hex brand color to uppercase #RRGGBB format.
  * Returns empty string if invalid.
  */
@@ -145,17 +175,22 @@ function normalizeQueueItem(raw: unknown, index: number): MarketeamQueueItem | n
     obj.brand ?? obj.brandName ?? obj.brand_name ?? obj.client ?? '',
     100
   );
-  const title = sanitizeText(
+  const rawTitleText = sanitizeText(
     obj.title ?? obj.headline ?? obj.topic ?? obj.hook ?? '',
     200
   );
+  const title = cleanMarketeamTitle(rawTitleText);
   const script = sanitizeText(
     obj.script ?? obj.copy ?? obj.caption ?? obj.narration ?? obj.body ?? '',
     15000,
     true
   );
-  const tagline = sanitizeText(obj.tagline ?? obj.subheadline ?? obj.subtitle ?? '', 240);
-  const cta = sanitizeText(obj.cta ?? obj.callToAction ?? obj.call_to_action ?? '', 240);
+  const tagline = stripLightMarkdown(
+    sanitizeText(obj.tagline ?? obj.subheadline ?? obj.subtitle ?? '', 240)
+  );
+  const cta = stripLightMarkdown(
+    sanitizeText(obj.cta ?? obj.callToAction ?? obj.call_to_action ?? '', 240)
+  );
   const channel = sanitizeText(obj.channel ?? obj.platform ?? '', 80);
   const contentType = sanitizeText(
     obj.contentType ?? obj.content_type ?? obj.format ?? obj.type ?? '',
@@ -170,10 +205,20 @@ function normalizeQueueItem(raw: unknown, index: number): MarketeamQueueItem | n
   if (!brand && !title && !script) return null;
 
   const rawId = sanitizeText(obj.id ?? obj.itemId ?? obj.item_id ?? '', 80);
+  const fallbackTitle = script
+    ? cleanMarketeamTitle(
+        script
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l && !STANDALONE_HEADER_PATTERN.test(l) && !CAPTION_SEPARATOR_PATTERN.test(l)) ||
+          script.split('\n')[0]
+      ).slice(0, 72)
+    : 'Konten MARKETEAM';
+
   return {
     id: rawId || `marketeam-${index + 1}`,
     brand,
-    title: title || (script ? script.split('\n')[0].slice(0, 72) : 'Konten MARKETEAM'),
+    title: title || fallbackTitle || 'Konten MARKETEAM',
     script,
     tagline,
     cta,
@@ -409,8 +454,10 @@ export function extractCleanScriptAndVisualNotes(
   let openingSentence = '';
 
   const pushUniqueSentence = (candidate: string) => {
-    const clean = candidate.replace(/\s+/g, ' ').trim();
+    const clean = stripLightMarkdown(candidate.replace(/\s+/g, ' ').trim());
     if (!clean) return;
+    // Skip hashtag-only lines if any slipped in
+    if (/^(?:#\S+\s*)+$/.test(clean)) return;
     // Drop consecutive duplicate or near-duplicate sentences
     const prev = spokenLines[spokenLines.length - 1];
     if (prev && isNearDuplicateText(prev, clean)) return;
@@ -428,26 +475,55 @@ export function extractCleanScriptAndVisualNotes(
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
+    // Truncate everything below `--- CAPTION` (including social hashtags & metadata)
+    if (CAPTION_SEPARATOR_PATTERN.test(trimmed)) {
+      break;
+    }
+
     // Ignore decorative separator lines
     if (/^[-–—=_*•·]{2,}$/.test(trimmed)) continue;
 
-    // Capture inline visual direction lines separately instead of putting them in captions
-    const visualMatch = trimmed.match(INLINE_VISUAL_LINE_PATTERN);
+    // Drop markdown heading prefix (#, ##, ###) before matching labels
+    const unheaded = trimmed.replace(/^#{1,6}\s+/, '').trim();
+
+    // Capture inline visual direction lines separately instead of putting them in captions/VO
+    const visualMatch = unheaded.match(INLINE_VISUAL_LINE_PATTERN);
     if (visualMatch) {
-      const note = visualMatch[1].trim();
+      const note = stripLightMarkdown(visualMatch[1].trim());
       if (note) visualNotes.push(note);
       continue;
     }
 
-    // Drop standalone 1–2 word section labels (HOOK:, BODY:, CTA:, VISUAL DIRECTION:, etc.)
-    if (STANDALONE_HEADER_PATTERN.test(trimmed)) {
+    // Drop standalone section headers (including bracketed time tags like [HOOK — 0:00–0:03])
+    if (STANDALONE_HEADER_PATTERN.test(unheaded)) {
       continue;
     }
 
-    // Strip inline prefixes like "[Script: HOOK] " or "HOOK: " while preserving the actual sentence
-    let sentence = trimmed.replace(INLINE_SECTION_PREFIX_PATTERN, '').trim();
-    // Strip any leftover bracketed script marker prefix at start
-    sentence = sentence.replace(/^\[\s*Script\s*:[^\]]*\]\s*/i, '').trim();
+    // Skip bracket-only structural tags such as [ISI 1 - 0:03–0:10] or [OUTRO 00:25]
+    if (/^\[\s*[^\]]{1,60}\s*\]\s*:?\s*$/.test(unheaded)) {
+      continue;
+    }
+
+    // Strip inline prefixes like "[HOOK — 0:00–0:03] ", "Teks Layar: ", "Narasi: ", "VO: ", "CTA: "
+    let sentence = unheaded
+      .replace(/^[-*•]\s+/, '')
+      .replace(INLINE_SECTION_PREFIX_PATTERN, '')
+      .trim();
+
+    // Re-check if the remaining line after stripping prefix became a visual note (e.g. "[ISI 1] Visual: ...")
+    const nestedVisual = sentence.match(INLINE_VISUAL_LINE_PATTERN);
+    if (nestedVisual) {
+      const note = stripLightMarkdown(nestedVisual[1].trim());
+      if (note) visualNotes.push(note);
+      continue;
+    }
+
+    // Strip inline parenthetical/bracketed cues containing "visual" or timecodes
+    sentence = sentence
+      .replace(/\[\s*[^\]]*(?:\d{1,2}:\d{2}|visual|shot|b-?roll|sfx)[^\]]*\]/gi, '')
+      .trim();
+    // Strip markdown formatting before quotes/splitting
+    sentence = stripLightMarkdown(sentence);
     // Strip surrounding quotes if whole line is wrapped in quotes
     if (/^["“].*["”]$/.test(sentence) && sentence.length > 2) {
       sentence = sentence.slice(1, -1).trim();
@@ -464,7 +540,7 @@ export function extractCleanScriptAndVisualNotes(
     }
   }
 
-  const cleanCta = (cta || '').trim();
+  const cleanCta = stripLightMarkdown((cta || '').replace(INLINE_SECTION_PREFIX_PATTERN, '').trim());
   if (cleanCta) {
     const joinedNorm = normalizeForDedupe(spokenLines.join(' '));
     const ctaNorm = normalizeForDedupe(cleanCta);
