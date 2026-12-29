@@ -78,6 +78,7 @@ import {
   applyCaptionTextCase,
   findActiveNarratorAtTime,
   isNarratorSpeakingAtTime,
+  MASTER_NARRATOR_SEGMENT_ID,
   NARRATOR_DUCK_FACTOR,
   type NarratorClip,
 } from '../utils/narratorAudio';
@@ -85,6 +86,7 @@ import {
   buildTimedSubCaptionChunks,
   getActiveSubCaptionChunk,
 } from '../utils/captionChunks';
+import { getActiveMasterCaptionChunkAtTime } from '../utils/wordTimingAlign';
 
 const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
 
@@ -315,9 +317,14 @@ export function PreviewMonitor({
   const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
   const liveCapSegIdRef = useRef<number | null>(null);
   const liveCapChunkIdxRef = useRef<number>(0);
+  const liveMasterCapKeyRef = useRef<string>('');
   const liveBrollSegIdRef = useRef<number | null>(null);
   const [liveCaptionSegId, setLiveCaptionSegId] = useState<number | null>(null);
   const [liveCaptionChunkIdx, setLiveCaptionChunkIdx] = useState<number>(0);
+  const [liveMasterCaption, setLiveMasterCaption] = useState<{
+    key: string;
+    words: string[];
+  } | null>(null);
   const [liveBrollSegId, setLiveBrollSegId] = useState<number | null>(null);
   const activeFootageClipIdRef = useRef<number | null>(null);
   const triggeredSfxSegIdsRef = useRef<Set<number>>(new Set());
@@ -579,6 +586,26 @@ export function PreviewMonitor({
       liveCapSegIdRef.current = nextCapId;
       setLiveCaptionSegId(nextCapId);
     }
+    const masterVoClip = narratorClipsRef.current?.[MASTER_NARRATOR_SEGMENT_ID];
+    const masterCapChunk =
+      masterVoClip?.wordTimings && masterVoClip.wordTimings.length > 0
+        ? getActiveMasterCaptionChunkAtTime(masterVoClip.wordTimings, t)
+        : null;
+    if (masterVoClip?.wordTimings && masterVoClip.wordTimings.length > 0) {
+      const nextKey = masterCapChunk
+        ? `m-${masterCapChunk.chunkIndex}-${masterCapChunk.text}`
+        : '';
+      if (nextKey !== liveMasterCapKeyRef.current) {
+        liveMasterCapKeyRef.current = nextKey;
+        setLiveMasterCaption(
+          masterCapChunk ? { key: nextKey, words: masterCapChunk.words } : null
+        );
+      }
+    } else if (liveMasterCapKeyRef.current !== '') {
+      liveMasterCapKeyRef.current = '';
+      setLiveMasterCaption(null);
+    }
+
     let nextChunkIdx = 0;
     if (capMatch) {
       const capText = applyCaptionTextCase(
@@ -603,7 +630,7 @@ export function PreviewMonitor({
     const brollSeg = brollMatch?.seg ?? null;
     const brollRange = brollMatch?.range ?? null;
     const brollActiveNow = Boolean(vis.broll && showBrollPreviewRef.current && brollSeg);
-    const captionActiveNow = Boolean(vis.caption && capMatch);
+    const captionActiveNow = Boolean(vis.caption && (masterCapChunk || capMatch));
 
     const isOverlayMode = Boolean(brollActiveNow && brollSeg?.b_roll.overlay?.mode === 'overlay');
     const attached = brollSeg ? brollAssetsRef.current[brollSeg.segment_id] : undefined;
@@ -1537,7 +1564,7 @@ export function PreviewMonitor({
       tv.motion
     );
     applyVisualTimingsToDom(t);
-  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets, footageMediaAssets, tv]);
+  }, [plan, totalDuration, isPlaying, showBrollPreview, aspectMode, brollAssets, footageMediaAssets, narratorClips, tv]);
 
   const handleStepSegment = (direction: -1 | 1) => {
     if (!plan || plan.segments.length === 0) return;
@@ -1779,7 +1806,7 @@ export function PreviewMonitor({
   const displayCaptionSeg =
     (liveCaptionSegId !== null
       ? plan?.segments.find((s) => s.segment_id === liveCaptionSegId)
-      : null) ?? activeSegment;
+      : null) ?? activeSegment ?? plan?.segments[0] ?? null;
   const activePreset = STYLE_PRESETS.find((p) => p.id === plan?.selected_style);
   const highlightColor = plan?.style_profile?.highlight_color || activePreset?.accentHex || '#FACC15';
   const primaryColor = plan?.style_profile?.primary_color || '#FFFFFF';
@@ -1830,9 +1857,12 @@ export function PreviewMonitor({
   const cssColorFilter = buildCssFilterString(plan?.color_filter);
 
   const renderStyledCaption = (seg: EditSegment) => {
-    const casedText = applyCaptionTextCase(seg.caption?.text || '', seg.caption?.text_case);
+    const hasMasterWordTimings = Boolean(
+      narratorClips?.[MASTER_NARRATOR_SEGMENT_ID]?.wordTimings?.length
+    );
     const hasExplicitCase = Boolean(seg.caption?.text_case);
     const segDuration = Math.max(0.4, seg.duration || seg.end_time - seg.start_time || 1);
+    const casedText = applyCaptionTextCase(seg.caption?.text || '', seg.caption?.text_case);
     const timedChunks = buildTimedSubCaptionChunks(casedText, segDuration);
     const isLiveSeg = liveCaptionSegId === seg.segment_id;
     const chunkIdx =
@@ -1840,9 +1870,17 @@ export function PreviewMonitor({
         ? liveCaptionChunkIdx
         : 0;
     const words =
-      timedChunks.length > 0
+      hasMasterWordTimings && liveMasterCaption && liveMasterCaption.words.length > 0
+        ? liveMasterCaption.words.map((w) =>
+            hasExplicitCase ? applyCaptionTextCase(w, seg.caption?.text_case) : w
+          )
+        : timedChunks.length > 0
         ? timedChunks[chunkIdx].words
         : casedText.split(/\s+/).filter(Boolean);
+    const captionAnimKey =
+      hasMasterWordTimings && liveMasterCaption
+        ? liveMasterCaption.key
+        : `cap-${seg.segment_id}-${isLiveSeg ? chunkIdx : 0}`;
     const highlightedIndices = getHighlightedWordIndices(words, seg.caption?.highlight_word || '');
     const animClass = `caption-${seg.caption?.animation || 'pop_scale'}`;
     const boxStyle = seg.caption?.box_style || 'none';
@@ -1896,7 +1934,7 @@ export function PreviewMonitor({
 
     return (
       <div
-        key={`cap-${seg.segment_id}-${isLiveSeg ? chunkIdx : 0}`}
+        key={captionAnimKey}
         style={boxStyle === 'highlight_pill' ? { borderLeftColor: segHighlightColor } : undefined}
         className={`${animClass} text-center max-w-[96%] mx-auto ${boxClass}`}
       >

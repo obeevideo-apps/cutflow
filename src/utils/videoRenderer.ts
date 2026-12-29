@@ -32,6 +32,7 @@ import {
   type NarratorClip,
 } from './narratorAudio';
 import { getActiveSubCaptionChunk } from './captionChunks';
+import { getActiveMasterCaptionChunkAtTime } from './wordTimingAlign';
 
 export interface BRollAsset {
   file: File;
@@ -270,7 +271,11 @@ function drawDynamicCaption(
   width: number,
   height: number,
   plan: EditingPlan,
-  aspectMode: '16:9' | '9:16'
+  aspectMode: '16:9' | '9:16',
+  masterChunkOverride?: {
+    words: string[];
+    chunkElapsedSec: number;
+  } | null
 ) {
   const preset = STYLE_PRESETS.find((p) => p.id === plan.selected_style);
   const primaryColor = seg.caption.text_color || plan.style_profile?.primary_color || '#FFFFFF';
@@ -279,11 +284,17 @@ function drawDynamicCaption(
   const isUppercase = preset?.captionCase !== 'title';
 
   const hasExplicitCase = Boolean(seg.caption.text_case);
-  const casedText = hasExplicitCase
-    ? applyCaptionTextCase(seg.caption.text.trim(), seg.caption.text_case)
-    : seg.caption.text.trim();
-  const subChunk = getActiveSubCaptionChunk(casedText, Math.max(0.4, capRangeDuration), segElapsed);
-  const rawWords = subChunk ? subChunk.words : casedText.split(/\s+/).filter(Boolean).slice(0, 4);
+  const rawWords = masterChunkOverride
+    ? masterChunkOverride.words.map((w) =>
+        hasExplicitCase ? applyCaptionTextCase(w, seg.caption.text_case) : w
+      )
+    : (() => {
+        const casedText = hasExplicitCase
+          ? applyCaptionTextCase(seg.caption.text.trim(), seg.caption.text_case)
+          : seg.caption.text.trim();
+        const subChunk = getActiveSubCaptionChunk(casedText, Math.max(0.4, capRangeDuration), segElapsed);
+        return subChunk ? subChunk.words : casedText.split(/\s+/).filter(Boolean).slice(0, 4);
+      })();
   if (rawWords.length === 0) return;
 
   const displayWords = hasExplicitCase
@@ -292,7 +303,20 @@ function drawDynamicCaption(
   const highlightedIndices = getHighlightedWordIndices(displayWords, seg.caption.highlight_word || '');
 
   // Snappy entry animation progress (first 0.11s of each active sub-caption beat)
-  const localElapsed = subChunk ? subChunk.chunkElapsedSec : segElapsed;
+  const fallbackSub = masterChunkOverride
+    ? null
+    : getActiveSubCaptionChunk(
+        hasExplicitCase
+          ? applyCaptionTextCase(seg.caption.text.trim(), seg.caption.text_case)
+          : seg.caption.text.trim(),
+        Math.max(0.4, capRangeDuration),
+        segElapsed
+      );
+  const localElapsed = masterChunkOverride
+    ? masterChunkOverride.chunkElapsedSec
+    : fallbackSub
+    ? fallbackSub.chunkElapsedSec
+    : segElapsed;
   const animDur = seg.caption.animation === 'fade_clean' ? 0.14 : 0.11;
   const animT = Math.min(1, Math.max(0, localElapsed / animDur));
   const ease = 1 - Math.pow(1 - animT, 3);
@@ -1386,20 +1410,30 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.restore();
           }
 
-          // Burn-in dynamic caption (3–4 words per beat stepping across full sentence) inside caption timing window
-          if (capMatch) {
-            const capElapsed = Math.max(0, clampedTime - capMatch.range.start);
-            const capDuration = Math.max(0.4, capMatch.range.end - capMatch.range.start);
-            drawDynamicCaption(
-              ctx,
-              capMatch.seg,
-              capElapsed,
-              capDuration,
-              width,
-              height,
-              plan,
-              aspectMode
-            );
+          // Burn-in dynamic caption: prefer real Master VO word timestamps when available
+          // so captions never drift or get chopped by segment cuts; fallback to segment chunking.
+          const masterVoClipForCap = narratorClips?.[MASTER_NARRATOR_SEGMENT_ID];
+          const masterWordChunk =
+            tv.caption && masterVoClipForCap?.wordTimings?.length
+              ? getActiveMasterCaptionChunkAtTime(masterVoClipForCap.wordTimings, clampedTime)
+              : null;
+          if (tv.caption && (masterWordChunk || capMatch)) {
+            const styleSeg = capMatch?.seg || activeSeg || plan.segments[0];
+            if (styleSeg) {
+              const capElapsed = capMatch ? Math.max(0, clampedTime - capMatch.range.start) : clampedTime;
+              const capDuration = capMatch ? Math.max(0.4, capMatch.range.end - capMatch.range.start) : 1;
+              drawDynamicCaption(
+                ctx,
+                styleSeg,
+                capElapsed,
+                capDuration,
+                width,
+                height,
+                plan,
+                aspectMode,
+                masterWordChunk
+              );
+            }
           }
 
           const finished = clampedTime >= totalDuration;

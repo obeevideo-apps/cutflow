@@ -1,4 +1,10 @@
 import type { CaptionTextCase, EditingPlan } from '../types/editor';
+import {
+  alignWordsToAudioPcm,
+  normalizeWordTimings,
+  shiftWordTimings,
+  type WordTiming,
+} from './wordTimingAlign';
 
 export type NarratorProviderId = 'gemini' | 'edge' | 'elevenlabs';
 
@@ -222,6 +228,8 @@ export interface NarratorClip {
   voiceId: string;
   text: string;
   textHash?: string;
+  wordTimings?: WordTiming[];
+  timingSource?: string;
 }
 
 export interface SynthesizeNarratorOptions {
@@ -481,14 +489,21 @@ function encodeMonoInt16Wav(pcm: Int16Array, sampleRate: number): Blob {
  */
 async function trimSilenceToWavBlob(
   rawBlob: Blob,
-  fallbackDurationSec: number
-): Promise<{ blob: Blob; durationSec: number }> {
+  fallbackDurationSec: number,
+  alignText?: string,
+  hasProviderTimings = false
+): Promise<{
+  blob: Blob;
+  durationSec: number;
+  leadingTrimSec: number;
+  alignedWordTimings?: WordTiming[];
+}> {
   try {
     const AudioContextClass =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextClass) {
-      return { blob: rawBlob, durationSec: fallbackDurationSec };
+      return { blob: rawBlob, durationSec: fallbackDurationSec, leadingTrimSec: 0 };
     }
     const ctx = new AudioContextClass();
     try {
@@ -497,7 +512,7 @@ async function trimSilenceToWavBlob(
       const len = buffer.length;
       const sampleRate = buffer.sampleRate;
       if (!len || !sampleRate) {
-        return { blob: rawBlob, durationSec: fallbackDurationSec };
+        return { blob: rawBlob, durationSec: fallbackDurationSec, leadingTrimSec: 0 };
       }
 
       // Mix to mono float32
@@ -520,7 +535,8 @@ async function trimSilenceToWavBlob(
         }
       }
       if (startIdx < 0) {
-        return { blob: rawBlob, durationSec: Number(buffer.duration.toFixed(3)) };
+        const fullDur = Number(buffer.duration.toFixed(3));
+        return { blob: rawBlob, durationSec: fullDur, leadingTrimSec: 0 };
       }
       let endIdx = startIdx;
       for (let i = len - 1; i >= startIdx; i--) {
@@ -539,19 +555,39 @@ async function trimSilenceToWavBlob(
       // Only re-encode if we actually save noticeable dead silence (> 0.14s)
       const savedSec = (len - trimmedLen) / sampleRate;
       if (trimmedLen < Math.floor(0.18 * sampleRate) || savedSec < 0.14) {
-        return { blob: rawBlob, durationSec: Number(buffer.duration.toFixed(3)) };
+        const fullDur = Number(buffer.duration.toFixed(3));
+        const aligned =
+          !hasProviderTimings && alignText
+            ? alignWordsToAudioPcm(alignText, mono, sampleRate, fullDur)
+            : undefined;
+        return {
+          blob: rawBlob,
+          durationSec: fullDur,
+          leadingTrimSec: 0,
+          alignedWordTimings: aligned && aligned.length > 0 ? aligned : undefined,
+        };
       }
 
       const sliced = mono.subarray(trimStart, trimEnd);
       const pcm = resampleMonoFloatToInt16(sliced, sampleRate, sampleRate);
       const trimmedBlob = encodeMonoInt16Wav(pcm, sampleRate);
-      const trimmedDur = Number((pcm.length / sampleRate).toFixed(3));
-      return { blob: trimmedBlob, durationSec: Math.max(0.2, trimmedDur) };
+      const trimmedDur = Math.max(0.2, Number((pcm.length / sampleRate).toFixed(3)));
+      const leadingTrimSec = Number((trimStart / sampleRate).toFixed(3));
+      const aligned =
+        !hasProviderTimings && alignText
+          ? alignWordsToAudioPcm(alignText, sliced, sampleRate, trimmedDur)
+          : undefined;
+      return {
+        blob: trimmedBlob,
+        durationSec: trimmedDur,
+        leadingTrimSec,
+        alignedWordTimings: aligned && aligned.length > 0 ? aligned : undefined,
+      };
     } finally {
       ctx.close().catch(() => {});
     }
   } catch {
-    return { blob: rawBlob, durationSec: fallbackDurationSec };
+    return { blob: rawBlob, durationSec: fallbackDurationSec, leadingTrimSec: 0 };
   }
 }
 
@@ -656,6 +692,8 @@ export async function synthesizeNarratorSegment(
     provider?: NarratorProviderId;
     voiceId?: string;
     durationSec?: number;
+    wordTimings?: WordTiming[];
+    timingSource?: string;
     error?: string;
   };
 
@@ -674,7 +712,26 @@ export async function synthesizeNarratorSegment(
   const decodedDur = wavDur ?? (await decodeAudioDurationFromBlob(rawBlob));
   const rawDurationSec = Math.max(0.2, decodedDur ?? Number(data.durationSec || 1.5));
 
-  const trimmed = await trimSilenceToWavBlob(rawBlob, rawDurationSec);
+  const providerTimings =
+    Array.isArray(data.wordTimings) && data.wordTimings.length > 0
+      ? normalizeWordTimings(data.wordTimings, rawDurationSec)
+      : [];
+  const trimmed = await trimSilenceToWavBlob(
+    rawBlob,
+    rawDurationSec,
+    cleanText,
+    providerTimings.length > 0
+  );
+  const finalWordTimings =
+    providerTimings.length > 0
+      ? shiftWordTimings(providerTimings, -trimmed.leadingTrimSec, trimmed.durationSec)
+      : trimmed.alignedWordTimings;
+  const finalTimingSource =
+    providerTimings.length > 0
+      ? data.timingSource || `${data.provider || provider}-timestamps`
+      : finalWordTimings && finalWordTimings.length > 0
+      ? 'acoustic-pause-align'
+      : undefined;
   const url = URL.createObjectURL(trimmed.blob);
 
   return {
@@ -686,6 +743,8 @@ export async function synthesizeNarratorSegment(
     voiceId: data.voiceId || voiceId,
     text: cleanText,
     textHash: hashNarrationText(cleanText),
+    wordTimings: finalWordTimings,
+    timingSource: finalTimingSource,
   };
 }
 

@@ -13,6 +13,8 @@ export interface StoredNarratorClipRecord {
   durationSec: number;
   text: string;
   textHash: string;
+  wordTimings?: Array<{ word: string; startSec: number; endSec: number }>;
+  timingSource?: string;
   updatedAt: number;
 }
 
@@ -631,6 +633,8 @@ export async function saveNarratorClipToDb(
         durationSec: clip.durationSec,
         text: clip.text,
         textHash: clip.textHash,
+        wordTimings: clip.wordTimings,
+        timingSource: clip.timingSource,
         updatedAt: Date.now(),
       };
       store.put(record);

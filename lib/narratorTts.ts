@@ -145,12 +145,20 @@ export const ELEVENLABS_VOICE_MAP: Record<ElevenLabsNarratorVoiceId, ElevenLabsV
   },
 };
 
+export interface TtsWordTiming {
+  word: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface NarratorTtsResult {
   audioBase64: string;
   mimeType: 'audio/wav' | 'audio/mpeg';
   provider: NarratorProviderId;
   voiceId: string;
   durationSec: number;
+  wordTimings?: TtsWordTiming[];
+  timingSource?: 'edge-word-boundary' | 'elevenlabs-alignment';
 }
 
 export interface NarratorProviderStatus {
@@ -442,12 +450,50 @@ async function generateWithEdgeTts(
   });
 
   try {
-    await tts.setMetadata(voice.shortName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(escapedText, {
+    await tts.setMetadata(voice.shortName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3, {
+      wordBoundaryEnabled: true,
+    });
+    const { audioStream, metadataStream } = tts.toStream(escapedText, {
       rate: safeRate,
       pitch: safePitch,
       volume: '+0%',
     });
+
+    const collectedTimings: TtsWordTiming[] = [];
+    if (metadataStream) {
+      metadataStream.on('data', (chunk: Buffer | Uint8Array) => {
+        try {
+          const parsed = JSON.parse(Buffer.from(chunk).toString('utf8')) as {
+            Metadata?: Array<{
+              Type?: string;
+              Data?: {
+                Offset?: number;
+                Duration?: number;
+                text?: { Text?: string };
+              };
+            }>;
+          };
+          if (Array.isArray(parsed.Metadata)) {
+            for (const entry of parsed.Metadata) {
+              if (entry?.Type !== 'WordBoundary' || !entry.Data) continue;
+              const rawWord = String(entry.Data.text?.Text || '').trim();
+              const offsetTicks = Number(entry.Data.Offset);
+              const durTicks = Number(entry.Data.Duration);
+              if (!rawWord || !Number.isFinite(offsetTicks) || !Number.isFinite(durTicks)) continue;
+              // Edge TTS offsets/durations are in 100-nanosecond ticks (1e7 ticks = 1 second)
+              const startSec = Number((offsetTicks / 1e7).toFixed(3));
+              const endSec = Number(Math.max(startSec + 0.03, (offsetTicks + durTicks) / 1e7).toFixed(3));
+              collectedTimings.push({ word: rawWord, startSec, endSec });
+            }
+          }
+        } catch {
+          // Ignore malformed metadata chunk without breaking audio synthesis
+        }
+      });
+      metadataStream.on('error', () => {
+        // Ignore metadata stream error so audio still returns cleanly
+      });
+    }
 
     const mp3Buffer = await new Promise<Buffer>((resolve, reject) => {
       const chunks: Buffer[] = [];
@@ -494,6 +540,8 @@ async function generateWithEdgeTts(
       provider: 'edge',
       voiceId,
       durationSec: estimateMp3DurationSec(mp3Buffer, 96),
+      wordTimings: collectedTimings.length > 0 ? collectedTimings : undefined,
+      timingSource: collectedTimings.length > 0 ? 'edge-word-boundary' : undefined,
     };
   } catch (err) {
     if (err instanceof NarratorTtsError) throw err;
@@ -517,6 +565,52 @@ async function generateWithEdgeTts(
   }
 }
 
+function buildWordTimingsFromElevenLabsAlignment(alignment: {
+  characters?: string[];
+  character_start_times_seconds?: number[];
+  character_end_times_seconds?: number[];
+} | null | undefined): TtsWordTiming[] {
+  const chars = alignment?.characters;
+  const starts = alignment?.character_start_times_seconds;
+  const ends = alignment?.character_end_times_seconds;
+  if (!Array.isArray(chars) || !Array.isArray(starts) || !Array.isArray(ends)) return [];
+  const len = Math.min(chars.length, starts.length, ends.length);
+  const words: TtsWordTiming[] = [];
+  let buf = '';
+  let wordStart = -1;
+  let wordEnd = -1;
+
+  for (let i = 0; i < len; i++) {
+    const ch = String(chars[i] ?? '');
+    if (/\s/.test(ch)) {
+      if (buf) {
+        words.push({
+          word: buf,
+          startSec: Number(Math.max(0, wordStart).toFixed(3)),
+          endSec: Number(Math.max(wordStart + 0.03, wordEnd).toFixed(3)),
+        });
+        buf = '';
+        wordStart = -1;
+        wordEnd = -1;
+      }
+      continue;
+    }
+    const s = Number(starts[i]);
+    const e = Number(ends[i]);
+    if (!buf && Number.isFinite(s)) wordStart = s;
+    if (Number.isFinite(e)) wordEnd = e;
+    buf += ch;
+  }
+  if (buf && wordStart >= 0) {
+    words.push({
+      word: buf,
+      startSec: Number(Math.max(0, wordStart).toFixed(3)),
+      endSec: Number(Math.max(wordStart + 0.03, wordEnd).toFixed(3)),
+    });
+  }
+  return words;
+}
+
 async function generateWithElevenLabs(
   text: string,
   voiceInfo: { keyId: string; apiVoiceId: string }
@@ -529,28 +623,66 @@ async function generateWithElevenLabs(
     );
   }
 
-  const endpoint = `${ELEVENLABS_API_BASE}/${encodeURIComponent(voiceInfo.apiVoiceId)}?output_format=mp3_44100_128`;
+  const bodyPayload = JSON.stringify({
+    text,
+    model_id: ELEVENLABS_MODEL_ID,
+    voice_settings: {
+      stability: 0.45,
+      similarity_boost: 0.78,
+      style: 0.35,
+      use_speaker_boost: true,
+    },
+  });
+  const tsEndpoint = `${ELEVENLABS_API_BASE}/${encodeURIComponent(voiceInfo.apiVoiceId)}/with-timestamps?output_format=mp3_44100_128`;
+  const plainEndpoint = `${ELEVENLABS_API_BASE}/${encodeURIComponent(voiceInfo.apiVoiceId)}?output_format=mp3_44100_128`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 45000);
 
   try {
-    const response = await fetch(endpoint, {
+    // Try timestamped endpoint first so captions lock precisely to spoken words
+    const tsRes = await fetch(tsEndpoint, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: bodyPayload,
+      signal: controller.signal,
+    }).catch(() => null);
+
+    if (tsRes && tsRes.ok) {
+      const json = (await tsRes.json().catch(() => null)) as {
+        audio_base64?: string;
+        alignment?: {
+          characters?: string[];
+          character_start_times_seconds?: number[];
+          character_end_times_seconds?: number[];
+        };
+      } | null;
+      if (json?.audio_base64 && json.audio_base64.length > 120) {
+        const mp3Buffer = Buffer.from(json.audio_base64, 'base64');
+        const wordTimings = buildWordTimingsFromElevenLabsAlignment(json.alignment);
+        return {
+          audioBase64: json.audio_base64,
+          mimeType: 'audio/mpeg',
+          provider: 'elevenlabs',
+          voiceId: voiceInfo.keyId,
+          durationSec: estimateMp3DurationSec(mp3Buffer, 128),
+          wordTimings: wordTimings.length > 0 ? wordTimings : undefined,
+          timingSource: wordTimings.length > 0 ? 'elevenlabs-alignment' : undefined,
+        };
+      }
+    }
+
+    // Fallback cleanly to standard audio endpoint if /with-timestamps is unavailable
+    const response = await fetch(plainEndpoint, {
       method: 'POST',
       headers: {
         'xi-api-key': apiKey,
         'Content-Type': 'application/json',
         Accept: 'audio/mpeg',
       },
-      body: JSON.stringify({
-        text,
-        model_id: ELEVENLABS_MODEL_ID,
-        voice_settings: {
-          stability: 0.45,
-          similarity_boost: 0.78,
-          style: 0.35,
-          use_speaker_boost: true,
-        },
-      }),
+      body: bodyPayload,
       signal: controller.signal,
     });
 

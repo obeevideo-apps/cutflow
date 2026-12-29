@@ -113,6 +113,11 @@ import {
   type NarratorProviderStatusMap,
   type NarratorVoiceId,
 } from './utils/narratorAudio';
+import {
+  computeSegmentDurationsFromWordTimings,
+  shiftWordTimings,
+  type WordTiming,
+} from './utils/wordTimingAlign';
 import { extractCompactSpeechAudio } from './utils/audioExtractor';
 import { createManualEditingPlan } from './utils/manualStarterPlan';
 import { playbackBus } from './utils/playbackBus';
@@ -948,6 +953,8 @@ export default function App() {
           voiceId: rec.voiceId,
           text: rec.text,
           textHash: rec.textHash,
+          wordTimings: rec.wordTimings,
+          timingSource: rec.timingSource,
         };
       }
       return next;
@@ -3398,6 +3405,17 @@ export default function App() {
             };
           } else {
             const merged = await concatAudioBlobsToWav(partClips.map((c) => c.blob));
+            let offsetSec = 0;
+            const mergedTimings: WordTiming[] = [];
+            for (const pc of partClips) {
+              if (pc.wordTimings && pc.wordTimings.length > 0) {
+                mergedTimings.push(
+                  ...shiftWordTimings(pc.wordTimings, offsetSec, offsetSec + pc.durationSec + 0.5)
+                );
+              }
+              offsetSec += pc.durationSec;
+            }
+            const firstTimingSource = partClips.find((pc) => pc.timingSource)?.timingSource;
             partClips.forEach((c) => {
               try {
                 URL.revokeObjectURL(c.url);
@@ -3417,6 +3435,8 @@ export default function App() {
               voiceId: usedVoiceId,
               text: masterScript,
               textHash: scriptHash,
+              wordTimings: mergedTimings.length > 0 ? mergedTimings : undefined,
+              timingSource: mergedTimings.length > 0 ? firstTimingSource : undefined,
             };
           }
 
@@ -3441,20 +3461,29 @@ export default function App() {
             durationSec: finalMasterClip.durationSec,
             text: finalMasterClip.text,
             textHash: scriptHash,
+            wordTimings: finalMasterClip.wordTimings,
+            timingSource: finalMasterClip.timingSource,
           });
 
-          // Proportionally fit caption segments to the REAL continuous Master VO duration
-          // (always for MARKETEAM/faceless drafts, or when duration sync is enabled)
+          // Fit caption segments to the REAL continuous Master VO duration
+          // (preferring exact word timestamps when available, falling back to weighted proportion)
           const shouldSyncSegments =
             Boolean(opts?.isAutoMarketeam) ||
             !videoFileRef.current ||
             (syncDurationToNarrator && !audioLock);
           if (shouldSyncSegments && activeProjectIdRef.current === targetProjectId) {
             commitPlan((prev) => {
-              const durMap = computeProportionalSegmentDurations(
-                prev.segments,
-                finalMasterClip.durationSec
-              );
+              const durMap =
+                finalMasterClip.wordTimings && finalMasterClip.wordTimings.length > 0
+                  ? computeSegmentDurationsFromWordTimings(
+                      prev.segments,
+                      finalMasterClip.wordTimings,
+                      finalMasterClip.durationSec
+                    )
+                  : computeProportionalSegmentDurations(
+                      prev.segments,
+                      finalMasterClip.durationSec
+                    );
               const updated = prev.segments.map((seg) =>
                 durMap[seg.segment_id] ? { ...seg, duration: durMap[seg.segment_id] } : seg
               );
@@ -3758,6 +3787,82 @@ export default function App() {
   const handleGenerateNarratorAll = useCallback(async () => {
     await runNarratorBatch({ onlyMissing: false });
   }, [runNarratorBatch]);
+
+  const handleSaveUnifiedScript = useCallback(
+    (fullScript: string, regenerateMasterVo: boolean) => {
+      const currentPlan = planRef.current;
+      if (!currentPlan || currentPlan.segments.length === 0) return;
+      const cleaned = fullScript.replace(/\r\n?/g, '\n').trim();
+      if (!cleaned) return;
+
+      // Split unified script into natural spoken sentences while keeping MARKETEAM segment structure intact
+      const rawLines = cleaned
+        .split(/\n+/)
+        .flatMap((line) => line.trim().split(/(?<=[.!?])\s+/))
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const sentences = rawLines.length > 0 ? rawLines : [cleaned];
+
+      const existing = currentPlan.segments;
+      const nextSegments = (() => {
+        if (sentences.length === existing.length) {
+          return existing.map((seg, i) => ({
+            ...seg,
+            transcript_excerpt: sentences[i],
+            caption: { ...seg.caption, text: sentences[i] },
+          }));
+        }
+        // Redistribute sentences evenly into existing segments when count differs so B-Roll/Motion/SFX stay attached
+        const out = existing.map((seg) => ({
+          ...seg,
+          transcript_excerpt: '',
+          caption: { ...seg.caption },
+        }));
+        if (sentences.length > existing.length) {
+          sentences.forEach((sentence, idx) => {
+            const bucket = Math.min(
+              existing.length - 1,
+              Math.floor((idx * existing.length) / sentences.length)
+            );
+            const prevText = out[bucket].transcript_excerpt;
+            const joined = prevText ? `${prevText} ${sentence}` : sentence;
+            out[bucket].transcript_excerpt = joined;
+            out[bucket].caption = { ...out[bucket].caption, text: joined };
+          });
+          return out;
+        }
+        // Fewer sentences than existing segments: keep first N populated, preserve last trailing segment safely
+        const kept = existing.slice(0, sentences.length).map((seg, i) => ({
+          ...seg,
+          transcript_excerpt: sentences[i],
+          caption: { ...seg.caption, text: sentences[i] },
+        }));
+        return kept;
+      })();
+
+      const { segments: recalculated, totalDuration } = recalculateSegmentTimeline(nextSegments);
+      const updatedPlan: EditingPlan = {
+        ...currentPlan,
+        segments: recalculated,
+        total_duration_sec: totalDuration,
+      };
+      commitPlan(() => updatedPlan, true);
+
+      if (regenerateMasterVo) {
+        void runNarratorBatch({
+          planSnapshot: updatedPlan,
+          onlyMissing: false,
+          isAutoMarketeam: true,
+        });
+      } else {
+        setCloudBanner({
+          tone: 'success',
+          text: 'Naskah utuh tersimpan & tersinkron ke timeline.',
+        });
+      }
+    },
+    [commitPlan, runNarratorBatch]
+  );
 
   const handleRetryFailedNarratorSegments = useCallback(async () => {
     if (narratorBatchState.failedSegmentIds.length === 0) return;
@@ -5078,6 +5183,7 @@ export default function App() {
         onDownloadNarratorWav={handleDownloadNarratorWav}
         onClearNarrator={handleClearNarrator}
         onOpenMarketeamQc={() => setMarketeamQcOpen(true)}
+        onSaveUnifiedScript={handleSaveUnifiedScript}
       />
     ) : null;
 

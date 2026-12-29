@@ -37,7 +37,13 @@ import {
   Download,
   Sparkles,
   ShieldCheck,
+  FileText,
 } from 'lucide-react';
+import {
+  buildMasterNarrationScript,
+  MASTER_NARRATOR_SEGMENT_ID,
+} from '../utils/narratorAudio';
+import { UnifiedScriptModal } from './UnifiedScriptModal';
 import {
   CAPTION_COLOR_PALETTES,
   COLOR_FILTER_PRESETS,
@@ -257,6 +263,7 @@ interface TimelineWorkbenchProps {
   onDownloadNarratorWav?: () => void;
   onClearNarrator?: () => void;
   onOpenMarketeamQc?: () => void;
+  onSaveUnifiedScript?: (fullScript: string, regenerateMasterVo: boolean) => void;
 }
 
 const CAMERA_MOTIONS: CameraMotionType[] = ['zoom_in', 'zoom_out', 'shake', 'glitch', 'static'];
@@ -406,6 +413,7 @@ export function TimelineWorkbench({
   onDownloadNarratorWav,
   onClearNarrator,
   onOpenMarketeamQc,
+  onSaveUnifiedScript,
 }: TimelineWorkbenchProps) {
   const vis = { ...DEFAULT_TRACK_VISIBILITY, ...(trackVisibility ?? {}) };
   const hiddenTrackCount = (Object.keys(vis) as ToggleableTrackKey[]).filter((k) => !vis[k]).length;
@@ -481,6 +489,11 @@ export function TimelineWorkbench({
   }, [boxSelectMode, setSelectedItems]);
   const showStudioExtras =
     typeof controlledExtras === 'boolean' ? controlledExtras : internalShowExtras;
+  const [unifiedScriptOpen, setUnifiedScriptOpen] = useState(false);
+  const [showRawSegmentsWithMaster, setShowRawSegmentsWithMaster] = useState(false);
+  const masterVoClip = narratorClips?.[MASTER_NARRATOR_SEGMENT_ID] ?? null;
+  const hasMasterVo = Boolean(masterVoClip);
+  const showSegmentsTrack = !hasMasterVo || showRawSegmentsWithMaster;
   const setExtrasOpen = (next: boolean | ((prev: boolean) => boolean)) => {
     const resolved = typeof next === 'function' ? next(showStudioExtras) : next;
     if (onToggleStudioExtras) {
@@ -1673,6 +1686,36 @@ export function TimelineWorkbench({
               <SlidersHorizontal className="w-3 h-3 text-[#EA580C]" />
               Audio &amp; Warna
             </button>
+            {hasMasterVo && (
+              <button
+                type="button"
+                onClick={() => setShowRawSegmentsWithMaster((p) => !p)}
+                title={
+                  showRawSegmentsWithMaster
+                    ? 'Lipat baris Segmen (2–4s) agar fokus ke Master VO & Caption'
+                    : 'Tampilkan baris Segmen (2–4s) mentah di timeline'
+                }
+                className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  showRawSegmentsWithMaster
+                    ? 'border-[#334155] bg-[#161C27] text-white'
+                    : 'border-[#242E3F] bg-[#11161F] text-[#94A3B8] hover:text-white hover:border-[#475569]'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                <span>{showRawSegmentsWithMaster ? 'Sembunyikan Segmen' : 'Segmen'}</span>
+              </button>
+            )}
+            {onSaveUnifiedScript && (
+              <button
+                type="button"
+                onClick={() => setUnifiedScriptOpen(true)}
+                title="Buka editor Naskah Utuh (edit seluruh narasi tanpa terpotong kotak segmen)"
+                className="flex items-center gap-1 px-2.5 py-1 rounded border border-[#1E3A5F] bg-[#0F2038] hover:border-[#38BDF8] text-[11px] font-medium text-[#7DD3FC] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileText className="w-3 h-3" />
+                Naskah Utuh
+              </button>
+            )}
             {onOpenMarketeamQc && (
               <button
                 type="button"
@@ -1842,12 +1885,14 @@ export function TimelineWorkbench({
               })}
               {(
                 [
-                  { id: 'segment', label: 'Segmen (2–4s)', h: 'h-9', icon: Layers },
-                  { id: 'caption', label: 'Captions', h: vis.caption ? 'h-8' : 'h-5', icon: TypeIcon },
-                  { id: 'motion', label: 'Motion Camera', h: vis.motion ? 'h-7' : 'h-5', icon: Move },
-                  { id: 'broll', label: 'B-Roll (EN)', h: vis.broll ? 'h-7' : 'h-5', icon: Film },
-                  { id: 'sfx', label: 'SFX Cues', h: vis.sfx ? 'h-7' : 'h-5', icon: Volume2 },
-                ] as const
+                  ...(showSegmentsTrack
+                    ? [{ id: 'segment' as const, label: 'Segmen (2–4s)', h: 'h-9', icon: Layers }]
+                    : []),
+                  { id: 'caption' as const, label: 'Captions', h: vis.caption ? 'h-8' : 'h-5', icon: TypeIcon },
+                  { id: 'motion' as const, label: 'Motion Camera', h: vis.motion ? 'h-7' : 'h-5', icon: Move },
+                  { id: 'broll' as const, label: 'B-Roll (EN)', h: vis.broll ? 'h-7' : 'h-5', icon: Film },
+                  { id: 'sfx' as const, label: 'SFX Cues', h: vis.sfx ? 'h-7' : 'h-5', icon: Volume2 },
+                ]
               ).map((tr) => {
                 const IconComp = tr.icon;
                 const focused = activeTrack === tr.id;
@@ -1915,6 +1960,30 @@ export function TimelineWorkbench({
                   </div>
                 );
               })}
+              {hasMasterVo && (
+                <div className="h-7 flex items-center justify-between gap-1 pl-1.5 pr-1 rounded-l border-l-2 border-[#0EA5E9] text-[#7DD3FC] bg-[#0B1B2A]/60">
+                  <button
+                    type="button"
+                    onClick={() => onPreviewNarrator?.()}
+                    title="Putar Master VO utuh dari awal"
+                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <Mic className="w-3.5 h-3.5 shrink-0 text-[#38BDF8]" />
+                    <span className="truncate font-semibold">Master VO</span>
+                  </button>
+                  {onSaveUnifiedScript && (
+                    <button
+                      type="button"
+                      onClick={() => setUnifiedScriptOpen(true)}
+                      title="Edit Naskah Utuh Master VO"
+                      aria-label="Edit Naskah Utuh"
+                      className="p-0.5 rounded text-[#7DD3FC] hover:text-white hover:bg-[#1E3A5F] cursor-pointer shrink-0"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
               <div
                 className={`${
                   vis.bgm ? 'h-7' : 'h-5'
@@ -2210,7 +2279,8 @@ export function TimelineWorkbench({
                 );
               })}
 
-              {/* Track 1: Segments (Independently Movable Left/Right + Draggable Start/End Edges) */}
+              {/* Track 1: Segments (Auto-folded when continuous Master VO is active; toggleable anytime) */}
+              {showSegmentsTrack && (
               <div
                 onClick={(e) => {
                   if (performance.now() < suppressClickUntilRef.current) return;
@@ -2301,6 +2371,7 @@ export function TimelineWorkbench({
                   );
                 })}
               </div>
+              )}
 
               {/* Track 2: Captions (Independently Movable & Trimmable Anywhere on Timeline) */}
               {!vis.caption ? (
@@ -2788,6 +2859,48 @@ export function TimelineWorkbench({
                 })}
               </div>
               )}
+
+              {/* Dedicated Continuous Master VO Track (Unbroken, immune to segment cuts) */}
+              {hasMasterVo && masterVoClip && (() => {
+                const voWidthPct = Math.min(
+                  100,
+                  Math.max(4, (masterVoClip.durationSec / Math.max(1, totalDuration)) * 100)
+                );
+                const pName =
+                  masterVoClip.provider === 'edge'
+                    ? 'Edge Neural'
+                    : masterVoClip.provider === 'elevenlabs'
+                    ? 'ElevenLabs'
+                    : 'Gemini';
+                const syncBadge =
+                  masterVoClip.timingSource === 'edge-word-boundary' ||
+                  masterVoClip.timingSource === 'elevenlabs-alignment'
+                    ? 'Timestamp Asli'
+                    : masterVoClip.timingSource === 'acoustic-pause-align'
+                    ? 'Auto-Sync Jeda'
+                    : 'Utuh';
+                return (
+                  <div className="relative h-7 mb-1 rounded bg-[#080B10]/70 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => (onSaveUnifiedScript ? setUnifiedScriptOpen(true) : onPreviewNarrator?.())}
+                      style={{ width: `${voWidthPct}%` }}
+                      title={`Master VO ${pName} (${masterVoClip.durationSec.toFixed(1)}s · ${syncBadge}) — Klik untuk membuka editor Naskah Utuh`}
+                      className="absolute inset-y-0.5 left-0 rounded border border-[#0284C7]/70 bg-gradient-to-r from-[#0C2D48] via-[#0B3B5A] to-[#0C2D48] hover:border-[#38BDF8] px-2.5 flex items-center justify-between gap-2 text-[10px] font-medium text-[#BAE6FD] transition-colors cursor-pointer overflow-hidden"
+                    >
+                      <span className="truncate flex items-center gap-1.5">
+                        <Mic className="w-3 h-3 text-[#38BDF8] shrink-0" />
+                        <span>
+                          Master VO · {pName} ({masterVoClip.durationSec.toFixed(1)}s)
+                        </span>
+                      </span>
+                      <span className="hidden sm:inline shrink-0 px-1.5 py-0.5 rounded bg-[#082032] border border-[#0369A1]/60 text-[9px] text-[#7DD3FC]">
+                        {syncBadge}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
 
               {/* Track 6: Background Music (BGM — Independently Movable & Edge-Trimmable) */}
               {!vis.bgm ? (
@@ -5963,6 +6076,18 @@ export function TimelineWorkbench({
             </div>
           </div>
         </div>
+      )}
+      {onSaveUnifiedScript && (
+        <UnifiedScriptModal
+          open={unifiedScriptOpen}
+          onClose={() => setUnifiedScriptOpen(false)}
+          initialScript={buildMasterNarrationScript(plan)}
+          hasMasterVo={hasMasterVo}
+          masterVoDurationSec={masterVoClip?.durationSec}
+          timingSource={masterVoClip?.timingSource}
+          isGenerating={Boolean(isGeneratingNarrator)}
+          onSave={onSaveUnifiedScript}
+        />
       )}
     </div>
   );
