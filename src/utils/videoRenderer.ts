@@ -30,6 +30,7 @@ import {
   NARRATOR_DUCK_FACTOR,
   type NarratorClip,
 } from './narratorAudio';
+import { getActiveSubCaptionChunk } from './captionChunks';
 
 export interface BRollAsset {
   file: File;
@@ -264,6 +265,7 @@ function drawDynamicCaption(
   ctx: CanvasRenderingContext2D,
   seg: EditSegment,
   segElapsed: number,
+  capRangeDuration: number,
   width: number,
   height: number,
   plan: EditingPlan,
@@ -279,7 +281,8 @@ function drawDynamicCaption(
   const casedText = hasExplicitCase
     ? applyCaptionTextCase(seg.caption.text.trim(), seg.caption.text_case)
     : seg.caption.text.trim();
-  const rawWords = casedText.split(/\s+/).filter(Boolean).slice(0, 4);
+  const subChunk = getActiveSubCaptionChunk(casedText, Math.max(0.4, capRangeDuration), segElapsed);
+  const rawWords = subChunk ? subChunk.words : casedText.split(/\s+/).filter(Boolean).slice(0, 4);
   if (rawWords.length === 0) return;
 
   const displayWords = hasExplicitCase
@@ -287,8 +290,9 @@ function drawDynamicCaption(
     : rawWords.map((w) => (isUppercase ? w.toUpperCase() : w));
   const highlightedIndices = getHighlightedWordIndices(displayWords, seg.caption.highlight_word || '');
 
-  // Entry animation progress (first 0.22s)
-  const animT = Math.min(1, Math.max(0, segElapsed / 0.22));
+  // Entry animation progress (first 0.2s of each active sub-caption beat)
+  const localElapsed = subChunk ? subChunk.chunkElapsedSec : segElapsed;
+  const animT = Math.min(1, Math.max(0, localElapsed / 0.2));
   const ease = 1 - Math.pow(1 - animT, 3);
   let alpha = 1;
   let scale = 1;
@@ -719,6 +723,7 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
     }
   }
   const activeNarratorSources: AudioBufferSourceNode[] = [];
+  let currentNarratorSource: AudioBufferSourceNode | null = null;
   const triggeredNarratorSegIds = new Set<number>();
 
   // Guarantee +0.6s tail buffer after BOTH timeline end and last narrator clip end so CTA audio finishes 100%
@@ -961,20 +966,35 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             plan.segments.find((s) => clampedTime >= s.start_time && clampedTime < s.end_time) ||
             null;
 
-          // Trigger decoded AI narrator clips at their exact segment start_time
+          // Trigger decoded AI narrator clips at their exact segment start_time (stopping any prior clip to prevent overlap)
           if (decodedNarratorClips.length > 0 && narratorVolume > 0) {
             for (let i = 0; i < decodedNarratorClips.length; i++) {
               const entry = decodedNarratorClips[i];
               if (triggeredNarratorSegIds.has(entry.segmentId)) continue;
               const offset = clampedTime - entry.startSec;
-              if (offset >= -0.02 && offset < entry.buffer.duration - 0.05) {
+              if (offset >= -0.04 && offset < entry.buffer.duration - 0.05) {
                 triggeredNarratorSegIds.add(entry.segmentId);
+                if (currentNarratorSource) {
+                  try {
+                    currentNarratorSource.stop();
+                    currentNarratorSource.disconnect();
+                  } catch {
+                    // Ignore already-ended source
+                  }
+                  currentNarratorSource = null;
+                }
                 try {
                   const src = audioCtx.createBufferSource();
                   src.buffer = entry.buffer;
                   src.connect(narratorGainNode);
                   const safeOffset = Math.max(0, offset);
                   src.start(audioCtx.currentTime, safeOffset);
+                  currentNarratorSource = src;
+                  src.onended = () => {
+                    if (currentNarratorSource === src) {
+                      currentNarratorSource = null;
+                    }
+                  };
                   activeNarratorSources.push(src);
                 } catch {
                   // Ignore scheduling errors
@@ -1281,10 +1301,20 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ctx.restore();
           }
 
-          // Burn-in dynamic caption (<=4 words) inside independent caption timing window
+          // Burn-in dynamic caption (3–4 words per beat stepping across full sentence) inside caption timing window
           if (capMatch) {
             const capElapsed = Math.max(0, clampedTime - capMatch.range.start);
-            drawDynamicCaption(ctx, capMatch.seg, capElapsed, width, height, plan, aspectMode);
+            const capDuration = Math.max(0.4, capMatch.range.end - capMatch.range.start);
+            drawDynamicCaption(
+              ctx,
+              capMatch.seg,
+              capElapsed,
+              capDuration,
+              width,
+              height,
+              plan,
+              aspectMode
+            );
           }
 
           const finished = clampedTime >= totalDuration;

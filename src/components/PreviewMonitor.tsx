@@ -81,6 +81,10 @@ import {
   NARRATOR_DUCK_FACTOR,
   type NarratorClip,
 } from '../utils/narratorAudio';
+import {
+  buildTimedSubCaptionChunks,
+  getActiveSubCaptionChunk,
+} from '../utils/captionChunks';
 
 const DEMO_BROLL_FRAME = '/src/assets/images/demo_broll_workspace_1796439968287.jpg';
 
@@ -310,8 +314,10 @@ export function PreviewMonitor({
   onActiveSegmentChangeRef.current = onActiveSegmentChange;
   const activeSegIdRef = useRef<number | null>(activeSegment?.segment_id ?? null);
   const liveCapSegIdRef = useRef<number | null>(null);
+  const liveCapChunkIdxRef = useRef<number>(0);
   const liveBrollSegIdRef = useRef<number | null>(null);
   const [liveCaptionSegId, setLiveCaptionSegId] = useState<number | null>(null);
+  const [liveCaptionChunkIdx, setLiveCaptionChunkIdx] = useState<number>(0);
   const [liveBrollSegId, setLiveBrollSegId] = useState<number | null>(null);
   const activeFootageClipIdRef = useRef<number | null>(null);
   const triggeredSfxSegIdsRef = useRef<Set<number>>(new Set());
@@ -560,6 +566,21 @@ export function PreviewMonitor({
     if (nextCapId !== liveCapSegIdRef.current) {
       liveCapSegIdRef.current = nextCapId;
       setLiveCaptionSegId(nextCapId);
+    }
+    let nextChunkIdx = 0;
+    if (capMatch) {
+      const capText = applyCaptionTextCase(
+        capMatch.seg.caption?.text || '',
+        capMatch.seg.caption?.text_case
+      );
+      const capDuration = Math.max(0.4, capMatch.range.end - capMatch.range.start);
+      const capElapsed = Math.max(0, t - capMatch.range.start);
+      const activeChunk = getActiveSubCaptionChunk(capText, capDuration, capElapsed);
+      nextChunkIdx = activeChunk?.chunkIndex ?? 0;
+    }
+    if (nextChunkIdx !== liveCapChunkIdxRef.current) {
+      liveCapChunkIdxRef.current = nextChunkIdx;
+      setLiveCaptionChunkIdx(nextChunkIdx);
     }
     const nextBrollId = brollMatch?.seg.segment_id ?? null;
     if (nextBrollId !== liveBrollSegIdRef.current) {
@@ -1799,7 +1820,17 @@ export function PreviewMonitor({
   const renderStyledCaption = (seg: EditSegment) => {
     const casedText = applyCaptionTextCase(seg.caption?.text || '', seg.caption?.text_case);
     const hasExplicitCase = Boolean(seg.caption?.text_case);
-    const words = casedText.split(/\s+/).filter(Boolean);
+    const segDuration = Math.max(0.4, seg.duration || seg.end_time - seg.start_time || 1);
+    const timedChunks = buildTimedSubCaptionChunks(casedText, segDuration);
+    const isLiveSeg = liveCaptionSegId === seg.segment_id;
+    const chunkIdx =
+      isLiveSeg && liveCaptionChunkIdx >= 0 && liveCaptionChunkIdx < timedChunks.length
+        ? liveCaptionChunkIdx
+        : 0;
+    const words =
+      timedChunks.length > 0
+        ? timedChunks[chunkIdx].words
+        : casedText.split(/\s+/).filter(Boolean);
     const highlightedIndices = getHighlightedWordIndices(words, seg.caption?.highlight_word || '');
     const animClass = `caption-${seg.caption?.animation || 'pop_scale'}`;
     const boxStyle = seg.caption?.box_style || 'none';
@@ -1851,7 +1882,7 @@ export function PreviewMonitor({
 
     return (
       <div
-        key={`cap-${seg.segment_id}`}
+        key={`cap-${seg.segment_id}-${isLiveSeg ? chunkIdx : 0}`}
         style={boxStyle === 'highlight_pill' ? { borderLeftColor: segHighlightColor } : undefined}
         className={`${animClass} text-center max-w-[88%] ${boxClass}`}
       >

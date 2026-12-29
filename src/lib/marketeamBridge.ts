@@ -599,34 +599,123 @@ export function buildStudioFormFieldsFromMarketeam(item: MarketeamQueueItem): Ma
   };
 }
 
-function splitLineIntoReadableChunks(line: string): string[] {
-  const clean = line.replace(/\s+/g, ' ').trim();
+const MAX_WORDS_PER_SPOKEN_SEGMENT = 18;
+const MIN_WORDS_PER_SPLIT_CLAUSE = 5;
+
+function splitLongSentenceAtNaturalPause(sentence: string): string[] {
+  const clean = sentence.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= MAX_WORDS_PER_SPOKEN_SEGMENT) {
+    return [clean];
+  }
 
-  // First split by natural sentence boundaries if line is long
-  const sentences = clean
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // Candidate clause separators ordered from strongest to softer natural breath
+  const separatorRegex = /([—–;:]|,)\s+/g;
+  const midChar = clean.length / 2;
+  let bestSplitIdx = -1;
+  let bestScore = Infinity;
 
-  const chunks: string[] = [];
-  for (const sentence of sentences) {
-    const words = sentence.split(/\s+/).filter(Boolean);
-    if (words.length <= 6) {
-      chunks.push(sentence);
+  let match: RegExpExecArray | null;
+  while ((match = separatorRegex.exec(clean)) !== null) {
+    const splitPos = match.index + match[1].length;
+    const left = clean.slice(0, splitPos).trim();
+    const right = clean.slice(splitPos).trim();
+    const leftWords = left.split(/\s+/).filter(Boolean).length;
+    const rightWords = right.split(/\s+/).filter(Boolean).length;
+    if (leftWords < MIN_WORDS_PER_SPLIT_CLAUSE || rightWords < MIN_WORDS_PER_SPLIT_CLAUSE) {
       continue;
     }
-
-    // Group into tight punchy caption beats (3–5 words per beat)
-    let cursor = 0;
-    while (cursor < words.length) {
-      const remaining = words.length - cursor;
-      const take = remaining <= 5 ? remaining : remaining === 6 ? 3 : 4;
-      chunks.push(words.slice(cursor, cursor + take).join(' '));
-      cursor += take;
+    const strengthBonus = match[1] === ',' ? 22 : 0;
+    const score = Math.abs(splitPos - midChar) + strengthBonus;
+    if (score < bestScore) {
+      bestScore = score;
+      bestSplitIdx = splitPos;
     }
   }
-  return chunks;
+
+  if (bestSplitIdx > 0) {
+    const left = clean.slice(0, bestSplitIdx).trim();
+    const right = clean.slice(bestSplitIdx).trim();
+    return [
+      ...splitLongSentenceAtNaturalPause(left),
+      ...splitLongSentenceAtNaturalPause(right),
+    ];
+  }
+
+  // Last-resort balanced split near a natural connector word (dan/tapi/karena/yang/lalu/untuk/sehingga)
+  const softConnectors = new Set([
+    'tapi',
+    'tetapi',
+    'karena',
+    'lalu',
+    'kemudian',
+    'sehingga',
+    'sementara',
+    'sekaligus',
+    'supaya',
+    'agar',
+    'kalau',
+    'jika',
+  ]);
+  const midWord = Math.floor(words.length / 2);
+  let connectorIdx = -1;
+  let bestDist = Infinity;
+  for (let i = MIN_WORDS_PER_SPLIT_CLAUSE; i <= words.length - MIN_WORDS_PER_SPLIT_CLAUSE; i++) {
+    const w = words[i].toLowerCase().replace(/[^a-z]/g, '');
+    if (softConnectors.has(w)) {
+      const dist = Math.abs(i - midWord);
+      if (dist < bestDist) {
+        bestDist = dist;
+        connectorIdx = i;
+      }
+    }
+  }
+
+  if (connectorIdx > 0) {
+    return [
+      ...splitLongSentenceAtNaturalPause(words.slice(0, connectorIdx).join(' ')),
+      ...splitLongSentenceAtNaturalPause(words.slice(connectorIdx).join(' ')),
+    ];
+  }
+
+  // Keep as 1 fluent segment if no safe clause break exists (never chop blindly mid-phrase)
+  return [clean];
+}
+
+function splitLinesIntoSpokenSegments(lines: string[]): string[] {
+  const result: string[] = [];
+
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+
+    // Split on clear sentence boundaries while avoiding breaking decimals/URLs/handles
+    const sentences = clean
+      .split(/(?<=[.!?])\s+(?=[A-Z0-9"“‘@#])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sentence of sentences) {
+      const clauses = splitLongSentenceAtNaturalPause(sentence);
+      for (const clause of clauses) {
+        if (!clause) continue;
+        // Merge very short orphan fragments (<= 3 words) into previous segment when safe
+        const wordCount = clause.split(/\s+/).filter(Boolean).length;
+        const prev = result[result.length - 1];
+        if (prev && wordCount <= 3) {
+          const prevWords = prev.split(/\s+/).filter(Boolean).length;
+          if (prevWords + wordCount <= MAX_WORDS_PER_SPOKEN_SEGMENT) {
+            result[result.length - 1] = `${prev} ${clause}`;
+            continue;
+          }
+        }
+        result.push(clause);
+      }
+    }
+  }
+
+  return result;
 }
 
 function pickHighlightWord(text: string): string {
@@ -686,35 +775,31 @@ function buildStockHintFromExcerpt(text: string, brand: string, index: number): 
 const MAJOR_SECTION_SFX_PATTERN =
   /\b(kacamata\s*(?:1|2|3|pertama|kedua|ketiga)|solusi|kesimpulan|intinya|poin\s*(?:1|2|3|pertama|kedua|ketiga)|langkah\s*(?:1|2|3|pertama|kedua|ketiga)|rahasia|faktanya|cara\s+mengatasi|mulai\s+sekarang|simpan\s+video)\b/i;
 
-function computeMajorSfxIndices(beats: string[]): Map<number, SfxType> {
+function computeMajorSfxIndices(segments: string[]): Map<number, SfxType> {
   const map = new Map<number, SfxType>();
-  if (beats.length === 0) return map;
+  if (segments.length === 0) return map;
 
   // Always accent opening Hook & closing CTA
   map.set(0, 'bass_drop');
-  if (beats.length > 1) {
-    map.set(beats.length - 1, 'pop');
+  if (segments.length > 1) {
+    map.set(segments.length - 1, 'pop');
   }
 
-  // Only place mid-video whoosh SFX on major section transitions (at least 4 beats apart)
+  // Only place mid-video whoosh SFX on real section transitions (at least 2 full sentences apart)
   let lastPlaced = 0;
-  for (let i = 2; i < beats.length - 2; i++) {
-    if (i - lastPlaced < 4) continue;
-    if (MAJOR_SECTION_SFX_PATTERN.test(beats[i])) {
+  for (let i = 1; i < segments.length - 1; i++) {
+    if (i - lastPlaced < 2) continue;
+    if (MAJOR_SECTION_SFX_PATTERN.test(segments[i])) {
       map.set(i, 'whoosh');
       lastPlaced = i;
     }
   }
 
-  // If no explicit section keywords matched, add at most 2 subtle section pivots on longer scripts
-  const middleCount = map.size - (beats.length > 1 ? 2 : 1);
-  if (middleCount === 0 && beats.length >= 9) {
-    const p1 = Math.floor(beats.length / 3);
-    const p2 = Math.floor((beats.length * 2) / 3);
-    map.set(p1, 'whoosh');
-    if (p2 - p1 >= 4 && p2 < beats.length - 1) {
-      map.set(p2, 'whoosh');
-    }
+  // If no explicit section keyword matched, add at most 1–2 subtle section pivots on longer scripts
+  const middleCount = map.size - (segments.length > 1 ? 2 : 1);
+  if (middleCount === 0 && segments.length >= 5) {
+    const mid = Math.floor(segments.length / 2);
+    map.set(mid, 'whoosh');
   }
 
   return map;
@@ -735,21 +820,20 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
       ? spokenLines
       : [item.title, item.tagline, item.cta].map((v) => v.trim()).filter(Boolean);
 
-  const captionBeats: string[] = [];
-  for (const line of sourceLines) {
-    const chunks = splitLineIntoReadableChunks(line);
-    for (const chunk of chunks) {
-      const prev = captionBeats[captionBeats.length - 1];
-      if (prev && isNearDuplicateText(prev, chunk)) continue;
-      captionBeats.push(chunk);
-    }
+  const spokenSegmentsRaw = splitLinesIntoSpokenSegments(sourceLines);
+  const spokenSegments: string[] = [];
+  for (const segText of spokenSegmentsRaw) {
+    const prev = spokenSegments[spokenSegments.length - 1];
+    if (prev && isNearDuplicateText(prev, segText)) continue;
+    spokenSegments.push(segText);
   }
-  if (!captionBeats.length) {
-    captionBeats.push('Mulai hook pembuka Anda');
+  if (!spokenSegments.length) {
+    spokenSegments.push('Mulai hook pembuka Anda');
   }
 
-  // Cap segment count reasonably so Timeline remains snappy
-  const finalBeats = captionBeats.slice(0, 32);
+  // Keep segments at natural full-sentence level (typically 6–14 segments, max 24)
+  // On-screen 3–4 word viral caption pacing is rendered dynamically by captionChunks.ts!
+  const finalBeats = spokenSegments.slice(0, 24);
   const majorSfxMap = computeMajorSfxIndices(finalBeats);
 
   let cursor = 0;
@@ -757,9 +841,9 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
     const wordCount = beatText.split(/\s+/).filter(Boolean).length;
     const isOpening = idx === 0;
     const isClosing = idx === finalBeats.length - 1;
-    // Crisp Indonesian short-video pacing (~0.34s/word, min 0.95s, max 2.8s)
+    // Realistic natural Indonesian VO pacing (~0.38s/word + 0.35s breath, min 1.4s, max 8.5s)
     const duration = Number(
-      Math.max(0.95, Math.min(2.8, 0.25 + wordCount * 0.34)).toFixed(2)
+      Math.max(1.4, Math.min(8.5, 0.35 + wordCount * 0.38)).toFixed(2)
     );
     const startTime = Number(cursor.toFixed(2));
     const endTime = Number((startTime + duration).toFixed(2));
@@ -769,18 +853,18 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
       ? 'zoom_in'
       : isClosing
       ? 'zoom_out'
-      : idx % 3 === 1
+      : idx % 2 === 1
       ? 'static'
       : 'zoom_in';
 
-    // SFX strictly limited to major section transitions (Hook, Kacamata 1/2, Solusi, CTA)
+    // SFX strictly limited to major section transitions (Hook, section pivot, CTA)
     const sfxType: SfxType = majorSfxMap.get(idx) ?? 'none';
 
     const transition: TransitionType = isOpening
       ? 'none'
       : majorSfxMap.has(idx)
       ? 'whip_pan_left'
-      : idx % 3 === 0
+      : idx % 2 === 0
       ? 'crossfade'
       : 'none';
 
@@ -844,7 +928,7 @@ export function buildInstantPlanFromMarketeam(item: MarketeamQueueItem): Editing
       font_style: '"Plus Jakarta Sans", "Inter", sans-serif',
       primary_color: '#FFFFFF',
       highlight_color: accentColor,
-      pacing_rhythm: '1.2–2.2 detik / potong',
+      pacing_rhythm: 'Kalimat utuh natural · caption 3–4 kata/beat',
       theme_pack: 'viral_retention',
       card_style: 'bold_kinetic',
     },

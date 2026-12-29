@@ -672,17 +672,7 @@ export function isNarratorSpeakingAtTime(
   clips: Record<number, NarratorClip> | undefined,
   timeSec: number
 ): boolean {
-  if (!plan || !clips) return false;
-  for (let i = 0; i < plan.segments.length; i++) {
-    const seg = plan.segments[i];
-    const clip = clips[seg.segment_id];
-    if (!clip) continue;
-    const elapsed = timeSec - seg.start_time;
-    if (elapsed >= 0 && elapsed < clip.durationSec) {
-      return true;
-    }
-  }
-  return false;
+  return Boolean(findActiveNarratorAtTime(plan, clips, timeSec));
 }
 
 export function findActiveNarratorAtTime(
@@ -695,8 +685,11 @@ export function findActiveNarratorAtTime(
     const seg = plan.segments[i];
     const clip = clips[seg.segment_id];
     if (!clip) continue;
+    const isLast = i === plan.segments.length - 1;
+    const nextSegStart = isLast ? Infinity : plan.segments[i + 1].start_time;
+    const hardEnd = Math.min(seg.start_time + clip.durationSec - 0.02, nextSegStart);
     const elapsed = timeSec - seg.start_time;
-    if (elapsed >= 0 && elapsed < clip.durationSec - 0.02) {
+    if (elapsed >= 0 && timeSec < hardEnd) {
       return { clip, offsetSec: elapsed };
     }
   }
