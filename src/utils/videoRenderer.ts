@@ -329,7 +329,7 @@ function drawDynamicCaption(
     Math.max(DEFAULT_CAPTION_FONT_SCALE, seg.caption.font_scale ?? DEFAULT_CAPTION_FONT_SCALE)
   );
   const baseFontSize = Math.round(
-    (aspectMode === '9:16' ? width * 0.082 : height * 0.085) * fontScale
+    (aspectMode === '9:16' ? width * 0.07 : height * 0.078) * fontScale
   );
   const styleFontHint = (plan.style_profile?.font_style || '').toLowerCase();
   const isSerifCaption =
@@ -369,7 +369,7 @@ function drawDynamicCaption(
     return baseW;
   };
 
-  const maxLineWidth = height > width ? width * 0.72 : width * 0.84;
+  const maxLineWidth = height > width ? width * 0.78 : width * 0.84;
   const lines: Array<Array<{ word: string; flatIdx: number; tokenW: number }>> = [];
   let currentLine: Array<{ word: string; flatIdx: number; tokenW: number }> = [];
   let currentLineW = 0;
@@ -388,20 +388,30 @@ function drawDynamicCaption(
   });
   if (currentLine.length > 0) lines.push(currentLine);
 
-  const lineHeight = baseFontSize * 1.24;
+  // Rebalance 2-line captions when a single short word wraps awkwardly onto line 2
+  if (lines.length === 2 && lines[0].length >= 2 && lines[1].length === 1 && displayWords.length >= 3) {
+    const moved = lines[0][lines[0].length - 1];
+    const newLine2W = moved.tokenW + spaceWidth + lines[1][0].tokenW;
+    if (newLine2W <= maxLineWidth) {
+      lines[0].pop();
+      lines[1].unshift(moved);
+    }
+  }
+
+  const lineHeight = baseFontSize * 1.18;
   const totalBlockHeight = lines.length * lineHeight;
 
   const isVerticalFrame = height > width;
   let anchorY = height * 0.5;
   if (seg.caption.position === 'upper_center') {
-    anchorY = isVerticalFrame ? height * 0.27 : height * 0.24;
+    anchorY = isVerticalFrame ? height * 0.25 : height * 0.22;
   } else if (seg.caption.position === 'lower_third') {
-    // Vertical 9:16 safe-zone text bottom boundary is 74.5% (25.5% margin from bottom)
-    anchorY = isVerticalFrame ? height * 0.67 : height * 0.78;
+    // Vertical 9:16 safe-zone text bottom boundary sits cleanly above bottom UI
+    anchorY = isVerticalFrame ? height * 0.69 : height * 0.78;
   }
 
-  // Horizontal center within 8% left and 16.5% right safe-zone on vertical 9:16
-  const anchorX = isVerticalFrame ? width * (0.08 + (1 - 0.08 - 0.165) / 2) : width / 2;
+  // True horizontal center so captions always look balanced inside the frame
+  const anchorX = width / 2;
   ctx.translate(anchorX, anchorY + offsetY);
   ctx.scale(scale, scale);
 

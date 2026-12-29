@@ -1814,16 +1814,16 @@ export function PreviewMonitor({
     switch (displayCaptionSeg?.caption.position) {
       case 'upper_center':
         return isVertical
-          ? 'items-start pt-[22%] pl-[8%] pr-[16.5%]'
-          : 'items-start pt-10';
+          ? 'items-start pt-[20%] px-[8%]'
+          : 'items-start pt-[10%] px-[8%]';
       case 'lower_third':
         return isVertical
-          ? 'items-end pb-[26.5%] pl-[8%] pr-[16.5%]'
-          : 'items-end pb-12';
+          ? 'items-end pb-[24%] px-[8%]'
+          : 'items-end pb-[10%] px-[8%]';
       default:
         return isVertical
-          ? 'items-center pl-[8%] pr-[16.5%]'
-          : 'items-center';
+          ? 'items-center px-[8%]'
+          : 'items-center px-[8%]';
     }
   })();
 
@@ -1852,19 +1852,21 @@ export function PreviewMonitor({
     );
     const segTextColor = seg.caption.text_color || primaryColor;
     const segHighlightColor = seg.caption.highlight_color || highlightColor;
-    const basePx = aspectMode === '9:16' ? 28 : 34;
-    const computedFontPx = Math.round(basePx * fontScale);
+    const fontSizeExpr =
+      aspectMode === '9:16'
+        ? `clamp(11px, ${(7.0 * fontScale).toFixed(2)}cqw, ${Math.round(30 * fontScale)}px)`
+        : `clamp(12px, ${(4.9 * fontScale).toFixed(2)}cqw, ${Math.round(34 * fontScale)}px)`;
 
     const boxClass =
       boxStyle === 'accent_box'
-        ? 'bg-[#EA580C] rounded-lg px-3.5 py-1.5 shadow-lg'
+        ? 'bg-[#EA580C] rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg'
         : boxStyle === 'dark_box'
-        ? 'bg-[#080B10]/85 border border-white/10 rounded-lg px-3.5 py-1.5 shadow-lg'
+        ? 'bg-[#080B10]/85 border border-white/10 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg'
         : boxStyle === 'white_box'
-        ? 'bg-white rounded-lg px-3.5 py-1.5 shadow-xl'
+        ? 'bg-white rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-xl'
         : boxStyle === 'highlight_pill'
-        ? 'bg-[#0B0E14]/90 rounded-lg px-3.5 py-1.5 shadow-lg border-l-4'
-        : 'px-4 py-2';
+        ? 'bg-[#0B0E14]/90 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg border-l-4'
+        : 'px-2 py-1';
 
     const resolvedBaseColor =
       boxStyle === 'accent_box'
@@ -1875,11 +1877,11 @@ export function PreviewMonitor({
 
     const textShadowStyle =
       boxStyle === 'outline_thick'
-        ? '0 3px 0 #0B0E14, -2px -2px 0 #0B0E14, 2px -2px 0 #0B0E14, -2px 2px 0 #0B0E14, 2px 2px 0 #0B0E14, 0 6px 14px rgba(0,0,0,0.95)'
+        ? '0 2px 0 #0B0E14, -1.5px -1.5px 0 #0B0E14, 1.5px -1.5px 0 #0B0E14, -1.5px 1.5px 0 #0B0E14, 1.5px 1.5px 0 #0B0E14, 0 4px 10px rgba(0,0,0,0.95)'
         : boxStyle === 'neon_glow'
-        ? `0 0 12px ${segHighlightColor}, 0 0 24px ${segHighlightColor}99, 0 2px 6px rgba(0,0,0,0.9)`
+        ? `0 0 10px ${segHighlightColor}, 0 0 20px ${segHighlightColor}99, 0 2px 5px rgba(0,0,0,0.9)`
         : boxStyle === 'none'
-        ? '0 2px 10px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)'
+        ? '0 2px 8px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.9)'
         : undefined;
 
     const styleFontHint = (plan?.style_profile?.font_style || '').toLowerCase();
@@ -1896,10 +1898,10 @@ export function PreviewMonitor({
       <div
         key={`cap-${seg.segment_id}-${isLiveSeg ? chunkIdx : 0}`}
         style={boxStyle === 'highlight_pill' ? { borderLeftColor: segHighlightColor } : undefined}
-        className={`${animClass} text-center max-w-[88%] ${boxClass}`}
+        className={`${animClass} text-center max-w-[96%] mx-auto ${boxClass}`}
       >
         <p
-          className={`font-display leading-tight tracking-tight ${
+          className={`font-display leading-[1.18] tracking-tight inline-flex flex-wrap items-center justify-center gap-x-[0.26em] gap-y-[0.06em] [text-wrap:balance] ${
             activePreset?.fontWeight || 'font-extrabold'
           } ${
             hasExplicitCase || activePreset?.captionCase === 'title' || isSerifCaption
@@ -1908,7 +1910,7 @@ export function PreviewMonitor({
           }`}
           style={{
             color: resolvedBaseColor,
-            fontSize: `${computedFontPx}px`,
+            fontSize: fontSizeExpr,
             fontFamily: captionFontFamily,
             textShadow: textShadowStyle,
           }}
@@ -1927,7 +1929,7 @@ export function PreviewMonitor({
               <span
                 key={`${word}-${idx}`}
                 style={isMatch ? { color: matchColor } : undefined}
-                className={isMatch ? 'inline-block scale-[1.06] mx-1' : 'inline-block mx-1'}
+                className={isMatch ? 'inline-block scale-[1.05] origin-center' : 'inline-block'}
               >
                 {word}
               </span>
@@ -1944,10 +1946,10 @@ export function PreviewMonitor({
         fillHeight ? 'h-full overflow-hidden' : ''
       }`}
     >
-      {/* Monitor Header Toolbar (Single-row clean layout to maximize video canvas) */}
+      {/* Monitor Header Toolbar (Single-row on desktop, clean wrapped layout on mobile) */}
       <div
-        className={`flex items-center justify-between gap-2 border-b border-[#1F2735] bg-[#11161F] shrink-0 ${
-          compact ? 'px-3 py-2' : 'px-3.5 sm:px-5 py-2.5'
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-[#1F2735] bg-[#11161F] shrink-0 w-full min-w-0 ${
+          compact ? 'px-3 py-2' : 'px-3 sm:px-5 py-2'
         }`}
       >
         <div className="flex items-center gap-1.5 text-xs text-[#94A3B8] min-w-0 truncate">
@@ -1970,7 +1972,7 @@ export function PreviewMonitor({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0 max-w-full">
           {/* Compact Aspect Ratio Switch */}
           <div className="flex items-center p-0.5 rounded-md bg-[#0B0E14] border border-[#1F2735]">
             <button
@@ -2416,14 +2418,14 @@ export function PreviewMonitor({
                 }
               : undefined
           }
-          className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] ${
+          className={`relative overflow-hidden rounded-lg border border-[#1F2735] bg-[#0E131B] [container-type:inline-size] ${
             fillHeight
               ? aspectMode === '9:16'
                 ? 'aspect-[9/16]'
                 : 'aspect-video'
               : aspectMode === '9:16'
               ? compact
-                ? 'w-[180px] sm:w-[205px] lg:w-[clamp(180px,64%,360px)] aspect-[9/16]'
+                ? 'w-[210px] sm:w-[220px] lg:w-[clamp(180px,64%,360px)] aspect-[9/16]'
                 : 'w-[240px] sm:w-[270px] aspect-[9/16]'
               : compact
               ? 'w-full max-w-full aspect-video'

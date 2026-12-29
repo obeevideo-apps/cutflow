@@ -3486,7 +3486,6 @@ export default function App() {
             cancelled: false,
             message: summary,
           });
-          setCloudBanner({ tone: 'success', text: summary });
         } catch (err) {
           if (controller.signal.aborted) {
             if (activeProjectIdRef.current === targetProjectId) {
@@ -5173,7 +5172,7 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Save, Reset, Install App & Primary Action */}
-        <div className="shrink-0 flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0 max-w-full">
           <button
             type="button"
             onClick={handleSaveLocalAndCloud}
@@ -5311,7 +5310,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`mx-3 sm:mx-4 mt-2 px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+          className={`mx-3 sm:mx-4 mt-2 px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-xs shrink-0 min-w-0 ${
             narratorBatchState.failedSegmentIds.length > 0
               ? 'border-[#B45309]/60 bg-[#1C1610] text-[#FDE68A]'
               : narratorBatchState.running
@@ -5321,15 +5320,15 @@ export default function App() {
               : 'border-[#166534]/60 bg-[#0D1A13] text-[#BBF7D0]'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
             {narratorBatchState.running ? (
-              <Loader2 className="w-3.5 h-3.5 text-[#EA580C] animate-spin shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 text-[#EA580C] animate-spin shrink-0 mt-0.5 sm:mt-0" />
             ) : narratorBatchState.failedSegmentIds.length > 0 ? (
-              <AlertCircle className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+              <AlertCircle className="w-3.5 h-3.5 text-[#FBBF24] shrink-0 mt-0.5 sm:mt-0" />
             ) : (
-              <Volume2 className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
+              <Volume2 className="w-3.5 h-3.5 text-[#4ADE80] shrink-0 mt-0.5 sm:mt-0" />
             )}
-            <span className="font-medium truncate">
+            <span className="font-medium leading-snug break-words min-w-0">
               {narratorBatchState.message}
               {narratorBatchState.running && narratorBatchState.fallbackCount > 0
                 ? ` · ${narratorBatchState.fallbackCount} fallback Edge`
@@ -5337,7 +5336,7 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {narratorBatchState.running ? (
               <button
                 type="button"

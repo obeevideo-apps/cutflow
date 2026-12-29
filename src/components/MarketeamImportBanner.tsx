@@ -227,29 +227,29 @@ export function MarketeamImportBanner({
             </div>
 
             {/* 1-Click Action Buttons */}
-            <div className="flex flex-col sm:flex-row lg:flex-col gap-2 shrink-0">
+            <div className="flex flex-col sm:flex-row lg:flex-col gap-2 w-full lg:w-auto min-w-0">
               <button
                 type="button"
                 onClick={() => onFillStudioForm(activeItem)}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#38BDF8] hover:text-white text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md border border-[#242E3F] bg-[#161C27] hover:border-[#38BDF8] hover:text-white text-xs font-medium text-[#E2E8F0] transition-colors cursor-pointer text-center leading-snug"
               >
-                <FileText className="w-3.5 h-3.5 text-[#38BDF8]" />
-                Isi Form Analisis di Tab Studio
+                <FileText className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                <span>Isi Form Analisis di Tab Studio</span>
               </button>
 
               {confirmOverwrite ? (
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleDraftClick}
-                    className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                    className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors cursor-pointer text-center leading-snug"
                   >
-                    Ya, Buat Draft (Undo tersedia)
+                    <span>Ya, Buat Draft (Undo tersedia)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmOverwrite(false)}
-                    className="px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#0B0E14] text-xs text-[#94A3B8] hover:text-white cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-md border border-[#242E3F] bg-[#0B0E14] text-xs text-[#94A3B8] hover:text-white cursor-pointer shrink-0"
                   >
                     Batal
                   </button>
@@ -258,10 +258,10 @@ export function MarketeamImportBanner({
                 <button
                   type="button"
                   onClick={handleDraftClick}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] text-xs font-semibold text-white transition-colors cursor-pointer text-center leading-snug"
                 >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  Buat Draft Rencana Editing ke Timeline (Instan)
+                  <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Buat Draft Rencana Editing ke Timeline</span>
                 </button>
               )}
             </div>
@@ -282,14 +282,14 @@ export function MarketeamImportBanner({
               </label>
 
               {autoVoEnabled && onNarratorProviderChange && onNarratorVoiceChange && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-[#94A3B8]">Provider</span>
+                <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] text-[#94A3B8] w-12 sm:w-auto shrink-0">Provider</span>
                     <select
                       aria-label="Pilih provider suara VO otomatis"
                       value={narratorProvider}
                       onChange={(e) => onNarratorProviderChange(e.target.value as NarratorProviderId)}
-                      className="h-7 px-2 rounded border border-[#242E3F] bg-[#0B0E14] text-[11px] text-white focus:outline-none focus:border-[#EA580C] cursor-pointer"
+                      className="h-7 px-2 rounded border border-[#242E3F] bg-[#0B0E14] text-[11px] text-white focus:outline-none focus:border-[#EA580C] cursor-pointer flex-1 sm:flex-none min-w-0"
                     >
                       {NARRATOR_PROVIDERS.map((p) => {
                         const isReady =
@@ -309,13 +309,13 @@ export function MarketeamImportBanner({
                     </select>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-[#94A3B8]">Suara</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] text-[#94A3B8] w-12 sm:w-auto shrink-0">Suara</span>
                     <select
                       aria-label="Pilih karakter suara VO otomatis"
                       value={narratorVoiceId || voiceOptions[0]?.id || ''}
                       onChange={(e) => onNarratorVoiceChange(e.target.value as NarratorVoiceId)}
-                      className="h-7 px-2 rounded border border-[#242E3F] bg-[#0B0E14] text-[11px] text-white focus:outline-none focus:border-[#EA580C] cursor-pointer max-w-[200px]"
+                      className="h-7 px-2 rounded border border-[#242E3F] bg-[#0B0E14] text-[11px] text-white focus:outline-none focus:border-[#EA580C] cursor-pointer flex-1 sm:flex-none sm:max-w-[200px] min-w-0"
                     >
                       {voiceOptions.map((v) => (
                         <option key={v.id} value={v.id}>
