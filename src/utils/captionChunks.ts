@@ -22,10 +22,66 @@ function getWordPauseWeight(word: string): number {
   return weight;
 }
 
+const GLUE_WORDS_ID = new Set([
+  'di',
+  'ke',
+  'dari',
+  'yang',
+  'dan',
+  'atau',
+  'pada',
+  'saat',
+  'bukan',
+  'tanpa',
+  'sejak',
+  'dalam',
+  'karena',
+  'untuk',
+  'dengan',
+  'si',
+  'sang',
+  'para',
+  'tiap',
+  'setiap',
+  'paling',
+  'lebih',
+  'sudah',
+  'belum',
+  'akan',
+  'bisa',
+  'harus',
+  'mau',
+  'gak',
+  'nggak',
+  'tidak',
+  'tak',
+  'cuma',
+  'hanya',
+  'biar',
+  'agar',
+  'buat',
+  'rp',
+]);
+
+function shouldAvoidBreakAfter(word: string): boolean {
+  const trimmed = word.trim();
+  if (!trimmed) return false;
+  // Never break on a word that ends a clause/sentence — punctuation breaks are good!
+  if (/[,;:—–.!?]["”']?$/.test(trimmed)) return false;
+  // Strip outer quotes/symbols for token check
+  const bare = trimmed.replace(/^["“'(\[]+|["”')\]]+$/g, '').toLowerCase();
+  if (!bare) return false;
+  // Keep numbers glued to their following unit/noun (e.g., "7 harinya", "10 episode", "1 tempat")
+  if (/^\d+([.,]\d+)?%?$/.test(bare)) return true;
+  // Keep currency/short glue words attached to the next word
+  if (GLUE_WORDS_ID.has(bare)) return true;
+  return false;
+}
+
 /**
  * Splits a full spoken sentence into punchy, viral 3–4 word display chunks
- * while preferring natural punctuation pauses (comma, dash, semicolon) so
- * phrases stay readable and never break awkwardly.
+ * while preferring natural punctuation pauses (comma, dash, semicolon) and
+ * keeping numbers / short prepositions glued to their following word.
  */
 export function splitCaptionIntoDisplayChunks(text: string): string[][] {
   const words = text.trim().split(/\s+/).filter(Boolean);
@@ -67,6 +123,33 @@ export function splitCaptionIntoDisplayChunks(text: string): string[][] {
         chosenTake = 4;
       } else {
         chosenTake = MAX_WORDS_PER_DISPLAY_CHUNK;
+      }
+
+      // Adjust boundary so we never end a chunk on a bare number or short glue word
+      if (shouldAvoidBreakAfter(words[cursor + chosenTake - 1])) {
+        let adjusted = -1;
+        // Prefer stepping back (2..chosenTake-1) so the number/glue word starts the next chunk
+        for (let back = chosenTake - 1; back >= 2; back--) {
+          if (
+            !shouldAvoidBreakAfter(words[cursor + back - 1]) &&
+            words.length - (cursor + back) >= 2
+          ) {
+            adjusted = back;
+            break;
+          }
+        }
+        // Otherwise allow expanding slightly to 5 words if it cleanly captures the next word
+        if (
+          adjusted === -1 &&
+          chosenTake + 1 <= MAX_WORDS_PER_DISPLAY_CHUNK + 1 &&
+          words.length - (cursor + chosenTake + 1) >= 2 &&
+          !shouldAvoidBreakAfter(words[cursor + chosenTake])
+        ) {
+          adjusted = chosenTake + 1;
+        }
+        if (adjusted !== -1) {
+          chosenTake = adjusted;
+        }
       }
     }
 

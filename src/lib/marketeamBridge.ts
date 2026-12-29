@@ -439,10 +439,104 @@ function splitIntoSentences(line: string): string[] {
     .filter(Boolean);
 }
 
+const CTA_GENERIC_WORDS = new Set([
+  'komen',
+  'komentar',
+  'comment',
+  'tulis',
+  'ketik',
+  'bawah',
+  'dibawah',
+  'sekarang',
+  'ya',
+  'yuk',
+  'aja',
+  'saja',
+  'langsung',
+  'aku',
+  'kami',
+  'kita',
+  'kamu',
+  'anda',
+  'ini',
+  'itu',
+  'dan',
+  'di',
+  'ke',
+  'yang',
+  'untuk',
+  'dengan',
+  'gratis',
+  'tanpa',
+  'kartu',
+  'kredit',
+  'kalau',
+  'mau',
+  'biar',
+  'link',
+  'bio',
+  'dm',
+  'chat',
+  'klik',
+  'cek',
+  'coba',
+]);
+
+const CTA_ACTION_PATTERN_GLOBAL =
+  /\b(komen|komentar|comment|tulis|ketik|dm|chat|klik|simpan|save|share|bagikan|follow|ikuti|daftar|cek|coba)\b/gi;
+
+function extractCtaActionFamilies(text: string): Set<string> {
+  const families = new Set<string>();
+  const matches = text.matchAll(CTA_ACTION_PATTERN_GLOBAL);
+  for (const m of matches) {
+    const w = m[1].toLowerCase();
+    if (w === 'komen' || w === 'komentar' || w === 'comment' || w === 'tulis' || w === 'ketik') {
+      families.add('comment');
+    } else if (w === 'simpan' || w === 'save') {
+      families.add('save');
+    } else if (w === 'share' || w === 'bagikan') {
+      families.add('share');
+    } else if (w === 'follow' || w === 'ikuti') {
+      families.add('follow');
+    } else if (w === 'dm' || w === 'chat') {
+      families.add('dm');
+    } else {
+      families.add(w);
+    }
+  }
+  return families;
+}
+
+function isDuplicateCta(existingLines: string[], candidate: string): boolean {
+  const candNorm = normalizeForDedupe(candidate);
+  const candFamilies = extractCtaActionFamilies(candNorm);
+  if (candFamilies.size === 0) return false;
+  const candWords = candNorm.split(' ').filter((w) => w.length >= 3);
+  const candKeywords = candWords.filter((w) => !CTA_GENERIC_WORDS.has(w));
+  if (candKeywords.length === 0) return false;
+
+  // Check only the recent/final sentences so we don't accidentally drop body mentions
+  const startIdx = Math.max(0, existingLines.length - 4);
+  for (let i = startIdx; i < existingLines.length; i++) {
+    const prevNorm = normalizeForDedupe(existingLines[i]);
+    const prevFamilies = extractCtaActionFamilies(prevNorm);
+    let hasSharedFamily = false;
+    candFamilies.forEach((fam) => {
+      if (prevFamilies.has(fam)) hasSharedFamily = true;
+    });
+    if (!hasSharedFamily) continue;
+    const prevSet = new Set(prevNorm.split(' ').filter((w) => w.length >= 3));
+    if (candKeywords.some((kw) => prevSet.has(kw))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Strips standalone script section labels (HOOK:, BODY:, CTA:, VISUAL:, etc.),
  * separates visual direction lines, and deduplicates repeated opening/consecutive lines
- * so spoken transcript & captions stay clean and never play the opening sentence twice.
+ * and repeated closing CTAs so spoken transcript & captions stay clean.
  */
 export function extractCleanScriptAndVisualNotes(
   rawScript: string,
@@ -463,6 +557,10 @@ export function extractCleanScriptAndVisualNotes(
     if (prev && isNearDuplicateText(prev, clean)) return;
     // Prevent opening hook sentence from repeating in the first few spoken entries
     if (openingSentence && spokenLines.length <= 4 && isNearDuplicateText(openingSentence, clean)) {
+      return;
+    }
+    // Prevent redundant short CTA echoes near the end (e.g. "komen MARKETEAM di bawah ya" + "Komentar MARKETEAM")
+    if (clean.split(/\s+/).length <= 8 && isDuplicateCta(spokenLines, clean)) {
       return;
     }
     if (!openingSentence) {
@@ -547,7 +645,8 @@ export function extractCleanScriptAndVisualNotes(
     const ctaProbe = ctaNorm.slice(0, Math.min(24, ctaNorm.length));
     const alreadyExists =
       (ctaProbe && joinedNorm.includes(ctaProbe)) ||
-      spokenLines.some((l) => isNearDuplicateText(l, cleanCta));
+      spokenLines.some((l) => isNearDuplicateText(l, cleanCta)) ||
+      isDuplicateCta(spokenLines, cleanCta);
     if (!alreadyExists) {
       pushUniqueSentence(cleanCta);
     }

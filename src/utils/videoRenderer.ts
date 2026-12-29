@@ -291,34 +291,36 @@ function drawDynamicCaption(
     : rawWords.map((w) => (isUppercase ? w.toUpperCase() : w));
   const highlightedIndices = getHighlightedWordIndices(displayWords, seg.caption.highlight_word || '');
 
-  // Entry animation progress (first 0.2s of each active sub-caption beat)
+  // Snappy entry animation progress (first 0.11s of each active sub-caption beat)
   const localElapsed = subChunk ? subChunk.chunkElapsedSec : segElapsed;
-  const animT = Math.min(1, Math.max(0, localElapsed / 0.2));
+  const animDur = seg.caption.animation === 'fade_clean' ? 0.14 : 0.11;
+  const animT = Math.min(1, Math.max(0, localElapsed / animDur));
   const ease = 1 - Math.pow(1 - animT, 3);
+  const punchAlpha = 0.35 + 0.65 * ease;
   let alpha = 1;
   let scale = 1;
   let offsetY = 0;
 
   switch (seg.caption.animation) {
     case 'pop_scale':
-      alpha = ease;
-      scale = 0.8 + 0.2 * ease;
-      offsetY = (1 - ease) * 14;
+      alpha = punchAlpha;
+      scale = 0.86 + 0.14 * ease;
+      offsetY = (1 - ease) * 12;
       break;
     case 'slide_up':
-      alpha = ease;
-      offsetY = (1 - ease) * 28;
+      alpha = punchAlpha;
+      offsetY = (1 - ease) * 22;
       break;
     case 'punch_impact':
-      alpha = ease;
-      scale = 1.24 - 0.24 * ease;
+      alpha = punchAlpha;
+      scale = 1.18 - 0.18 * ease;
       break;
     case 'fade_clean':
       alpha = ease;
       break;
     case 'glitch_reveal':
-      alpha = animT < 0.4 ? 0.65 : 1;
-      scale = 0.92 + 0.08 * ease;
+      alpha = animT < 0.4 ? 0.72 : 1;
+      scale = 0.94 + 0.06 * ease;
       break;
   }
 
@@ -891,6 +893,26 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
             ? findStackedFootageClipsAtTime(videoClips, visualTime, plan.footage_layers)
             : [];
           const activeClip = stackedFootageClips.find((c) => !c.media_id) || null;
+          // Precompute last fullscreen clip on timeline so shorter background footage
+          // cleanly holds its final frame instead of turning pure black under Master VO.
+          const getClipEnd = (c: typeof videoClips[number]) => c.timeline_start + c.duration;
+          const maxFootageTimelineEnd = videoClips.reduce(
+            (max, c) => Math.max(max, getClipEnd(c)),
+            0
+          );
+          const isHoldingTailFrame =
+            tv.footage &&
+            stackedFootageClips.length === 0 &&
+            videoClips.length > 0 &&
+            visualTime >= maxFootageTimelineEnd - 0.02;
+          const tailHoldClip = isHoldingTailFrame
+            ? [...videoClips]
+                .filter((c) => c.overlay?.mode !== 'overlay')
+                .sort((a, b) => getClipEnd(b) - getClipEnd(a))[0] ||
+              [...videoClips].sort((a, b) => getClipEnd(b) - getClipEnd(a))[0] ||
+              null
+            : null;
+          const holdMainVideo = Boolean(tailHoldClip && !tailHoldClip.media_id && mainVideo);
           if (mainVideo) {
             if (activeClip) {
               const { rate, sourceTime: expectedSrc } = getClipPlaybackStateAtTime(
@@ -925,6 +947,23 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               if (voiceGainNode) {
                 const targetVoice = activeClip.muted ? 0 : Math.max(0, Math.min(1.5, voiceVolume));
                 voiceGainNode.gain.setTargetAtTime(targetVoice, audioCtx.currentTime, 0.02);
+              }
+            } else if (holdMainVideo && tailHoldClip) {
+              activeFootageClipId = tailHoldClip.clip_id;
+              if (!mainVideo.paused) mainVideo.pause();
+              const rawHoldEnd = Number.isFinite(mainVideo.duration) && mainVideo.duration > 0
+                ? Math.min(tailHoldClip.source_end, mainVideo.duration)
+                : tailHoldClip.source_end;
+              const holdTime = Math.max(0, rawHoldEnd - 0.05);
+              if (Math.abs(mainVideo.currentTime - holdTime) > 0.15) {
+                try {
+                  mainVideo.currentTime = holdTime;
+                } catch {
+                  // ignore
+                }
+              }
+              if (voiceGainNode) {
+                voiceGainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.02);
               }
             } else {
               activeFootageClipId = null;
@@ -1122,8 +1161,28 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
                 baseVisual = brollFallbackImg;
               }
             }
-            if (!baseVisual && (activeClip || (!mainVideo && clampedTime >= baseTotalDuration - 0.02))) {
+            const holdExtraEntry =
+              tailHoldClip && tailHoldClip.media_id
+                ? loadedExtraFootageMap.get(tailHoldClip.media_id)
+                : undefined;
+            if (!baseVisual && (activeClip || holdMainVideo || (!mainVideo && clampedTime >= baseTotalDuration - 0.02))) {
               baseVisual = mainVideo || creatorFallbackImg;
+            } else if (!baseVisual && holdExtraEntry && tailHoldClip) {
+              const extraVid = holdExtraEntry.video;
+              if (!extraVid.paused) extraVid.pause();
+              const rawHoldEnd =
+                Number.isFinite(extraVid.duration) && extraVid.duration > 0
+                  ? Math.min(tailHoldClip.source_end, extraVid.duration)
+                  : tailHoldClip.source_end;
+              const holdTime = Math.max(0, rawHoldEnd - 0.05);
+              if (Math.abs(extraVid.currentTime - holdTime) > 0.15) {
+                try {
+                  extraVid.currentTime = holdTime;
+                } catch {
+                  // ignore
+                }
+              }
+              baseVisual = extraVid;
             }
           }
 

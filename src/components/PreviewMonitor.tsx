@@ -557,10 +557,22 @@ export function PreviewMonitor({
       ? findStackedFootageClipsAtTime(clips, t, currentPlan.footage_layers)
       : [];
     const mainActiveClip = stackedClips.find((c) => !c.media_id) || null;
+    const getClipEnd = (c: typeof clips[number]) => c.timeline_start + c.duration;
+    const maxFootageEnd = clips.reduce((max, c) => Math.max(max, getClipEnd(c)), 0);
+    const tailHoldClip =
+      vis.footage && stackedClips.length === 0 && clips.length > 0 && t >= maxFootageEnd - 0.02
+        ? [...clips]
+            .filter((c) => c.overlay?.mode !== 'overlay')
+            .sort((a, b) => getClipEnd(b) - getClipEnd(a))[0] ||
+          [...clips].sort((a, b) => getClipEnd(b) - getClipEnd(a))[0] ||
+          null
+        : null;
     const hasFullscreenUpperClip = stackedClips.some(
       (c) => (c.layer ?? 0) > 0 && c.overlay?.mode !== 'overlay' && Boolean(c.media_id && footageMediaAssetsRef.current[c.media_id])
     );
-    const footageVisibleNow = Boolean(vis.footage && mainActiveClip);
+    const footageVisibleNow = Boolean(
+      vis.footage && (mainActiveClip || (tailHoldClip && !tailHoldClip.media_id))
+    );
 
     const nextCapId = capMatch?.seg.segment_id ?? null;
     if (nextCapId !== liveCapSegIdRef.current) {
