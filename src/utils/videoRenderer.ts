@@ -27,6 +27,7 @@ import {
 import {
   applyCaptionTextCase,
   isNarratorSpeakingAtTime,
+  MASTER_NARRATOR_SEGMENT_ID,
   NARRATOR_DUCK_FACTOR,
   type NarratorClip,
 } from './narratorAudio';
@@ -706,19 +707,34 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
   narratorGainNode.gain.value = Math.max(0, Math.min(1.5, narratorVolume));
   narratorGainNode.connect(audioDestination);
   if (narratorClips && Object.keys(narratorClips).length > 0 && narratorVolume > 0) {
-    for (const seg of plan.segments) {
-      const clip = narratorClips[seg.segment_id];
-      if (!clip) continue;
+    const masterClip = narratorClips[MASTER_NARRATOR_SEGMENT_ID];
+    if (masterClip) {
       try {
-        const arr = await clip.blob.arrayBuffer();
+        const arr = await masterClip.blob.arrayBuffer();
         const buffer = await audioCtx.decodeAudioData(arr.slice(0));
         decodedNarratorClips.push({
-          segmentId: seg.segment_id,
-          startSec: Math.max(0, seg.start_time),
+          segmentId: MASTER_NARRATOR_SEGMENT_ID,
+          startSec: 0,
           buffer,
         });
       } catch {
-        // Ignore single broken clip so export still succeeds
+        // Ignore broken master clip gracefully
+      }
+    } else {
+      for (const seg of plan.segments) {
+        const clip = narratorClips[seg.segment_id];
+        if (!clip) continue;
+        try {
+          const arr = await clip.blob.arrayBuffer();
+          const buffer = await audioCtx.decodeAudioData(arr.slice(0));
+          decodedNarratorClips.push({
+            segmentId: seg.segment_id,
+            startSec: Math.max(0, seg.start_time),
+            buffer,
+          });
+        } catch {
+          // Ignore single broken clip so export still succeeds
+        }
       }
     }
   }

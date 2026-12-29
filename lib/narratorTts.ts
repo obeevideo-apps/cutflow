@@ -167,7 +167,7 @@ class NarratorTtsError extends Error {
   }
 }
 
-const MAX_TEXT_LENGTH = 2000;
+const MAX_TEXT_LENGTH = 3500;
 const TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 const ELEVENLABS_MODEL_ID = 'eleven_multilingual_v2';
 const ELEVENLABS_API_BASE = 'https://api.elevenlabs.io/v1/text-to-speech';
@@ -437,8 +437,8 @@ async function generateWithEdgeTts(
   const escapedText = escapeXml(text);
 
   const tts = new MsEdgeTTS({
-    connectionTimeoutMs: 12000,
-    synthesisTimeoutMs: 25000,
+    connectionTimeoutMs: 15000,
+    synthesisTimeoutMs: 45000,
   });
 
   try {
@@ -456,7 +456,7 @@ async function generateWithEdgeTts(
         if (settled) return;
         settled = true;
         reject(new NarratorTtsError(504, 'Koneksi Microsoft Edge TTS melebihi batas waktu. Coba lagi atau gunakan Gemini TTS.'));
-      }, 25000);
+      }, 45000);
 
       audioStream.on('data', (chunk: Buffer | Uint8Array) => {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -531,7 +531,7 @@ async function generateWithElevenLabs(
 
   const endpoint = `${ELEVENLABS_API_BASE}/${encodeURIComponent(voiceInfo.apiVoiceId)}?output_format=mp3_44100_128`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const timeout = setTimeout(() => controller.abort(), 45000);
 
   try {
     const response = await fetch(endpoint, {

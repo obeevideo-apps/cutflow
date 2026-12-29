@@ -3199,11 +3199,16 @@ export function TimelineWorkbench({
               {/* Audio Narator AI (TTS) Status & Mixer */}
               {(() => {
                 const clipList = narratorClips ? Object.values(narratorClips) : [];
+                const masterClip = narratorClips?.[0];
                 const narratorReady = clipList.length > 0;
-                const narratorTotalDur = clipList.reduce((acc, c) => acc + (c.durationSec || 0), 0);
+                const narratorTotalDur = masterClip
+                  ? masterClip.durationSec
+                  : clipList.reduce((acc, c) => acc + (c.durationSec || 0), 0);
                 const narratorVol = audioMix.narratorVolume ?? 1;
                 const narratorDuck = audioMix.narratorDucking !== false;
-                const providerSet = new Set(clipList.map((c) => c.provider || 'gemini'));
+                const providerSet = new Set(
+                  (masterClip ? [masterClip] : clipList).map((c) => c.provider || 'gemini')
+                );
                 const providerTag =
                   providerSet.size === 0
                     ? ''
@@ -3229,7 +3234,9 @@ export function TimelineWorkbench({
                         }`}
                       >
                         {narratorReady
-                          ? `${providerTag} · ${clipList.length}/${plan.segments.length} seg (${narratorTotalDur.toFixed(1)}s)`
+                          ? masterClip
+                            ? `${providerTag} · Master VO utuh (${narratorTotalDur.toFixed(1)}s)`
+                            : `${providerTag} · ${clipList.length}/${plan.segments.length} seg (${narratorTotalDur.toFixed(1)}s)`
                           : 'Belum dibuat'}
                       </span>
                     </div>

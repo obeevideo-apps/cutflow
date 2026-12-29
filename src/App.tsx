@@ -94,12 +94,17 @@ import {
 } from './utils/formatters';
 import { generateSrtContent, type BRollAsset } from './utils/videoRenderer';
 import {
+  buildMasterNarrationScript,
+  computeProportionalSegmentDurations,
+  concatAudioBlobsToWav,
   DEFAULT_NARRATOR_PROVIDER_ID,
   DEFAULT_NARRATOR_VOICE_ID,
   fetchNarratorProviderStatus,
   getDefaultVoiceForProvider,
   hashNarrationText,
+  MASTER_NARRATOR_SEGMENT_ID,
   resolveVoiceForProvider,
+  splitTextForMasterTts,
   stitchNarratorClipsToWav,
   synthesizeNarratorSegment,
   synthesizeNarratorSegmentResilient,
@@ -3152,6 +3157,10 @@ export default function App() {
           setSelectedSegmentId(seg.segment_id);
           handleRequestSeek(seg.start_time, seg.segment_id);
         }
+      } else if (narratorClipsRef.current[MASTER_NARRATOR_SEGMENT_ID]) {
+        const firstSegId = currentPlan.segments[0]?.segment_id ?? null;
+        if (firstSegId !== null) setSelectedSegmentId(firstSegId);
+        handleRequestSeek(0, firstSegId ?? undefined);
       } else {
         const firstWithClip = currentPlan.segments.find(
           (s) => Boolean(narratorClipsRef.current[s.segment_id])
@@ -3281,6 +3290,245 @@ export default function App() {
       const targetProjectId = activeProjectIdRef.current;
       const sourcePlan = opts?.planSnapshot ?? planRef.current;
       if (!sourcePlan || sourcePlan.segments.length === 0) return;
+
+      // Primary path (KinetikFlow-style): Single continuous Master VO track covering the full script
+      // Decoupled from segment cuts so narration NEVER gets chopped, overlapped, or rate-limited mid-video.
+      if (!opts?.targetSegmentIds) {
+        const masterScript = buildMasterNarrationScript(sourcePlan);
+        if (!masterScript) {
+          if (!opts?.isAutoMarketeam) {
+            setNarratorError('Tidak ada teks narasi yang bisa dibacakan.');
+          }
+          return;
+        }
+        const scriptHash = hashNarrationText(masterScript);
+        if (opts?.onlyMissing) {
+          const existingMaster = narratorClipsRef.current[MASTER_NARRATOR_SEGMENT_ID];
+          if (existingMaster) {
+            const matches = existingMaster.textHash
+              ? existingMaster.textHash === scriptHash
+              : existingMaster.text.trim() === masterScript;
+            if (matches) return;
+          }
+        }
+
+        if (narratorAbortRef.current) {
+          narratorAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        narratorAbortRef.current = controller;
+
+        const textParts = splitTextForMasterTts(masterScript, 3200);
+        setIsGeneratingNarrator(true);
+        setNarratorError(null);
+        setNarratorProgress(
+          textParts.length > 1
+            ? `Master VO 1/${textParts.length}...`
+            : 'Membuat Master VO utuh...'
+        );
+        setNarratorBatchState({
+          visible: true,
+          running: true,
+          completed: 0,
+          total: textParts.length,
+          currentSegmentId: MASTER_NARRATOR_SEGMENT_ID,
+          failedSegmentIds: [],
+          fallbackCount: 0,
+          cancelled: false,
+          message:
+            textParts.length > 1
+              ? `Membuat Master VO utuh (bagian 1/${textParts.length})...`
+              : 'Membuat Master VO utuh (1 audio tanpa potongan)...',
+        });
+
+        let fallbackCount = 0;
+        let usedProvider: NarratorProviderId = narratorProvider;
+        let usedVoiceId: string = narratorVoiceId;
+
+        try {
+          const partClips: NarratorClip[] = [];
+          for (let i = 0; i < textParts.length; i++) {
+            if (controller.signal.aborted || activeProjectIdRef.current !== targetProjectId) {
+              throw new DOMException('Dibatalkan', 'AbortError');
+            }
+            if (textParts.length > 1) {
+              setNarratorBatchState((prev) => ({
+                ...prev,
+                completed: i,
+                message: `Membuat Master VO utuh (bagian ${i + 1}/${textParts.length})...`,
+              }));
+            }
+            const res = await synthesizeNarratorSegmentResilient(
+              MASTER_NARRATOR_SEGMENT_ID,
+              textParts[i],
+              narratorVoiceId,
+              {
+                provider: narratorProvider,
+                ratePercent: narratorRatePercent,
+                pitchPercent: narratorPitchPercent,
+                customVoiceId: narratorCustomVoiceId,
+                signal: controller.signal,
+                timeoutMs: 60000,
+              }
+            );
+            if (res.usedFallback) fallbackCount += 1;
+            usedProvider = res.clip.provider;
+            usedVoiceId = res.clip.voiceId;
+            partClips.push(res.clip);
+          }
+
+          if (controller.signal.aborted || activeProjectIdRef.current !== targetProjectId) {
+            partClips.forEach((c) => {
+              try {
+                URL.revokeObjectURL(c.url);
+              } catch {
+                // Ignore
+              }
+            });
+            throw new DOMException('Dibatalkan', 'AbortError');
+          }
+
+          let finalMasterClip: NarratorClip;
+          if (partClips.length === 1) {
+            finalMasterClip = {
+              ...partClips[0],
+              segmentId: MASTER_NARRATOR_SEGMENT_ID,
+              text: masterScript,
+              textHash: scriptHash,
+            };
+          } else {
+            const merged = await concatAudioBlobsToWav(partClips.map((c) => c.blob));
+            partClips.forEach((c) => {
+              try {
+                URL.revokeObjectURL(c.url);
+              } catch {
+                // Ignore
+              }
+            });
+            if (!merged) {
+              throw new Error('Gagal menggabungkan bagian audio Master VO.');
+            }
+            finalMasterClip = {
+              segmentId: MASTER_NARRATOR_SEGMENT_ID,
+              blob: merged.blob,
+              url: URL.createObjectURL(merged.blob),
+              durationSec: merged.durationSec,
+              provider: usedProvider,
+              voiceId: usedVoiceId,
+              text: masterScript,
+              textHash: scriptHash,
+            };
+          }
+
+          // Replace any previous per-segment clips so nothing ever double-plays over Master VO
+          setNarratorClips((prev) => {
+            Object.values(prev).forEach((old) => {
+              try {
+                URL.revokeObjectURL(old.url);
+              } catch {
+                // Ignore
+              }
+            });
+            return { [MASTER_NARRATOR_SEGMENT_ID]: finalMasterClip };
+          });
+
+          await deleteProjectNarratorClipsFromDb(targetProjectId);
+          void saveNarratorClipToDb(targetProjectId, {
+            segmentId: MASTER_NARRATOR_SEGMENT_ID,
+            blob: finalMasterClip.blob,
+            provider: finalMasterClip.provider,
+            voiceId: finalMasterClip.voiceId,
+            durationSec: finalMasterClip.durationSec,
+            text: finalMasterClip.text,
+            textHash: scriptHash,
+          });
+
+          // Proportionally fit caption segments to the REAL continuous Master VO duration
+          // (always for MARKETEAM/faceless drafts, or when duration sync is enabled)
+          const shouldSyncSegments =
+            Boolean(opts?.isAutoMarketeam) ||
+            !videoFileRef.current ||
+            (syncDurationToNarrator && !audioLock);
+          if (shouldSyncSegments && activeProjectIdRef.current === targetProjectId) {
+            commitPlan((prev) => {
+              const durMap = computeProportionalSegmentDurations(
+                prev.segments,
+                finalMasterClip.durationSec
+              );
+              const updated = prev.segments.map((seg) =>
+                durMap[seg.segment_id] ? { ...seg, duration: durMap[seg.segment_id] } : seg
+              );
+              const { segments: synced, totalDuration } = recalculateSegmentTimeline(updated);
+              return { ...prev, segments: synced, total_duration_sec: totalDuration };
+            }, false);
+          }
+
+          const pLabel =
+            finalMasterClip.provider === 'edge'
+              ? 'Edge Neural'
+              : finalMasterClip.provider === 'elevenlabs'
+              ? 'ElevenLabs'
+              : 'Gemini';
+          const fallbackNote =
+            fallbackCount > 0 ? ' (fallback Edge Neural otomatis)' : '';
+          const summary = `Master VO ${pLabel} utuh siap (${finalMasterClip.durationSec.toFixed(1)}s · tanpa potongan)${
+            shouldSyncSegments ? ' & caption tersinkron' : ''
+          }${fallbackNote}.`;
+
+          setNarratorBatchState({
+            visible: true,
+            running: false,
+            completed: textParts.length,
+            total: textParts.length,
+            currentSegmentId: null,
+            failedSegmentIds: [],
+            fallbackCount,
+            cancelled: false,
+            message: summary,
+          });
+          setCloudBanner({ tone: 'success', text: summary });
+        } catch (err) {
+          if (controller.signal.aborted) {
+            if (activeProjectIdRef.current === targetProjectId) {
+              setNarratorBatchState({
+                visible: true,
+                running: false,
+                completed: 0,
+                total: textParts.length,
+                currentSegmentId: null,
+                failedSegmentIds: [],
+                fallbackCount,
+                cancelled: true,
+                message: 'Pembuatan Master VO dibatalkan.',
+              });
+            }
+          } else if (activeProjectIdRef.current === targetProjectId) {
+            const msg = err instanceof Error ? err.message : 'Gagal membuat Master VO utuh.';
+            setNarratorError(msg);
+            setNarratorBatchState({
+              visible: true,
+              running: false,
+              completed: 0,
+              total: textParts.length,
+              currentSegmentId: null,
+              failedSegmentIds: [MASTER_NARRATOR_SEGMENT_ID],
+              fallbackCount,
+              cancelled: false,
+              message: `Gagal membuat Master VO: ${msg}`,
+              error: msg,
+            });
+          }
+        } finally {
+          if (narratorAbortRef.current === controller) {
+            narratorAbortRef.current = null;
+          }
+          if (activeProjectIdRef.current === targetProjectId) {
+            setIsGeneratingNarrator(false);
+            setNarratorProgress('');
+          }
+        }
+        return;
+      }
 
       const targetIdSet = opts?.targetSegmentIds ? new Set(opts.targetSegmentIds) : null;
       const eligible = sourcePlan.segments.filter((s) => {
@@ -3514,6 +3762,10 @@ export default function App() {
 
   const handleRetryFailedNarratorSegments = useCallback(async () => {
     if (narratorBatchState.failedSegmentIds.length === 0) return;
+    if (narratorBatchState.failedSegmentIds.includes(MASTER_NARRATOR_SEGMENT_ID)) {
+      await runNarratorBatch({ onlyMissing: false });
+      return;
+    }
     await runNarratorBatch({
       onlyMissing: false,
       targetSegmentIds: narratorBatchState.failedSegmentIds,

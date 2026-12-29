@@ -204,6 +204,12 @@ export function resolveVoiceForProvider(
 export const DEFAULT_NARRATOR_PROVIDER_ID: NarratorProviderId = 'gemini';
 export const DEFAULT_NARRATOR_VOICE_ID: NarratorVoiceId = 'nadia';
 
+/**
+ * Segment ID reserved for a single continuous Master VO audio track covering
+ * the entire script without mid-sentence cuts or overlapping clip boundaries.
+ */
+export const MASTER_NARRATOR_SEGMENT_ID = 0;
+
 /** Exact -10 dB multiplier (10^(-10/20)) for Auto-Ducking BGM while narrator speaks */
 export const NARRATOR_DUCK_FACTOR = Math.pow(10, -10 / 20);
 
@@ -259,6 +265,91 @@ export function hashNarrationText(text: string): string {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(36);
+}
+
+/**
+ * Joins all active segment narration lines into a single fluent Indonesian script
+ * for one-take continuous Master VO synthesis.
+ */
+export function buildMasterNarrationScript(plan: EditingPlan): string {
+  const lines: string[] = [];
+  for (const seg of plan.segments) {
+    const raw = (seg.transcript_excerpt || seg.caption?.text || '').trim().replace(/\s+/g, ' ');
+    if (!raw) continue;
+    lines.push(raw);
+  }
+  return lines.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Only splits ultra-long scripts (> maxChars) at safe sentence boundaries so
+ * standard 15–90s reels stay in ONE single continuous TTS call.
+ */
+export function splitTextForMasterTts(text: string, maxChars = 3200): string[] {
+  const clean = text.trim().replace(/\s+/g, ' ');
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let buf = '';
+  for (const sentence of sentences) {
+    if (!buf) {
+      buf = sentence;
+    } else if (buf.length + 1 + sentence.length <= maxChars) {
+      buf = `${buf} ${sentence}`;
+    } else {
+      chunks.push(buf);
+      buf = sentence;
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks.length > 0 ? chunks : [clean];
+}
+
+/**
+ * Distributes the actual continuous Master VO duration proportionally across
+ * all caption segments (weighted by spoken words + punctuation pause weight)
+ * so captions follow the voice smoothly without ever cutting the audio track.
+ */
+export function computeProportionalSegmentDurations(
+  segments: EditingPlan['segments'],
+  masterDurationSec: number
+): Record<number, number> {
+  const result: Record<number, number> = {};
+  if (!segments.length || !Number.isFinite(masterDurationSec) || masterDurationSec <= 0) {
+    return result;
+  }
+
+  const weights = segments.map((seg) => {
+    const text = (seg.transcript_excerpt || seg.caption?.text || '').trim();
+    if (!text) return 0.5;
+    const words = text.split(/\s+/).filter(Boolean);
+    let score = 0;
+    for (const w of words) {
+      const cleanLen = Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, '').length);
+      score += 0.65 + cleanLen * 0.14;
+      if (/[.!?]["”']?$/.test(w)) score += 0.9;
+      else if (/[,;:—–]["”']?$/.test(w)) score += 0.55;
+    }
+    return Math.max(0.5, score);
+  });
+
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0) || segments.length;
+  const targetTotal = Math.max(segments.length * 0.4, masterDurationSec);
+  let assigned = 0;
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (i === segments.length - 1) {
+      result[seg.segment_id] = Math.max(0.4, Number((targetTotal - assigned).toFixed(2)));
+    } else {
+      const share = Math.max(0.4, Number(((weights[i] / totalWeight) * targetTotal).toFixed(2)));
+      result[seg.segment_id] = share;
+      assigned += share;
+    }
+  }
+  return result;
 }
 
 export const CAPTION_TEXT_CASE_OPTIONS: Array<{ value: CaptionTextCase; label: string }> = [
@@ -680,7 +771,19 @@ export function findActiveNarratorAtTime(
   clips: Record<number, NarratorClip> | undefined,
   timeSec: number
 ): { clip: NarratorClip; offsetSec: number } | null {
-  if (!plan || !clips) return null;
+  if (!clips) return null;
+
+  // Priority 1: Single continuous Master VO track — NEVER cut by any segment boundary!
+  const masterClip = clips[MASTER_NARRATOR_SEGMENT_ID];
+  if (masterClip) {
+    if (timeSec >= 0 && timeSec < masterClip.durationSec - 0.02) {
+      return { clip: masterClip, offsetSec: timeSec };
+    }
+    return null;
+  }
+
+  // Fallback: Legacy per-segment clips
+  if (!plan) return null;
   for (let i = 0; i < plan.segments.length; i++) {
     const seg = plan.segments[i];
     const clip = clips[seg.segment_id];
@@ -766,7 +869,77 @@ function resampleMonoFloatToInt16(
 }
 
 /**
- * Stitches all generated per-segment narrator audio clips (WAV, MP3, or mixed providers)
+ * Seamlessly concatenates multiple audio blobs end-to-end into one continuous
+ * 16-bit mono WAV Blob (used only if a script exceeds single-call TTS limits).
+ */
+export async function concatAudioBlobsToWav(
+  blobs: Blob[]
+): Promise<{ blob: Blob; durationSec: number } | null> {
+  if (!blobs.length) return null;
+  const targetSampleRate = 24000;
+  const pcmParts: Int16Array[] = [];
+  let totalSamples = 0;
+
+  const AudioContextClass =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const decodeCtx = AudioContextClass ? new AudioContextClass() : null;
+
+  try {
+    for (const b of blobs) {
+      const arr = await b.arrayBuffer();
+      const bytes = new Uint8Array(arr);
+      let pcm: Int16Array | null = null;
+      const wavParsed = extractPcmFromWav(bytes);
+      if (wavParsed && wavParsed.sampleRate === targetSampleRate) {
+        pcm = wavParsed.pcm;
+      } else if (decodeCtx) {
+        try {
+          const audioBuf = await decodeCtx.decodeAudioData(arr.slice(0));
+          const ch0 = audioBuf.getChannelData(0);
+          let mono: Float32Array = ch0;
+          if (audioBuf.numberOfChannels > 1) {
+            const mixedCh = new Float32Array(audioBuf.length);
+            for (let c = 0; c < audioBuf.numberOfChannels; c++) {
+              const data = audioBuf.getChannelData(c);
+              for (let i = 0; i < audioBuf.length; i++) {
+                mixedCh[i] += data[i] / audioBuf.numberOfChannels;
+              }
+            }
+            mono = mixedCh;
+          }
+          pcm = resampleMonoFloatToInt16(mono, audioBuf.sampleRate, targetSampleRate);
+        } catch {
+          if (wavParsed) {
+            const asFloat = new Float32Array(wavParsed.pcm.length);
+            for (let i = 0; i < wavParsed.pcm.length; i++) asFloat[i] = wavParsed.pcm[i] / 32768;
+            pcm = resampleMonoFloatToInt16(asFloat, wavParsed.sampleRate, targetSampleRate);
+          }
+        }
+      }
+      if (!pcm) continue;
+      pcmParts.push(pcm);
+      totalSamples += pcm.length;
+    }
+  } finally {
+    if (decodeCtx) decodeCtx.close().catch(() => {});
+  }
+
+  if (!pcmParts.length || totalSamples === 0) return null;
+  const joined = new Int16Array(totalSamples);
+  let cursor = 0;
+  for (const part of pcmParts) {
+    joined.set(part, cursor);
+    cursor += part.length;
+  }
+  return {
+    blob: encodeMonoInt16Wav(joined, targetSampleRate),
+    durationSec: Math.max(0.2, Number((totalSamples / targetSampleRate).toFixed(3))),
+  };
+}
+
+/**
+ * Stitches generated narrator audio clips (single Master VO OR legacy per-segment clips)
  * onto exact timeline start times and returns a single downloadable 16-bit mono WAV Blob.
  */
 export async function stitchNarratorClipsToWav(
@@ -774,10 +947,15 @@ export async function stitchNarratorClipsToWav(
   clips: Record<number, NarratorClip>
 ): Promise<{ blob: Blob; durationSec: number } | null> {
   const entries: Array<{ startSec: number; clip: NarratorClip }> = [];
-  for (const seg of plan.segments) {
-    const clip = clips[seg.segment_id];
-    if (clip) {
-      entries.push({ startSec: Math.max(0, seg.start_time), clip });
+  const masterClip = clips[MASTER_NARRATOR_SEGMENT_ID];
+  if (masterClip) {
+    entries.push({ startSec: 0, clip: masterClip });
+  } else {
+    for (const seg of plan.segments) {
+      const clip = clips[seg.segment_id];
+      if (clip) {
+        entries.push({ startSec: Math.max(0, seg.start_time), clip });
+      }
     }
   }
   if (!entries.length) return null;
