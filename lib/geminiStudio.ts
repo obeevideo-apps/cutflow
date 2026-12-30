@@ -1103,31 +1103,72 @@ export async function generateBRollPromptPack(body: Record<string, unknown>): Pr
   const mood = String(body.mood || 'cinematic_dark').trim();
   const selectedStyle = String(body.selected_style || 'raymond_explainer').trim();
   const customIdea = String(body.custom_idea || '').trim();
+  const intonationMood = String(body.intonation_mood || '').trim();
+  const scenePreset = String(body.scene_preset || '').trim();
+  const outfitOverride = String(body.outfit_override || '').trim();
 
-  if (!transcriptExcerpt && !captionText && !visualNote && !stockQuery && !customIdea) {
+  const rawChar = body.character_anchor && typeof body.character_anchor === 'object'
+    ? (body.character_anchor as Record<string, unknown>)
+    : null;
+  const charName = rawChar ? String(rawChar.name || '').trim().slice(0, 80) : '';
+  const charAnchorEn = rawChar ? String(rawChar.prompt_anchor_en || '').trim().slice(0, 700) : '';
+  const charOutfitEn = outfitOverride || (rawChar ? String(rawChar.outfit_en || '').trim().slice(0, 240) : '');
+
+  const rawFix = body.fix_request && typeof body.fix_request === 'object'
+    ? (body.fix_request as Record<string, unknown>)
+    : null;
+  const fixIssue = rawFix ? String(rawFix.issue || '').trim().slice(0, 300) : '';
+  const fixNote = rawFix ? String(rawFix.note || '').trim().slice(0, 300) : '';
+  const prevFlowPrompt = rawFix ? String(rawFix.previous_flow_prompt || '').trim().slice(0, 1400) : '';
+  const prevGeminiPrompt = rawFix ? String(rawFix.previous_gemini_prompt || '').trim().slice(0, 1400) : '';
+  const isFixMode = Boolean(fixIssue || fixNote);
+
+  if (!transcriptExcerpt && !captionText && !visualNote && !stockQuery && !customIdea && !charAnchorEn && !isFixMode) {
     const err = new Error('Isi keterangan segmen atau ide visual terlebih dahulu untuk meracik prompt.');
     (err as unknown as { status: number }).status = 400;
     throw err;
   }
 
   const prompt = [
-    'Buatkan paket prompt B-Roll AI yang sangat spesifik, konkret, dan langsung siap tempel (copy-paste ready) untuk Google Flow (Veo) dan Gemini.',
+    isFixMode
+      ? 'REVISI prompt video Google Flow (Veo) dan gambar Gemini berikut agar memperbaiki masalah hasil render eksternal yang disebutkan kreator, sambil tetap mempertahankan konsistensi karakter dan konteks segmen.'
+      : 'Buatkan paket prompt visual AI yang sangat spesifik, konkret, dan langsung siap tempel (copy-paste ready) untuk Google Flow (Veo) dan Gemini.',
     `Konteks segmen video:`,
     `- Ucapan / Transkrip: "${transcriptExcerpt || '-'}"`,
     `- Teks Caption: "${captionText || '-'}"`,
+    intonationMood ? `- Intonasi / Mood Ekspresi Segmen: "${intonationMood}"` : '',
     `- Catatan Visual / Kata Kunci Awal: "${visualNote || stockQuery || '-'}"`,
+    scenePreset ? `- Preset Adegan / Pose: "${scenePreset}"` : '',
     customIdea ? `- Arahan Tambahan Kreator: "${customIdea}"` : '',
+    charAnchorEn
+      ? `- KTP VISUAL KARAKTER WAJIB KONSISTEN (${charName || 'Host'}): "${charAnchorEn}"${charOutfitEn ? ` | Outfit adegan: "${charOutfitEn}"` : ''}`
+      : '',
     `- Gaya Editing Proyek: ${selectedStyle}`,
-    `- Mood Sinematografi Diminta: ${mood}`,
+    `- Mood Sinematografi Diminta: ${mood === 'handheld_ugc' ? 'handheld_ugc (authentic natural smartphone camera realism, candid unpolished lighting, NOT glossy CGI)' : mood}`,
     `- Gerakan Kamera Segmen: ${cameraMotion}`,
     `- Rasio Layar: ${aspectMode} (${aspectMode === '9:16' ? 'vertical Reels/TikTok framing' : '16:9 widescreen framing'})`,
     `- Durasi Klip: ${durationSec.toFixed(1)} detik`,
+    isFixMode
+      ? [
+          '',
+          'Detail Perbaikan (Fix Request):',
+          prevFlowPrompt ? `- Prompt Flow sebelumnya: "${prevFlowPrompt}"` : '',
+          prevGeminiPrompt ? `- Prompt Gemini sebelumnya: "${prevGeminiPrompt}"` : '',
+          fixIssue ? `- Masalah yang harus diperbaiki: ${fixIssue}` : '',
+          fixNote ? `- Catatan tambahan perbaikan dari kreator: ${fixNote}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '',
     '',
     'Aturan Prompt:',
-    '1. flow_veo_prompt (Bahasa Inggris, 45–80 kata): Deskripsikan aksi visual yang relevan dengan topik segmen, pencahayaan, lensa, gerakan kamera yang mulus, rasio aspek, dan tambahkan instruksi "no text, no letters, no watermarks" agar aman ditumpuk caption.',
-    '2. gemini_image_prompt (Bahasa Inggris, 35–65 kata): Deskripsikan gambar editorial/ilustrasi statis beresolusi tinggi dengan komposisi ruang bersih untuk overlay, tanpa teks di dalam gambar.',
-    '3. stock_keywords_en (4–6 kata Bahasa Inggris saja).',
-    '4. visual_direction_id (1 kalimat padat Bahasa Indonesia tentang cara penempatan overlay/cut terbaik).',
+    charAnchorEn
+      ? '1. WAJIB menyisipkan ciri fisik, rambut, dan identitas karakter dari KTP Visual secara konsisten di awal flow_veo_prompt dan gemini_image_prompt (jangan mengubah usia/wajah/etnis). Tambahkan arahan ekspresi wajah & gestur yang sesuai ucapan/intonasi segmen.'
+      : '',
+    '2. flow_veo_prompt (Bahasa Inggris, 50–95 kata): Deskripsikan aksi visual/ekspresi yang relevan dengan topik segmen, pencahayaan, lensa, gerakan kamera yang mulus, rasio aspek, dan tambahkan instruksi "no text, no letters, no watermarks" agar aman ditumpuk caption.',
+    '3. gemini_image_prompt (Bahasa Inggris, 40–75 kata): Deskripsikan foto natural/editorial beresolusi tinggi dengan komposisi ruang bersih untuk overlay, tanpa teks di dalam gambar.',
+    '4. stock_keywords_en (4–6 kata Bahasa Inggris saja).',
+    '5. visual_direction_id (1 kalimat padat Bahasa Indonesia tentang cara penempatan overlay/cut terbaik atau ringkasan perbaikan jika mode revisi).',
   ]
     .filter(Boolean)
     .join('\n');

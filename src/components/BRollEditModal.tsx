@@ -22,12 +22,15 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserRound,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
   BRollMotionGraphic,
   BRollOverlayConfig,
   BRollOverlayPosition,
+  CharacterAnchorRef,
   ChartDirection,
   EditSegment,
   MotionGraphicTemplate,
@@ -37,9 +40,14 @@ import { clampTrackTiming, computeOverlayRectPct, formatTimecode } from '../util
 import { drawMotionGraphicBRoll } from '../utils/brollMotionGraphics';
 import {
   buildDeterministicBRollPrompts,
+  PROMPT_FIX_ISSUES,
   PROMPT_VISUAL_MOODS,
+  SCENE_ACTION_PRESETS,
+  type PromptFixIssueId,
   type PromptVisualMood,
+  type SceneActionPresetId,
 } from '../utils/brollPromptBuilder';
+import { toCharacterAnchorRef, type CharacterProfile } from '../utils/characterLibrary';
 import type { BRollAsset } from '../utils/videoRenderer';
 import { StockBRollSearchPanel } from './StockBRollSearchPanel';
 
@@ -181,6 +189,11 @@ interface BRollEditModalProps {
   styleProfile?: StyleProfile;
   defaultAspectMode?: '16:9' | '9:16';
   videoUrl?: string | null;
+  characterProfiles?: CharacterProfile[];
+  planCharacter?: CharacterAnchorRef | null;
+  suggestedCharacter?: CharacterProfile | null;
+  onSelectPlanCharacter?: (profile: CharacterProfile | null) => void;
+  onOpenCharacterLibrary?: () => void;
   onClose: () => void;
   onUpdateSegment: (segmentId: number, updater: (seg: EditSegment) => EditSegment) => void;
   onAttachBroll: (segmentId: number, file: File | null) => void;
@@ -194,6 +207,11 @@ export function BRollEditModal({
   styleProfile,
   defaultAspectMode = '9:16',
   videoUrl = null,
+  characterProfiles = [],
+  planCharacter = null,
+  suggestedCharacter = null,
+  onSelectPlanCharacter,
+  onOpenCharacterLibrary,
   onClose,
   onUpdateSegment,
   onAttachBroll,
@@ -208,7 +226,12 @@ export function BRollEditModal({
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [previewElapsed, setPreviewElapsed] = useState(0);
   const [modalTab, setModalTab] = useState<'editor' | 'stock' | 'prompts'>('editor');
-  const [promptMood, setPromptMood] = useState<PromptVisualMood>('cinematic_dark');
+  const [promptMood, setPromptMood] = useState<PromptVisualMood>('handheld_ugc');
+  const [scenePreset, setScenePreset] = useState<SceneActionPresetId>('none');
+  const [outfitOverride, setOutfitOverride] = useState('');
+  const [selectedFixIssue, setSelectedFixIssue] = useState<PromptFixIssueId | ''>('');
+  const [fixNote, setFixNote] = useState('');
+  const [showFixBar, setShowFixBar] = useState(false);
   const [customIdea, setCustomIdea] = useState('');
   const [flowPrompt, setFlowPrompt] = useState('');
   const [geminiPrompt, setGeminiPrompt] = useState('');
@@ -223,6 +246,17 @@ export function BRollEditModal({
   const [newLinkUrl, setNewLinkUrl] = useState('');
   const [newLinkError, setNewLinkError] = useState<string | null>(null);
   const elapsedRef = useRef(0);
+
+  const resolvedCharacterAnchor: CharacterAnchorRef | null = (() => {
+    if (planCharacter) {
+      const liveProfile = characterProfiles.find((p) => p.id === planCharacter.id);
+      if (liveProfile) return toCharacterAnchorRef(liveProfile, outfitOverride || planCharacter.outfit_en);
+      return outfitOverride.trim()
+        ? { ...planCharacter, outfit_en: outfitOverride.trim() }
+        : planCharacter;
+    }
+    return null;
+  })();
 
   useEffect(() => {
     try {
@@ -243,6 +277,9 @@ export function BRollEditModal({
     setIsPlaying(true);
     setPromptError(null);
     setCustomIdea('');
+    setSelectedFixIssue('');
+    setFixNote('');
+    setShowFixBar(false);
   }, [segment?.segment_id]);
 
   useEffect(() => {
@@ -253,12 +290,26 @@ export function BRollEditModal({
       mood: promptMood,
       selectedStyle,
       styleProfile,
+      characterAnchor: resolvedCharacterAnchor,
+      scenePreset,
+      outfitOverride,
     });
     setFlowPrompt(built.flowVeoPrompt);
     setGeminiPrompt(built.geminiImagePrompt);
     setSuggestedStock(built.stockKeywordsEn);
     setVisualTipId(built.visualDirectionId);
-  }, [segment?.segment_id, previewAspect, promptMood, selectedStyle, styleProfile]);
+  }, [
+    segment?.segment_id,
+    previewAspect,
+    promptMood,
+    selectedStyle,
+    styleProfile,
+    planCharacter?.id,
+    planCharacter?.prompt_anchor_en,
+    characterProfiles,
+    scenePreset,
+    outfitOverride,
+  ]);
 
   useEffect(() => {
     if (!segment) return;
@@ -490,16 +541,21 @@ export function BRollEditModal({
     }
   };
 
-  const handleRefinePromptsWithAi = async () => {
+  const handleRefinePromptsWithAi = async (asFixRequest = false) => {
     setIsGeneratingPrompts(true);
     setPromptError(null);
     try {
+      const fixMeta = selectedFixIssue
+        ? PROMPT_FIX_ISSUES.find((i) => i.id === selectedFixIssue)
+        : undefined;
+      const sceneMeta = SCENE_ACTION_PRESETS.find((s) => s.id === scenePreset);
       const res = await fetch('/api/generate-broll-prompts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           transcript_excerpt: segment.transcript_excerpt,
           caption_text: segment.caption.text,
+          intonation_mood: segment.intonation_mood,
           visual_note: segment.b_roll.visual_note,
           stock_search_query_en: segment.b_roll.stock_search_query_en,
           aspect_mode: previewAspect,
@@ -508,6 +564,27 @@ export function BRollEditModal({
           mood: promptMood,
           selected_style: selectedStyle,
           custom_idea: customIdea,
+          ...(sceneMeta?.directiveEn ? { scene_preset: `${sceneMeta.label}: ${sceneMeta.directiveEn}` } : {}),
+          ...(outfitOverride.trim() ? { outfit_override: outfitOverride.trim() } : {}),
+          ...(resolvedCharacterAnchor
+            ? {
+                character_anchor: {
+                  name: resolvedCharacterAnchor.name,
+                  prompt_anchor_en: resolvedCharacterAnchor.prompt_anchor_en,
+                  outfit_en: resolvedCharacterAnchor.outfit_en,
+                },
+              }
+            : {}),
+          ...(asFixRequest && (fixMeta || fixNote.trim())
+            ? {
+                fix_request: {
+                  previous_flow_prompt: flowPrompt,
+                  previous_gemini_prompt: geminiPrompt,
+                  issue: fixMeta ? `${fixMeta.label} (${fixMeta.directiveEn})` : undefined,
+                  note: fixNote.trim() || undefined,
+                },
+              }
+            : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -524,6 +601,10 @@ export function BRollEditModal({
       if (data.gemini_image_prompt) setGeminiPrompt(data.gemini_image_prompt);
       if (data.stock_keywords_en) setSuggestedStock(data.stock_keywords_en);
       if (data.visual_direction_id) setVisualTipId(data.visual_direction_id);
+      if (asFixRequest) {
+        setShowFixBar(false);
+        setFixNote('');
+      }
     } catch (err: unknown) {
       setPromptError(err instanceof Error ? err.message : 'Gagal menghubungi layanan AI prompt.');
     } finally {
@@ -1076,7 +1157,7 @@ export function BRollEditModal({
                     </div>
                     <button
                       type="button"
-                      onClick={handleRefinePromptsWithAi}
+                      onClick={() => handleRefinePromptsWithAi(false)}
                       disabled={isGeneratingPrompts}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#EA580C] hover:bg-[#F97316] disabled:opacity-50 text-xs font-semibold text-white transition-colors cursor-pointer"
                     >
@@ -1087,6 +1168,88 @@ export function BRollEditModal({
                       )}
                       {isGeneratingPrompts ? 'Meracik...' : 'Perkaya via AI'}
                     </button>
+                  </div>
+
+                  {/* Character Anchor & Scene Preset (Non-destructive KTP Visual injection) */}
+                  <div className="rounded-md border border-[#1F2735] bg-[#11161F]/70 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <UserRound className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
+                      <select
+                        value={planCharacter?.id || ''}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          if (!nextId) {
+                            onSelectPlanCharacter?.(null);
+                            return;
+                          }
+                          const chosen = characterProfiles.find((p) => p.id === nextId) || null;
+                          onSelectPlanCharacter?.(chosen);
+                        }}
+                        aria-label="Pilih KTP Visual Karakter"
+                        className="flex-1 min-w-[140px] rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-[11px] text-white focus:outline-none focus:border-[#EA580C]"
+                      >
+                        <option value="">Tanpa karakter khusus (B-Roll umum)</option>
+                        {characterProfiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                            {p.brand_tag ? ` · ${p.brand_tag}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {onOpenCharacterLibrary && (
+                        <button
+                          type="button"
+                          onClick={onOpenCharacterLibrary}
+                          className="px-2.5 py-1 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#EA580C] text-[11px] font-medium text-[#CBD5E1] hover:text-white cursor-pointer whitespace-nowrap"
+                        >
+                          Kelola KTP
+                        </button>
+                      )}
+                    </div>
+
+                    {!resolvedCharacterAnchor && suggestedCharacter && onSelectPlanCharacter && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#1F2735] text-[11px]">
+                        <span className="text-[#94A3B8]">
+                          Cocok dengan brand proyek:{' '}
+                          <strong className="text-[#E2E8F0]">{suggestedCharacter.name}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectPlanCharacter(suggestedCharacter)}
+                          className="px-2 py-0.5 rounded border border-[#EA580C]/50 bg-[#EA580C]/15 hover:bg-[#EA580C] text-[10px] font-semibold text-[#FDBA74] hover:text-white cursor-pointer transition-colors"
+                        >
+                          Pakai Sekarang
+                        </button>
+                      </div>
+                    )}
+
+                    {resolvedCharacterAnchor && (
+                      <div className="space-y-2 pt-1 border-t border-[#1F2735]">
+                        <div className="flex flex-wrap gap-1">
+                          {SCENE_ACTION_PRESETS.map((sp) => (
+                            <button
+                              key={sp.id}
+                              type="button"
+                              onClick={() => setScenePreset(sp.id)}
+                              className={`px-2 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                                scenePreset === sp.id
+                                  ? 'border-[#38BDF8] bg-[#0C2D48] text-[#BAE6FD]'
+                                  : 'border-[#242E3F] bg-[#0B0E14] text-[#94A3B8] hover:text-white'
+                              }`}
+                            >
+                              {sp.label}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={outfitOverride}
+                          onChange={(e) => setOutfitOverride(e.target.value)}
+                          placeholder={`Ganti outfit khusus segmen ini (default: ${resolvedCharacterAnchor.outfit_en || 'sesuai KTP'})`}
+                          className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-[11px] text-white placeholder-[#64748B] focus:outline-none focus:border-[#38BDF8]"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap gap-1.5">
@@ -1139,7 +1302,19 @@ export function BRollEditModal({
                     <span className="text-xs font-semibold text-white">
                       Prompt Video — Google Flow (Veo)
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowFixBar((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                          showFixBar
+                            ? 'border-[#F59E0B] bg-[#451A03]/50 text-[#FDE68A]'
+                            : 'border-[#242E3F] bg-[#11161F] hover:border-[#F59E0B] text-[#CBD5E1] hover:text-white'
+                        }`}
+                      >
+                        <Wrench className="w-3 h-3" />
+                        Perbaiki Prompt
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleCopyPrompt('flow', flowPrompt)}
@@ -1165,6 +1340,53 @@ export function BRollEditModal({
                       </a>
                     </div>
                   </div>
+                  {showFixBar && (
+                    <div className="rounded border border-[#92400E]/70 bg-[#1C1206] p-2.5 space-y-2">
+                      <p className="text-[11px] text-[#FDE68A]">
+                        Pilih kendala hasil render eksternal untuk merevisi prompt ini:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {PROMPT_FIX_ISSUES.map((issue) => (
+                          <button
+                            key={issue.id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedFixIssue((cur) => (cur === issue.id ? '' : issue.id))
+                            }
+                            className={`px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
+                              selectedFixIssue === issue.id
+                                ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-white'
+                                : 'border-[#451A03] bg-[#0B0E14] text-[#CBD5E1] hover:text-white'
+                            }`}
+                          >
+                            {issue.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={fixNote}
+                          onChange={(e) => setFixNote(e.target.value)}
+                          placeholder="Catatan tambahan (opsional, mis. kurangi gerak kamera)"
+                          className="flex-1 rounded border border-[#451A03] bg-[#0B0E14] px-2.5 py-1 text-[11px] text-white placeholder-[#64748B] focus:outline-none focus:border-[#F59E0B]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isGeneratingPrompts || (!selectedFixIssue && !fixNote.trim())}
+                          onClick={() => handleRefinePromptsWithAi(true)}
+                          className="inline-flex items-center justify-center gap-1 px-3 py-1 rounded bg-[#D97706] hover:bg-[#F59E0B] disabled:opacity-50 text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                        >
+                          {isGeneratingPrompts ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Wrench className="w-3 h-3" />
+                          )}
+                          Revisi via AI
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <textarea
                     rows={4}
                     value={flowPrompt}

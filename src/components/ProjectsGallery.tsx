@@ -19,6 +19,7 @@ import {
   X,
   Loader2,
   HardDrive,
+  UserRound,
 } from 'lucide-react';
 import {
   formatProjectDuration,
@@ -51,6 +52,8 @@ interface ProjectsGalleryProps {
   onEmptyTrash: () => void;
   onOpenCloudProject: (item: CloudGalleryItem) => void;
   onDuplicateCloudToLocal?: (item: CloudGalleryItem) => void;
+  onOpenCharacters?: () => void;
+  characterCount?: number;
   busyProjectId?: string | null;
 }
 
@@ -79,6 +82,8 @@ export function ProjectsGallery({
   onPermanentDelete,
   onEmptyTrash,
   onOpenCloudProject,
+  onOpenCharacters,
+  characterCount = 0,
   busyProjectId,
 }: ProjectsGalleryProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -259,6 +264,21 @@ export function ProjectsGallery({
                       <span className="text-[#F87171] font-semibold">({trashedLocal.length})</span>
                     )}
                   </button>
+
+                  {onOpenCharacters && (
+                    <button
+                      type="button"
+                      onClick={onOpenCharacters}
+                      title="Kelola KTP Visual Karakter untuk konsistensi prompt Flow & Gemini"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#1F2735] bg-[#11161F] hover:border-[#475569] text-xs font-medium text-[#CBD5E1] hover:text-white transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <UserRound className="w-3.5 h-3.5 text-[#94A3B8]" />
+                      <span>Karakter</span>
+                      {characterCount > 0 && (
+                        <span className="text-[#F97316] font-semibold">({characterCount})</span>
+                      )}
+                    </button>
+                  )}
 
                   <button
                     type="button"

@@ -12,6 +12,7 @@ import {
   type TrackTimingWindow,
   type VideoClip,
 } from '../types/editor';
+import { normalizeCharacterAnchorRef } from './characterLibrary';
 
 export function formatTimecode(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -860,6 +861,9 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
       parsed.aspect_mode === '16:9' || parsed.aspect_mode === '9:16'
         ? parsed.aspect_mode
         : undefined,
+    ...(normalizeCharacterAnchorRef(parsed.character_profile)
+      ? { character_profile: normalizeCharacterAnchorRef(parsed.character_profile) }
+      : {}),
   };
 
   return {

@@ -53,6 +53,14 @@ import { CloudWorkspaceModal } from './components/CloudWorkspaceModal';
 import { ProjectsGallery, type CloudGalleryItem } from './components/ProjectsGallery';
 import { MarketeamImportBanner } from './components/MarketeamImportBanner';
 import { MarketeamQcModal } from './components/MarketeamQcModal';
+import { CharacterLibraryModal } from './components/CharacterLibraryModal';
+import {
+  findMatchingCharacterForPlan,
+  loadCharacterProfiles,
+  saveCharacterProfiles,
+  toCharacterAnchorRef,
+  type CharacterProfile,
+} from './utils/characterLibrary';
 import {
   buildInstantPlanFromMarketeam,
   buildStudioFormFieldsFromMarketeam,
@@ -303,6 +311,10 @@ export default function App() {
   const activeProjectIdRef = useRef<string>(activeProjectId);
   activeProjectIdRef.current = activeProjectId;
   const [libraryProjects, setLibraryProjects] = useState<LocalProjectMeta[]>(initialLibrary.projects);
+  const [characterProfiles, setCharacterProfiles] = useState<CharacterProfile[]>(() =>
+    loadCharacterProfiles()
+  );
+  const [characterModalOpen, setCharacterModalOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialDraft.activeTab === 'projects' ||
@@ -5507,6 +5519,8 @@ export default function App() {
           onPermanentDelete={handlePermanentDeleteProject}
           onEmptyTrash={handleEmptyTrash}
           onOpenCloudProject={handleOpenCloudFromGallery}
+          onOpenCharacters={() => setCharacterModalOpen(true)}
+          characterCount={characterProfiles.length}
           busyProjectId={galleryBusyId}
         />
       ) : (
@@ -5978,9 +5992,50 @@ export default function App() {
         styleProfile={plan?.style_profile}
         defaultAspectMode={aspectMode}
         videoUrl={videoUrl}
+        characterProfiles={characterProfiles}
+        planCharacter={plan?.character_profile ?? null}
+        suggestedCharacter={
+          !plan?.character_profile ? findMatchingCharacterForPlan(plan, characterProfiles) : null
+        }
+        onSelectPlanCharacter={(profile) => {
+          setPlan((prev) => {
+            if (!prev) return prev;
+            if (!profile) {
+              const { character_profile: _removed, ...rest } = prev;
+              return rest;
+            }
+            return { ...prev, character_profile: toCharacterAnchorRef(profile) };
+          });
+        }}
+        onOpenCharacterLibrary={() => setCharacterModalOpen(true)}
         onClose={() => setBrollModalSegmentId(null)}
         onUpdateSegment={(segId, updater) => handleUpdateSegment(segId, updater, true)}
         onAttachBroll={handleAttachBroll}
+      />
+
+      <CharacterLibraryModal
+        open={characterModalOpen}
+        onClose={() => setCharacterModalOpen(false)}
+        profiles={characterProfiles}
+        activeCharacterId={plan?.character_profile?.id ?? null}
+        onSaveProfiles={(next) => {
+          setCharacterProfiles(next);
+          saveCharacterProfiles(next);
+        }}
+        onSelectActiveCharacter={
+          plan
+            ? (profile) => {
+                setPlan((prev) => {
+                  if (!prev) return prev;
+                  if (!profile) {
+                    const { character_profile: _removed, ...rest } = prev;
+                    return rest;
+                  }
+                  return { ...prev, character_profile: toCharacterAnchorRef(profile) };
+                });
+              }
+            : undefined
+        }
       />
 
       {/* Cloud & Team Workspace Modal */}
