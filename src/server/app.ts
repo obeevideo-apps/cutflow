@@ -25,6 +25,11 @@ import {
   forwardMarketeamQc,
   mapMarketeamQcError,
 } from '../../lib/marketeamQc.js';
+import {
+  fetchRemoteDirectVideo,
+  fetchYoutubeSubtitles,
+  mapClipperUrlError,
+} from '../../lib/clipperUrl.js';
 
 function readHeaderValue(value: string | string[] | undefined): string {
   if (Array.isArray(value)) return String(value[0] || '');
@@ -177,6 +182,38 @@ export function createApiApp(runtimeLabel: 'express-dev' | 'vercel-serverless' =
     } catch (err: unknown) {
       const mapped = mapAnalysisError(err);
       console.error('Error in /api/detect-viral-clips:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/clipper/youtube-transcript', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await fetchYoutubeSubtitles(
+        String(body.url || ''),
+        String(body.preferred_lang || 'auto')
+      );
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapClipperUrlError(err);
+      console.error('Error in /api/clipper/youtube-transcript:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/clipper/fetch-video-url', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const media = await fetchRemoteDirectVideo(String(body.url || ''));
+      res.setHeader('Content-Type', media.contentType);
+      res.setHeader('Content-Length', String(media.buffer.byteLength));
+      res.setHeader('Content-Disposition', `attachment; filename="${media.fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).send(media.buffer);
+    } catch (err: unknown) {
+      const mapped = mapClipperUrlError(err);
+      console.error('Error in /api/clipper/fetch-video-url:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
   });
