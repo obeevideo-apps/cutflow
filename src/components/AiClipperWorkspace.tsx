@@ -109,8 +109,14 @@ async function uploadMediaResumableForClipper(
   file: File,
   onStatus: (msg: string) => void
 ): Promise<{ fileUri: string; fileName: string; mimeType: string }> {
+  const maxBytes = 150 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    throw new Error('Ukuran file melebihi batas maksimum 150 MB.');
+  }
+
   onStatus('Menyiapkan unggahan audio/video...');
-  const mimeType = file.type || 'audio/wav';
+  const mimeType =
+    (file.type || 'audio/wav').split(';')[0].trim().toLowerCase() || 'audio/wav';
   const initRes = await fetch('/api/gemini-upload-init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -121,15 +127,17 @@ async function uploadMediaResumableForClipper(
     }),
   });
   const initData = (await initRes.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!initRes.ok || !initData.upload_token) {
+  const uploadToken = String(initData.uploadToken || initData.upload_token || '');
+  if (!initRes.ok || !uploadToken) {
     throw new Error(String(initData.error || 'Gagal memulai unggahan media.'));
   }
 
-  const uploadToken = String(initData.upload_token);
   const chunkSize = 4 * 1024 * 1024;
   let offset = 0;
   let fileUri = '';
   let fileName = '';
+  let resolvedMimeType = mimeType;
+  let lastState = 'PROCESSING';
 
   while (offset < file.size) {
     const end = Math.min(file.size, offset + chunkSize);
@@ -153,35 +161,39 @@ async function uploadMediaResumableForClipper(
       throw new Error(String(binData.error || 'Gagal mengunggah potongan media.'));
     }
     if (isFinal) {
-      fileUri = String(binData.file_uri || '');
-      fileName = String(binData.file_name || '');
+      fileUri = String(binData.fileUri || binData.file_uri || '');
+      fileName = String(binData.fileName || binData.file_name || '');
+      resolvedMimeType = String(binData.mimeType || mimeType);
+      lastState = String(binData.state || 'PROCESSING').toUpperCase();
     }
     offset = end;
   }
 
-  if (!fileUri) {
-    throw new Error('Server tidak mengembalikan alamat file setelah unggahan.');
+  if (!fileUri || !fileName) {
+    throw new Error('Server tidak mengembalikan referensi file setelah unggahan selesai.');
   }
 
-  // Brief wait if file needs processing before extraction
-  for (let i = 0; i < 12; i++) {
+  // Wait briefly while Gemini activates the uploaded file
+  for (let i = 0; i < 18 && lastState !== 'ACTIVE'; i++) {
+    if (lastState === 'FAILED') {
+      throw new Error('Pemrosesan file audio/video di server gagal.');
+    }
+    onStatus('Memproses file audio di server...');
+    await new Promise((r) => setTimeout(r, 1500));
     const statusRes = await fetch('/api/gemini-file-status', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ file_name: fileName }),
     });
     const statusData = (await statusRes.json().catch(() => ({}))) as Record<string, unknown>;
-    if (statusRes.ok && String(statusData.state || '').toUpperCase() === 'ACTIVE') {
-      break;
+    if (statusRes.ok) {
+      lastState = String(statusData.state || 'PROCESSING').toUpperCase();
+      if (statusData.uri) fileUri = String(statusData.uri);
+      if (statusData.mimeType) resolvedMimeType = String(statusData.mimeType);
     }
-    if (String(statusData.state || '').toUpperCase() === 'FAILED') {
-      throw new Error('Pemrosesan file audio/video di server gagal.');
-    }
-    onStatus('Memproses file audio di server...');
-    await new Promise((r) => setTimeout(r, 1500));
   }
 
-  return { fileUri, fileName, mimeType };
+  return { fileUri, fileName, mimeType: resolvedMimeType };
 }
 
 function readVideoDuration(file: File): Promise<number> {
