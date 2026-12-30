@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   Copy,
+  Download,
   ExternalLink,
   Film,
   Layers,
@@ -47,7 +48,15 @@ import {
   type PromptVisualMood,
   type SceneActionPresetId,
 } from '../utils/brollPromptBuilder';
-import { toCharacterAnchorRef, type CharacterProfile } from '../utils/characterLibrary';
+import {
+  CHARACTER_REF_ANGLES,
+  toCharacterAnchorRef,
+  type CharacterProfile,
+} from '../utils/characterLibrary';
+import {
+  loadCharacterRefPhotos,
+  type CharacterRefAngle,
+} from '../utils/mediaStorage';
 import type { BRollAsset } from '../utils/videoRenderer';
 import { StockBRollSearchPanel } from './StockBRollSearchPanel';
 
@@ -192,6 +201,7 @@ interface BRollEditModalProps {
   characterProfiles?: CharacterProfile[];
   planCharacter?: CharacterAnchorRef | null;
   suggestedCharacter?: CharacterProfile | null;
+  characterRefPhotoVersion?: number;
   onSelectPlanCharacter?: (profile: CharacterProfile | null) => void;
   onOpenCharacterLibrary?: () => void;
   onClose: () => void;
@@ -210,6 +220,7 @@ export function BRollEditModal({
   characterProfiles = [],
   planCharacter = null,
   suggestedCharacter = null,
+  characterRefPhotoVersion = 0,
   onSelectPlanCharacter,
   onOpenCharacterLibrary,
   onClose,
@@ -245,6 +256,10 @@ export function BRollEditModal({
   const [newLinkName, setNewLinkName] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
   const [newLinkError, setNewLinkError] = useState<string | null>(null);
+  const [charRefFiles, setCharRefFiles] = useState<Partial<Record<CharacterRefAngle, File>>>({});
+  const [charRefUrls, setCharRefUrls] = useState<Partial<Record<CharacterRefAngle, string>>>({});
+  const charRefUrlsRef = useRef<Partial<Record<CharacterRefAngle, string>>>({});
+  charRefUrlsRef.current = charRefUrls;
   const elapsedRef = useRef(0);
 
   const resolvedCharacterAnchor: CharacterAnchorRef | null = (() => {
@@ -257,6 +272,39 @@ export function BRollEditModal({
     }
     return null;
   })();
+
+  useEffect(() => {
+    let cancelled = false;
+    Object.values(charRefUrlsRef.current).forEach((u) => {
+      if (u) URL.revokeObjectURL(u);
+    });
+    setCharRefUrls({});
+    setCharRefFiles({});
+
+    const charId = resolvedCharacterAnchor?.id;
+    if (!segment || !charId) return;
+
+    const createdUrls: string[] = [];
+    loadCharacterRefPhotos(charId).then((loaded) => {
+      if (cancelled) return;
+      const urls: Partial<Record<CharacterRefAngle, string>> = {};
+      (['front', 'left', 'right'] as CharacterRefAngle[]).forEach((ang) => {
+        const f = loaded[ang];
+        if (f) {
+          const u = URL.createObjectURL(f);
+          urls[ang] = u;
+          createdUrls.push(u);
+        }
+      });
+      setCharRefFiles(loaded);
+      setCharRefUrls(urls);
+    });
+
+    return () => {
+      cancelled = true;
+      createdUrls.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [segment?.segment_id, resolvedCharacterAnchor?.id, characterRefPhotoVersion]);
 
   useEffect(() => {
     try {
@@ -1248,6 +1296,44 @@ export function BRollEditModal({
                           placeholder={`Ganti outfit khusus segmen ini (default: ${resolvedCharacterAnchor.outfit_en || 'sesuai KTP'})`}
                           className="w-full rounded border border-[#242E3F] bg-[#0B0E14] px-2 py-1 text-[11px] text-white placeholder-[#64748B] focus:outline-none focus:border-[#38BDF8]"
                         />
+                        {(['front', 'left', 'right'] as CharacterRefAngle[]).some((a) => Boolean(charRefUrls[a])) && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[10px] text-[#94A3B8] mr-1">
+                              Foto referensi (lampirkan di Flow/Gemini):
+                            </span>
+                            {CHARACTER_REF_ANGLES.filter((a) => Boolean(charRefUrls[a.id])).map((ang) => {
+                              const url = charRefUrls[ang.id];
+                              const file = charRefFiles[ang.id];
+                              if (!url || !file) return null;
+                              const safeName = resolvedCharacterAnchor.name
+                                .toLowerCase()
+                                .replace(/[^a-z0-9_-]+/g, '-');
+                              const ext =
+                                file.type === 'image/png'
+                                  ? 'png'
+                                  : file.type === 'image/webp'
+                                  ? 'webp'
+                                  : 'jpg';
+                              return (
+                                <a
+                                  key={ang.id}
+                                  href={url}
+                                  download={`${safeName}-${ang.id}.${ext}`}
+                                  title={`Unduh foto ${ang.label} untuk dilampirkan`}
+                                  className="inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded border border-[#242E3F] bg-[#0B0E14] hover:border-[#38BDF8] text-[10px] text-[#E2E8F0] transition-colors"
+                                >
+                                  <img
+                                    src={url}
+                                    alt={ang.label}
+                                    className="w-5 h-5 rounded-sm object-cover"
+                                  />
+                                  <span>{ang.label}</span>
+                                  <Download className="w-2.5 h-2.5 text-[#38BDF8]" />
+                                </a>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

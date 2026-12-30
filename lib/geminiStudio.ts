@@ -1470,4 +1470,175 @@ export async function extractCaptionsFromMedia(body: Record<string, unknown>): P
   }
 }
 
+const CHARACTER_DNA_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    appearance_en: {
+      type: Type.STRING,
+      description:
+        'Consistent permanent physical traits in English across all angles: estimated age range, ethnicity, face shape, jawline, nose bridge, eyes, brows, skin tone, facial hair, glasses if always worn, build.',
+    },
+    hair_en: {
+      type: Type.STRING,
+      description:
+        'Hairstyle, length, texture, parting, hairline, and color in English.',
+    },
+    default_outfit_en: {
+      type: Type.STRING,
+      description:
+        'Most consistent visible clothing style/outfit in English (e.g. plain charcoal crew neck t-shirt).',
+    },
+    visual_tone_en: {
+      type: Type.STRING,
+      description:
+        'Natural camera & lighting vibe matching the reference photos in English (e.g. natural daylight, candid smartphone realism).',
+    },
+    prompt_anchor_en: {
+      type: Type.STRING,
+      description:
+        'One crisp, copy-paste-ready English identity anchor sentence (30-55 words) locking the exact person consistently across shots for Google Flow (Veo) and Gemini.',
+    },
+    notes_id: {
+      type: Type.STRING,
+      description:
+        '1-2 kalimat singkat Bahasa Indonesia merangkum ciri pembeda utama atau saran sudut foto tambahan.',
+    },
+  },
+  required: [
+    'appearance_en',
+    'hair_en',
+    'default_outfit_en',
+    'visual_tone_en',
+    'prompt_anchor_en',
+    'notes_id',
+  ],
+};
 
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+export async function analyzeCharacterDnaFromPhotos(body: Record<string, unknown>): Promise<{
+  appearance_en: string;
+  hair_en: string;
+  default_outfit_en: string;
+  visual_tone_en: string;
+  prompt_anchor_en: string;
+  notes_id: string;
+}> {
+  const ai = getGeminiClient();
+  const characterName = String(body.name || '').trim().slice(0, 80);
+  const rawPhotos = Array.isArray(body.photos) ? body.photos : [];
+
+  const validParts: Array<Record<string, unknown>> = [];
+  const anglesSeen: string[] = [];
+
+  for (const item of rawPhotos.slice(0, 3)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const angle = String(obj.angle || 'front').toLowerCase();
+    const angleLabel =
+      angle === 'left' ? 'LEFT PROFILE VIEW' : angle === 'right' ? 'RIGHT PROFILE VIEW' : 'FRONT VIEW';
+    const rawMime = String(obj.mimeType || 'image/jpeg').trim().toLowerCase();
+    const mimeType = ALLOWED_IMAGE_MIME.has(rawMime) ? rawMime : 'image/jpeg';
+    const dataBase64 = String(obj.dataBase64 || '')
+      .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '')
+      .trim();
+    if (!dataBase64 || dataBase64.length > 4_000_000) continue;
+
+    anglesSeen.push(angleLabel);
+    validParts.push({ text: `Reference photo (${angleLabel}):` });
+    validParts.push({
+      inlineData: {
+        data: dataBase64,
+        mimeType,
+      },
+    });
+  }
+
+  if (validParts.length === 0) {
+    const err = new Error('Unggah minimal 1 foto karakter (depan, kiri, atau kanan) yang valid.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+
+  const promptText = [
+    `Analyze the provided multi-angle reference photo(s) (${anglesSeen.join(', ')}) of the same person${characterName ? ` named "${characterName}"` : ''}.`,
+    'Extract a precise, objective, reusable visual identity ("Character DNA") specifically engineered for consistent AI image/video generation in Google Flow (Veo) and Gemini.',
+    'Rules:',
+    '1. Focus ONLY on permanent, consistent facial/body traits visible across the provided angles (age range, ethnicity, face shape, jawline, nose bridge, brow shape, eye shape, skin tone, facial hair, hairline, hairstyle, glasses if present).',
+    '2. Ignore temporary background clutter or random objects.',
+    '3. Keep appearance_en, hair_en, default_outfit_en, visual_tone_en, and prompt_anchor_en strictly in clear natural English.',
+    '4. Never invent dramatic celebrity comparisons; describe real physical features neutrally and accurately.',
+    '5. Provide notes_id as 1 short helpful Indonesian sentence summarizing key locking traits or whether adding a side profile photo would help.',
+  ].join('\n');
+
+  validParts.push({ text: promptText });
+
+  const now = Date.now();
+  const candidates: Array<{ model: string; maxTries: number }> = [
+    { model: 'gemini-4-hydrogen', maxTries: 2 },
+    { model: 'gemini-3.1-flash-lite', maxTries: 2 },
+  ];
+
+  let responseText = '';
+  let lastError: unknown;
+
+  for (const { model, maxTries } of candidates) {
+    const blockedUntil = dailyQuotaExhaustedUntil.get(model) || 0;
+    if (blockedUntil > now) continue;
+
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+      }
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: { parts: validParts },
+          config: {
+            systemInstruction:
+              'You are a senior film casting director and AI character consistency prompt engineer. Return ONLY valid JSON matching the requested schema.',
+            responseMimeType: 'application/json',
+            responseSchema: CHARACTER_DNA_SCHEMA,
+          },
+        });
+        responseText = (response.text ?? '').trim();
+        if (responseText) break;
+      } catch (err) {
+        lastError = err;
+        const info = extractReadableError(err);
+        console.warn(
+          `[analyze-character-dna] ${model} try ${attempt + 1}/${maxTries} failed (${info.status}): ${info.message}`
+        );
+        if (info.isDailyQuotaExhausted) {
+          dailyQuotaExhaustedUntil.set(model, Date.now() + 60 * 60 * 1000);
+          break;
+        }
+        if (info.status !== 429 && info.status < 500) break;
+      }
+    }
+    if (responseText) break;
+  }
+
+  if (!responseText) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Gagal menganalisis DNA karakter dari foto.');
+  }
+
+  const parsed = JSON.parse(
+    responseText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim()
+  ) as Record<string, unknown>;
+
+  return {
+    appearance_en: String(parsed.appearance_en || '').trim(),
+    hair_en: String(parsed.hair_en || '').trim(),
+    default_outfit_en: String(parsed.default_outfit_en || '').trim(),
+    visual_tone_en: String(parsed.visual_tone_en || '').trim(),
+    prompt_anchor_en: String(parsed.prompt_anchor_en || '').trim(),
+    notes_id: String(parsed.notes_id || '').trim(),
+  };
+}

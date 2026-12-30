@@ -315,6 +315,7 @@ export default function App() {
     loadCharacterProfiles()
   );
   const [characterModalOpen, setCharacterModalOpen] = useState(false);
+  const [characterRefPhotoVersion, setCharacterRefPhotoVersion] = useState(0);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialDraft.activeTab === 'projects' ||
@@ -5997,6 +5998,7 @@ export default function App() {
         suggestedCharacter={
           !plan?.character_profile ? findMatchingCharacterForPlan(plan, characterProfiles) : null
         }
+        characterRefPhotoVersion={characterRefPhotoVersion}
         onSelectPlanCharacter={(profile) => {
           setPlan((prev) => {
             if (!prev) return prev;
@@ -6018,6 +6020,7 @@ export default function App() {
         onClose={() => setCharacterModalOpen(false)}
         profiles={characterProfiles}
         activeCharacterId={plan?.character_profile?.id ?? null}
+        onRefPhotosChanged={() => setCharacterRefPhotoVersion((v) => v + 1)}
         onSaveProfiles={(next) => {
           setCharacterProfiles(next);
           saveCharacterProfiles(next);

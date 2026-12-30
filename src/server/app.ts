@@ -1,5 +1,6 @@
 import express, { type Express } from 'express';
 import {
+  analyzeCharacterDnaFromPhotos,
   extractCaptionsFromMedia,
   forwardGeminiResumableBuffer,
   forwardGeminiResumableChunk,
@@ -139,6 +140,18 @@ export function createApiApp(runtimeLabel: 'express-dev' | 'vercel-serverless' =
     } catch (err: unknown) {
       const mapped = mapAnalysisError(err);
       console.error('Error in /api/generate-broll-prompts:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/analyze-character-dna', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await analyzeCharacterDnaFromPhotos(body);
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/analyze-character-dna:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
   });

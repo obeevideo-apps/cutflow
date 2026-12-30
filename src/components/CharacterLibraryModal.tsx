@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Plus,
@@ -10,13 +10,25 @@ import {
   UserRound,
   Sparkles,
   AlertCircle,
+  Camera,
+  Loader2,
+  ScanFace,
 } from 'lucide-react';
 import {
   buildPromptAnchorEn,
+  CHARACTER_REF_ANGLES,
   generateCharacterId,
   parseImportedCharacterJson,
+  resizeImageForVisionBase64,
   type CharacterProfile,
 } from '../utils/characterLibrary';
+import {
+  deleteAllCharacterRefPhotos,
+  deleteCharacterRefPhoto,
+  loadCharacterRefPhotos,
+  saveCharacterRefPhoto,
+  type CharacterRefAngle,
+} from '../utils/mediaStorage';
 
 interface CharacterLibraryModalProps {
   open: boolean;
@@ -25,6 +37,7 @@ interface CharacterLibraryModalProps {
   activeCharacterId?: string | null;
   onSaveProfiles: (next: CharacterProfile[]) => void;
   onSelectActiveCharacter?: (profile: CharacterProfile | null) => void;
+  onRefPhotosChanged?: (characterId: string) => void;
 }
 
 interface DraftState {
@@ -75,6 +88,7 @@ export function CharacterLibraryModal({
   activeCharacterId,
   onSaveProfiles,
   onSelectActiveCharacter,
+  onRefPhotosChanged,
 }: CharacterLibraryModalProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<DraftState>(emptyDraft);
@@ -84,8 +98,26 @@ export function CharacterLibraryModal({
   const [importText, setImportText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [refFiles, setRefFiles] = useState<Partial<Record<CharacterRefAngle, File>>>({});
+  const [refUrls, setRefUrls] = useState<Partial<Record<CharacterRefAngle, string>>>({});
+  const [isAnalyzingDna, setIsAnalyzingDna] = useState(false);
+  const refUrlsRef = useRef<Partial<Record<CharacterRefAngle, string>>>({});
+  refUrlsRef.current = refUrls;
+
+  const revokeAllRefUrls = (urls: Partial<Record<CharacterRefAngle, string>>) => {
+    (['front', 'left', 'right'] as CharacterRefAngle[]).forEach((ang) => {
+      const u = urls[ang];
+      if (u) URL.revokeObjectURL(u);
+    });
+  };
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      revokeAllRefUrls(refUrlsRef.current);
+      setRefUrls({});
+      setRefFiles({});
+      return;
+    }
     setError(null);
     setNotice(null);
     setImportMode(false);
@@ -102,6 +134,37 @@ export function CharacterLibraryModal({
       setDraft(emptyDraft());
     }
   }, [open, activeCharacterId]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const targetId = selectedId || draft.id;
+    revokeAllRefUrls(refUrlsRef.current);
+    setRefFiles({});
+    setRefUrls({});
+
+    if (!selectedId) return;
+    loadCharacterRefPhotos(targetId).then((loaded) => {
+      if (cancelled) return;
+      const nextUrls: Partial<Record<CharacterRefAngle, string>> = {};
+      (['front', 'left', 'right'] as CharacterRefAngle[]).forEach((ang) => {
+        const f = loaded[ang];
+        if (f) nextUrls[ang] = URL.createObjectURL(f);
+      });
+      setRefFiles(loaded);
+      setRefUrls(nextUrls);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, selectedId]);
+
+  useEffect(() => {
+    return () => {
+      revokeAllRefUrls(refUrlsRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -137,9 +200,136 @@ export function CharacterLibraryModal({
     }));
   };
 
+  const handleUploadRefPhoto = async (angle: CharacterRefAngle, file: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Pilih file gambar (JPG, PNG, atau WebP).');
+      return;
+    }
+    const targetId = selectedId || draft.id;
+    const prevUrl = refUrlsRef.current[angle];
+    if (prevUrl) URL.revokeObjectURL(prevUrl);
+    const nextUrl = URL.createObjectURL(file);
+
+    setRefFiles((prev) => ({ ...prev, [angle]: file }));
+    setRefUrls((prev) => ({ ...prev, [angle]: nextUrl }));
+    setError(null);
+
+    await saveCharacterRefPhoto(targetId, angle, file);
+    onRefPhotosChanged?.(targetId);
+  };
+
+  const handleRemoveRefPhoto = async (angle: CharacterRefAngle) => {
+    const targetId = selectedId || draft.id;
+    const prevUrl = refUrlsRef.current[angle];
+    if (prevUrl) URL.revokeObjectURL(prevUrl);
+
+    setRefFiles((prev) => {
+      const next = { ...prev };
+      delete next[angle];
+      return next;
+    });
+    setRefUrls((prev) => {
+      const next = { ...prev };
+      delete next[angle];
+      return next;
+    });
+
+    await deleteCharacterRefPhoto(targetId, angle);
+    onRefPhotosChanged?.(targetId);
+  };
+
+  const handleDownloadRefPhoto = (angle: CharacterRefAngle) => {
+    const file = refFiles[angle];
+    const url = refUrls[angle];
+    if (!file || !url) return;
+    const safeName = (draft.name.trim() || 'karakter').toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+    const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}-${angle}.${ext}`;
+    a.click();
+  };
+
+  const uploadedAngleCount = (['front', 'left', 'right'] as CharacterRefAngle[]).filter(
+    (a) => Boolean(refFiles[a])
+  ).length;
+
+  const handleAnalyzeDna = async () => {
+    const angles: CharacterRefAngle[] = ['front', 'left', 'right'];
+    const present = angles.filter((a) => Boolean(refFiles[a]));
+    if (present.length === 0) {
+      setError('Unggah minimal 1 foto (tampak depan, kiri, atau kanan) terlebih dahulu.');
+      return;
+    }
+
+    setIsAnalyzingDna(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const photos = await Promise.all(
+        present.map(async (angle) => {
+          const file = refFiles[angle] as File;
+          const resized = await resizeImageForVisionBase64(file, 1024, 0.84);
+          return { angle, ...resized };
+        })
+      );
+
+      const res = await fetch('/api/analyze-character-dna', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: draft.name.trim(),
+          photos,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        appearance_en?: string;
+        hair_en?: string;
+        default_outfit_en?: string;
+        visual_tone_en?: string;
+        prompt_anchor_en?: string;
+        notes_id?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || `Gagal menganalisis DNA foto (${res.status}).`);
+      }
+
+      setDraft((prev) => ({
+        ...prev,
+        appearance_en: data.appearance_en || prev.appearance_en,
+        hair_en: data.hair_en || prev.hair_en,
+        default_outfit_en: data.default_outfit_en || prev.default_outfit_en,
+        visual_tone_en: data.visual_tone_en || prev.visual_tone_en,
+        prompt_anchor_en:
+          data.prompt_anchor_en ||
+          buildPromptAnchorEn({
+            name: prev.name,
+            appearance_en: data.appearance_en || prev.appearance_en,
+            hair_en: data.hair_en || prev.hair_en,
+            default_outfit_en: data.default_outfit_en || prev.default_outfit_en,
+            visual_tone_en: data.visual_tone_en || prev.visual_tone_en,
+          }),
+        manualAnchor: Boolean(data.prompt_anchor_en),
+      }));
+      setNotice(
+        data.notes_id ||
+          `DNA karakter berhasil diekstrak dari ${present.length} foto! Klik Simpan untuk mengunci.`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Gagal menganalisis DNA karakter dari foto.');
+    } finally {
+      setIsAnalyzingDna(false);
+    }
+  };
+
   const handleNew = () => {
     setSelectedId(null);
     setDraft(emptyDraft());
+    revokeAllRefUrls(refUrlsRef.current);
+    setRefFiles({});
+    setRefUrls({});
     setImportMode(false);
     setError(null);
     setNotice(null);
@@ -159,8 +349,7 @@ export function CharacterLibraryModal({
       setError('Isi nama karakter terlebih dahulu.');
       return;
     }
-    const anchor =
-      draft.prompt_anchor_en.trim() || buildPromptAnchorEn(draft);
+    const anchor = draft.prompt_anchor_en.trim() || buildPromptAnchorEn(draft);
     const saved: CharacterProfile = {
       id: selectedId || draft.id || generateCharacterId(),
       name: cleanName,
@@ -182,13 +371,16 @@ export function CharacterLibraryModal({
     setSelectedId(saved.id);
     setDraft(draftFromProfile(saved));
     setError(null);
-    setNotice('KTP Visual karakter tersimpan di perangkat.');
-    window.setTimeout(() => setNotice(null), 2200);
+    setNotice('KTP Visual karakter & foto referensi tersimpan lokal di perangkat.');
+    window.setTimeout(() => setNotice(null), 2600);
   };
 
   const handleDelete = (id: string) => {
     const next = profiles.filter((p) => p.id !== id);
     onSaveProfiles(next);
+    deleteAllCharacterRefPhotos(id).then(() => {
+      onRefPhotosChanged?.(id);
+    });
     if (activeCharacterId === id) {
       onSelectActiveCharacter?.(null);
     }
@@ -266,7 +458,7 @@ export function CharacterLibraryModal({
                 KTP Visual Karakter
               </h2>
               <p className="text-[11px] text-[#94A3B8] truncate">
-                Simpan lokal di browser · otomatis disuntikkan ke tab Prompt AI B-Roll
+                Foto disimpan lokal di perangkat (tidak masuk Output JSON / Cloud Sync)
               </p>
             </div>
           </div>
@@ -306,7 +498,7 @@ export function CharacterLibraryModal({
         {/* Body */}
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           {/* Left: Character List */}
-          <div className="sm:w-60 shrink-0 border-b sm:border-b-0 sm:border-r border-[#1F2735] bg-[#0D1219] flex flex-col max-h-44 sm:max-h-none">
+          <div className="sm:w-60 shrink-0 border-b sm:border-b-0 sm:border-r border-[#1F2735] bg-[#0D1219] flex flex-col max-h-40 sm:max-h-none">
             <div className="p-2.5 border-b border-[#1F2735]">
               <button
                 type="button"
@@ -320,7 +512,7 @@ export function CharacterLibraryModal({
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
               {profiles.length === 0 ? (
                 <p className="px-2 py-4 text-[11px] text-[#64748B] text-center leading-relaxed">
-                  Belum ada karakter. Buat profil host agar prompt Flow & Gemini tetap konsisten.
+                  Belum ada karakter. Unggah 1–3 foto sudut wajah atau isi manual agar prompt tetap konsisten.
                 </p>
               ) : (
                 profiles.map((p) => {
@@ -427,6 +619,105 @@ export function CharacterLibraryModal({
               </div>
             ) : (
               <div className="space-y-3">
+                {/* Multi-Angle Photo DNA Uploader */}
+                <div className="rounded-lg border border-[#1F2735] bg-[#0F1520] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <Camera className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                        <span className="text-xs font-semibold text-white">
+                          Foto Referensi Multi-Sudut (DNA Karakter)
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[#94A3B8] mt-0.5">
+                        Unggah 1–3 sudut untuk mengisi otomatis KTP Visual & dipakai lampiran di Google Flow/Gemini.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeDna}
+                      disabled={isAnalyzingDna || uploadedAngleCount === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0284C7] hover:bg-[#0EA5E9] disabled:opacity-45 text-[11px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {isAnalyzingDna ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ScanFace className="w-3.5 h-3.5" />
+                      )}
+                      {isAnalyzingDna
+                        ? 'Menganalisis DNA...'
+                        : `Analisis DNA (${uploadedAngleCount}/3)`}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {CHARACTER_REF_ANGLES.map((ang) => {
+                      const previewUrl = refUrls[ang.id];
+                      return (
+                        <div
+                          key={ang.id}
+                          className="rounded-md border border-[#242E3F] bg-[#0B0E14] p-1.5 flex flex-col gap-1.5"
+                        >
+                          <label className="relative aspect-[3/4] rounded overflow-hidden bg-[#11161F] border border-dashed border-[#334155] hover:border-[#38BDF8] flex flex-col items-center justify-center text-center cursor-pointer transition-colors">
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="sr-only"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] || null;
+                                e.target.value = '';
+                                handleUploadRefPhoto(ang.id, file);
+                              }}
+                            />
+                            {previewUrl ? (
+                              <img
+                                src={previewUrl}
+                                alt={ang.label}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="px-1.5 space-y-1">
+                                <Upload className="w-3.5 h-3.5 text-[#64748B] mx-auto" />
+                                <span className="block text-[10px] font-medium text-[#CBD5E1] leading-tight">
+                                  {ang.label}
+                                </span>
+                                <span className="hidden sm:block text-[9px] text-[#64748B] leading-tight">
+                                  {ang.hint}
+                                </span>
+                              </div>
+                            )}
+                          </label>
+                          <div className="flex items-center justify-between gap-1 px-0.5">
+                            <span className="text-[10px] text-[#94A3B8] truncate">
+                              {ang.label}
+                            </span>
+                            {previewUrl && (
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadRefPhoto(ang.id)}
+                                  title={`Unduh foto ${ang.label}`}
+                                  className="p-0.5 text-[#94A3B8] hover:text-white cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveRefPhoto(ang.id)}
+                                  title={`Hapus foto ${ang.label}`}
+                                  className="p-0.5 text-[#94A3B8] hover:text-[#F87171] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] text-[#94A3B8] mb-1">
@@ -525,7 +816,7 @@ export function CharacterLibraryModal({
                     rows={3}
                     value={draft.prompt_anchor_en}
                     onChange={(e) => updateDraftField('prompt_anchor_en', e.target.value)}
-                    placeholder="Terisi otomatis dari ciri fisik, rambut, outfit, dan tone visual..."
+                    placeholder="Terisi otomatis dari foto DNA atau kolom ciri fisik di atas..."
                     className="w-full rounded border border-[#242E3F] bg-[#11161F] px-2.5 py-2 text-xs text-[#E2E8F0] focus:outline-none focus:border-[#EA580C]"
                   />
                 </div>

@@ -190,3 +190,57 @@ export function parseImportedCharacterJson(rawText: string): CharacterProfile[] 
   }
   return valid;
 }
+
+export const CHARACTER_REF_ANGLES: Array<{
+  id: 'front' | 'left' | 'right';
+  label: string;
+  hint: string;
+}> = [
+  { id: 'front', label: 'Tampak Depan', hint: 'Wajah lurus, cahaya merata' },
+  { id: 'left', label: 'Samping Kiri', hint: 'Profil 45°–90° kiri' },
+  { id: 'right', label: 'Samping Kanan', hint: 'Profil 45°–90° kanan' },
+];
+
+/**
+ * Downscales a photo to <= 1024px JPEG inside the browser so Vision analysis
+ * is fast, accurate, and stays well inside API payload limits.
+ */
+export async function resizeImageForVisionBase64(
+  file: File,
+  maxSide = 1024,
+  quality = 0.84
+): Promise<{ mimeType: string; dataBase64: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+      el.src = objectUrl;
+    });
+
+    const w = img.naturalWidth || img.width || 1;
+    const h = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const targetW = Math.max(1, Math.round(w * scale));
+    const targetH = Math.max(1, Math.round(h * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Kanvas browser tidak tersedia.');
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) throw new Error('Gagal mengompresi foto.');
+    return {
+      mimeType: 'image/jpeg',
+      dataBase64: dataUrl.slice(commaIdx + 1),
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+

@@ -805,3 +805,51 @@ export async function pruneOrphanNarratorClipsFromDb(
   });
 }
 
+export type CharacterRefAngle = 'front' | 'left' | 'right';
+
+export const CHARACTER_REF_PREFIX = 'character:';
+
+export function characterRefPhotoKey(characterId: string, angle: CharacterRefAngle): string {
+  return `${CHARACTER_REF_PREFIX}${characterId}:${angle}`;
+}
+
+export async function saveCharacterRefPhoto(
+  characterId: string,
+  angle: CharacterRefAngle,
+  file: File
+): Promise<boolean> {
+  if (!characterId) return false;
+  return saveMediaFile(characterRefPhotoKey(characterId, angle), file);
+}
+
+export async function loadCharacterRefPhotos(
+  characterId: string
+): Promise<Partial<Record<CharacterRefAngle, File>>> {
+  if (!characterId) return {};
+  const angles: CharacterRefAngle[] = ['front', 'left', 'right'];
+  const entries = await Promise.all(
+    angles.map(async (angle) => [angle, await loadMediaFile(characterRefPhotoKey(characterId, angle))] as const)
+  );
+  const out: Partial<Record<CharacterRefAngle, File>> = {};
+  for (const [angle, file] of entries) {
+    if (file) out[angle] = file;
+  }
+  return out;
+}
+
+export async function deleteCharacterRefPhoto(
+  characterId: string,
+  angle: CharacterRefAngle
+): Promise<void> {
+  if (!characterId) return;
+  await deleteMediaFile(characterRefPhotoKey(characterId, angle));
+}
+
+export async function deleteAllCharacterRefPhotos(characterId: string): Promise<void> {
+  if (!characterId) return;
+  await Promise.all([
+    deleteMediaFile(characterRefPhotoKey(characterId, 'front')),
+    deleteMediaFile(characterRefPhotoKey(characterId, 'left')),
+    deleteMediaFile(characterRefPhotoKey(characterId, 'right')),
+  ]);
+}
