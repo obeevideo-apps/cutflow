@@ -32,6 +32,7 @@ export interface StoredProjectSnapshot {
   audioMix?: AudioMixConfig;
   trackVisibility?: Partial<TrackVisibilityMap>;
   sourceVideoName?: string;
+  sharedVideoKey?: string;
   savedAt?: string;
 }
 
@@ -50,6 +51,7 @@ export interface LocalProjectMeta {
   createdAt: string;
   updatedAt: string;
   trashedAt?: string | null;
+  sharedVideoKey?: string;
   cloudRef?: ActiveCloudRef | null;
 }
 
@@ -166,6 +168,9 @@ function buildMetaFromSnapshot(
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso,
     trashedAt: existing?.trashedAt ?? null,
+    ...(snapshot.sharedVideoKey ?? existing?.sharedVideoKey
+      ? { sharedVideoKey: snapshot.sharedVideoKey ?? existing?.sharedVideoKey }
+      : {}),
     cloudRef: existing?.cloudRef ?? null,
   };
 }
@@ -313,8 +318,11 @@ export function saveProjectSnapshot(
   metaOverrides?: Partial<Pick<LocalProjectMeta, 'title' | 'cloudRef' | 'sourceVideoName' | 'mediaSizeBytes'>>
 ): LocalProjectMeta | null {
   const nowIso = new Date().toISOString();
+  const prevSnap = !snapshot.sharedVideoKey ? readProjectData(projectId) : null;
+  const resolvedSharedVideoKey = snapshot.sharedVideoKey ?? prevSnap?.sharedVideoKey;
   const fullSnapshot: StoredProjectSnapshot = {
     ...snapshot,
+    ...(resolvedSharedVideoKey ? { sharedVideoKey: resolvedSharedVideoKey } : {}),
     savedAt: nowIso,
   };
   writeProjectData(projectId, fullSnapshot);
@@ -376,6 +384,7 @@ export function createLibraryProject(
     audioMix: initialSnapshot?.audioMix,
     trackVisibility: initialSnapshot?.trackVisibility,
     sourceVideoName: initialSnapshot?.sourceVideoName ?? '',
+    ...(initialSnapshot?.sharedVideoKey ? { sharedVideoKey: initialSnapshot.sharedVideoKey } : {}),
     savedAt: nowIso,
   };
 

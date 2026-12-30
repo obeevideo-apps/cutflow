@@ -648,6 +648,9 @@ export function PreviewMonitor({
     const rect = computeOverlayRectPct(aspectModeRef.current, brollSeg?.b_roll.overlay);
 
     if (mainVideo) {
+      const rawCropX = mainActiveClip?.crop_x ?? tailHoldClip?.crop_x ?? 50;
+      const safeCropX = Number.isFinite(rawCropX) ? Math.min(100, Math.max(0, rawCropX)) : 50;
+      mainVideo.style.objectPosition = `${safeCropX}% 50%`;
       if (!footageVisibleNow) {
         mainVideo.style.opacity = '0';
       } else {

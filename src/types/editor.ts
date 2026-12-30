@@ -227,6 +227,8 @@ export interface VideoClip {
   media_name?: string;
   /** Mode tampilan saat ditumpuk (default fullscreen, atau overlay PIP) */
   overlay?: BRollOverlayConfig;
+  /** Posisi crop horizontal 0–100% (0=kiri, 50=tengah, 100=kanan) untuk framing 16:9 → 9:16 */
+  crop_x?: number;
 }
 
 export type BRollDisplayMode = 'fullscreen' | 'overlay';

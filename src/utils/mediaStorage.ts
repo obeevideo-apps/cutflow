@@ -853,3 +853,15 @@ export async function deleteAllCharacterRefPhotos(characterId: string): Promise<
     deleteMediaFile(characterRefPhotoKey(characterId, 'right')),
   ]);
 }
+
+export const CLIPPER_SOURCE_PREFIX = 'clipper_source:';
+
+export function clipperSourceKey(sourceId: string): string {
+  return `${CLIPPER_SOURCE_PREFIX}${sourceId}`;
+}
+
+export async function saveClipperSourceVideo(sourceId: string, file: File): Promise<boolean> {
+  if (!sourceId) return false;
+  return saveMediaFile(clipperSourceKey(sourceId), file);
+}
+

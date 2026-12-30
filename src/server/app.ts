@@ -1,6 +1,7 @@
 import express, { type Express } from 'express';
 import {
   analyzeCharacterDnaFromPhotos,
+  detectViralClipsFromTranscript,
   extractCaptionsFromMedia,
   forwardGeminiResumableBuffer,
   forwardGeminiResumableChunk,
@@ -164,6 +165,18 @@ export function createApiApp(runtimeLabel: 'express-dev' | 'vercel-serverless' =
     } catch (err: unknown) {
       const mapped = mapAnalysisError(err);
       console.error('Error in /api/extract-captions:', err);
+      res.status(mapped.status).json({ error: mapped.error });
+    }
+  });
+
+  app.post('/api/detect-viral-clips', async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await detectViralClipsFromTranscript(body);
+      res.json(result);
+    } catch (err: unknown) {
+      const mapped = mapAnalysisError(err);
+      console.error('Error in /api/detect-viral-clips:', err);
       res.status(mapped.status).json({ error: mapped.error });
     }
   });

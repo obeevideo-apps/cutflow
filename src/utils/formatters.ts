@@ -815,6 +815,9 @@ export function parseImportedEditingPlan(rawText: string): EditingPlan {
             ...(typeof c.media_id === 'string' && c.media_id ? { media_id: c.media_id } : {}),
             ...(typeof c.media_name === 'string' && c.media_name ? { media_name: c.media_name } : {}),
             ...(c.overlay && typeof c.overlay === 'object' ? { overlay: c.overlay } : {}),
+            ...(typeof c.crop_x === 'number' && Number.isFinite(c.crop_x)
+              ? { crop_x: Math.min(100, Math.max(0, c.crop_x)) }
+              : {}),
           };
         })
     : undefined;

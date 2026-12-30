@@ -131,7 +131,8 @@ function drawCover(
   source: HTMLVideoElement | HTMLImageElement,
   canvasW: number,
   canvasH: number,
-  rotationDeg: VideoRotation = 0
+  rotationDeg: VideoRotation = 0,
+  cropX = 50
 ) {
   const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
   const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
@@ -156,7 +157,9 @@ function drawCover(
   }
 
   if (rotationDeg === 0) {
-    ctx.drawImage(source, (canvasW - drawW) / 2, (canvasH - drawH) / 2, drawW, drawH);
+    const safeCropX = Number.isFinite(cropX) ? Math.min(100, Math.max(0, cropX)) : 50;
+    const offsetX = ((canvasW - drawW) * safeCropX) / 100;
+    ctx.drawImage(source, offsetX, (canvasH - drawH) / 2, drawW, drawH);
     return;
   }
 
@@ -1262,7 +1265,9 @@ export async function renderEditedVideo(options: RenderOptions): Promise<RenderR
               }
               const activeRotation: VideoRotation =
                 baseVisual === mainVideo ? videoRotation ?? plan.video_rotation ?? 0 : 0;
-              drawCover(ctx, baseVisual, width, height, activeRotation);
+              const activeCropX =
+                baseVisual === mainVideo ? activeClip?.crop_x ?? tailHoldClip?.crop_x ?? 50 : 50;
+              drawCover(ctx, baseVisual, width, height, activeRotation, activeCropX);
               ctx.filter = 'none';
             }
 

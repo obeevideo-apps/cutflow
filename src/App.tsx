@@ -54,6 +54,7 @@ import { ProjectsGallery, type CloudGalleryItem } from './components/ProjectsGal
 import { MarketeamImportBanner } from './components/MarketeamImportBanner';
 import { MarketeamQcModal } from './components/MarketeamQcModal';
 import { CharacterLibraryModal } from './components/CharacterLibraryModal';
+import { AiClipperWorkspace } from './components/AiClipperWorkspace';
 import {
   findMatchingCharacterForPlan,
   loadCharacterProfiles,
@@ -315,6 +316,7 @@ export default function App() {
     loadCharacterProfiles()
   );
   const [characterModalOpen, setCharacterModalOpen] = useState(false);
+  const [aiClipperOpen, setAiClipperOpen] = useState(false);
   const [characterRefPhotoVersion, setCharacterRefPhotoVersion] = useState(0);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
@@ -918,12 +920,19 @@ export default function App() {
 
   const loadProjectMediaIntoState = useCallback(async (projectId: string) => {
     await waitForLegacyMigration();
-    const [restoredVideo, restoredBgm, restoredBrolls, restoredNarrator] = await Promise.all([
+    const [restoredVideoRaw, restoredBgm, restoredBrolls, restoredNarrator] = await Promise.all([
       loadMediaFile(projectMainVideoKey(projectId)),
       loadMediaFile(projectBgmKey(projectId)),
       loadProjectBrollFiles(projectId),
       loadProjectNarratorClipsFromDb(projectId),
     ]);
+    let restoredVideo = restoredVideoRaw;
+    if (!restoredVideo) {
+      const snap = loadProjectSnapshot(projectId);
+      if (snap.sharedVideoKey) {
+        restoredVideo = await loadMediaFile(snap.sharedVideoKey);
+      }
+    }
     if (activeProjectIdRef.current !== projectId) return;
 
     setVideoFile(restoredVideo ?? null);
@@ -4586,7 +4595,7 @@ export default function App() {
       applySnapshotToState(snap, targetMeta.cloudRef ?? null);
       setActiveTab(snap.plan ? 'timeline' : 'studio');
       void loadProjectMediaIntoState(targetProjectId);
-      if (targetMeta.sourceVideoName && targetMeta.mediaSizeBytes === 0) {
+      if (targetMeta.sourceVideoName && targetMeta.mediaSizeBytes === 0 && !targetMeta.sharedVideoKey) {
         setCloudBanner({
           tone: 'info',
           text: `Proyek "${targetMeta.title}" dibuka. Hubungkan file footage lokal "${targetMeta.sourceVideoName}" untuk pratinjau/render.`,
@@ -5521,6 +5530,7 @@ export default function App() {
           onEmptyTrash={handleEmptyTrash}
           onOpenCloudProject={handleOpenCloudFromGallery}
           onOpenCharacters={() => setCharacterModalOpen(true)}
+          onOpenAiClipper={() => setAiClipperOpen(true)}
           characterCount={characterProfiles.length}
           busyProjectId={galleryBusyId}
         />
@@ -6039,6 +6049,22 @@ export default function App() {
               }
             : undefined
         }
+      />
+
+      <AiClipperWorkspace
+        open={aiClipperOpen}
+        onClose={() => setAiClipperOpen(false)}
+        onClipsCreated={(projects, openProjectId) => {
+          setLibraryProjects(projects);
+          if (openProjectId) {
+            handleOpenLocalProject(openProjectId);
+          } else {
+            setCloudBanner({
+              tone: 'success',
+              text: 'Draf klip vertikal 9:16 berhasil ditambahkan ke daftar Projects.',
+            });
+          }
+        }}
       />
 
       {/* Cloud & Team Workspace Modal */}

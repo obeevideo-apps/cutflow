@@ -1642,3 +1642,219 @@ export async function analyzeCharacterDnaFromPhotos(body: Record<string, unknown
     notes_id: String(parsed.notes_id || '').trim(),
   };
 }
+
+const VIRAL_CLIPS_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    clips: {
+      type: Type.ARRAY,
+      description: 'Daftar kandidat klip pendek vertikal terbaik dari transkrip ber-timestamp.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          title: {
+            type: Type.STRING,
+            description: 'Judul singkat yang memancing rasa ingin tahu (4–8 kata Bahasa Indonesia).',
+          },
+          hook_text: {
+            type: Type.STRING,
+            description: 'Kalimat pembuka paling kuat dari awal klip tersebut.',
+          },
+          start_sec: {
+            type: Type.NUMBER,
+            description: 'Timestamp mulai klip (detik), tepat di awal kalimat utuh.',
+          },
+          end_sec: {
+            type: Type.NUMBER,
+            description: 'Timestamp selesai klip (detik), tepat di akhir kalimat utuh.',
+          },
+          viral_score: {
+            type: Type.NUMBER,
+            description: 'Skor potensi viral 0 sampai 100 berdasarkan kekuatan hook, emosi, keutuhan cerita, dan nilai insight.',
+          },
+          reason_id: {
+            type: Type.STRING,
+            description: 'Alasan singkat Bahasa Indonesia (1 kalimat) mengapa potongan ini berpotensi tinggi.',
+          },
+          suggested_style: {
+            type: Type.STRING,
+            description:
+              'Pilih salah satu ID gaya CutFlow: podcast_clip, viral_retention, hormozi_kinetic, raymond_explainer, storytelling_warm, clean_minimal.',
+          },
+          excerpt_summary: {
+            type: Type.STRING,
+            description: 'Ringkasan isi klip dalam 1–2 kalimat Bahasa Indonesia.',
+          },
+        },
+        required: [
+          'title',
+          'hook_text',
+          'start_sec',
+          'end_sec',
+          'viral_score',
+          'reason_id',
+          'suggested_style',
+          'excerpt_summary',
+        ],
+      },
+    },
+  },
+  required: ['clips'],
+};
+
+const ALLOWED_CLIPPER_STYLES = new Set([
+  'podcast_clip',
+  'viral_retention',
+  'hormozi_kinetic',
+  'raymond_explainer',
+  'storytelling_warm',
+  'clean_minimal',
+]);
+
+export interface DetectedViralClip {
+  id: string;
+  title: string;
+  hook_text: string;
+  start_sec: number;
+  end_sec: number;
+  viral_score: number;
+  reason_id: string;
+  suggested_style: string;
+  excerpt_summary: string;
+}
+
+export async function detectViralClipsFromTranscript(
+  body: Record<string, unknown>
+): Promise<{ clips: DetectedViralClip[] }> {
+  const cuesText = String(body.cues_text || '').trim();
+  if (!cuesText || cuesText.length < 15) {
+    const err = new Error('Transkrip ber-timestamp masih kosong atau terlalu pendek untuk dianalisis.');
+    (err as unknown as { status: number }).status = 400;
+    throw err;
+  }
+
+  const ai = getGeminiClient();
+  const targetCount = Math.min(10, Math.max(3, Math.round(Number(body.target_count || 5))));
+  const minSec = Math.min(60, Math.max(15, Math.round(Number(body.min_sec || 30))));
+  const maxSec = Math.min(90, Math.max(minSec + 10, Math.round(Number(body.max_sec || 60))));
+  const totalDurationSec = Number(body.total_duration_sec || 0);
+  const nicheHint = String(body.niche_hint || '').trim().slice(0, 140);
+
+  // Cap overly huge podcasts at ~120k chars to stay safe on token limits
+  const safeTranscript = cuesText.slice(0, 120_000);
+
+  const prompt = [
+    `Analisis transkrip ber-timestamp berikut dan temukan hingga ${targetCount} momen klip pendek vertikal (Reels/TikTok/Shorts) TERBAIK.`,
+    `Target durasi tiap klip: ${minSec}–${maxSec} detik (kecuali total durasi video lebih pendek, sesuaikan dengan bijak).`,
+    totalDurationSec > 0 ? `Total durasi video sumber: ${totalDurationSec.toFixed(1)} detik.` : '',
+    nicheHint ? `Fokus niche / audiens: ${nicheHint}` : '',
+    '',
+    'ATURAN KETAT:',
+    '1. Gunakan angka timestamp detik persis sesuai teks transkrip (misal dari "(12.5s–16.0s)").',
+    '2. WAJIB mulai dan selesai pada batas kalimat UTUH — jangan pernah memotong di tengah kalimat atau kata sambung.',
+    '3. Prioritaskan momen yang punya: Hook kuat 3 detik pertama, insight/angka konkret, emosi/kontroversi ringan, dan penutup yang memuaskan.',
+    '4. Usahakan kandidat klip tidak saling tumpang tindih terlalu jauh.',
+    '5. Beri viral_score jujur (0–100) dan urutkan dari skor tertinggi ke terendah.',
+    '6. Semua teks title, reason_id, dan excerpt_summary ditulis dalam Bahasa Indonesia yang natural dan tajam.',
+    '',
+    'TRANSKRIP BER-TIMESTAMP:',
+    safeTranscript,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const now = Date.now();
+  const candidates: Array<{ model: string; maxTries: number }> = [
+    { model: 'gemini-4-hydrogen', maxTries: 2 },
+    { model: 'gemini-3.1-flash-lite', maxTries: 2 },
+  ];
+
+  let responseText = '';
+  let lastError: unknown;
+
+  for (const { model, maxTries } of candidates) {
+    const blockedUntil = dailyQuotaExhaustedUntil.get(model) || 0;
+    if (blockedUntil > now) continue;
+
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+      }
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            systemInstruction:
+              'Kamu adalah Senior Short-Form Producer & Viral Moment Strategist (setara OpusClip/Vizard). Kembalikan hanya JSON valid sesuai skema tanpa markdown.',
+            responseMimeType: 'application/json',
+            responseSchema: VIRAL_CLIPS_SCHEMA,
+          },
+        });
+        responseText = (response.text ?? '').trim();
+        if (responseText) break;
+      } catch (err) {
+        lastError = err;
+        const info = extractReadableError(err);
+        console.warn(
+          `[detect-viral-clips] ${model} try ${attempt + 1}/${maxTries} failed (${info.status}): ${info.message}`
+        );
+        if (info.isDailyQuotaExhausted) {
+          dailyQuotaExhaustedUntil.set(model, Date.now() + 10 * 60 * 1000);
+          break;
+        }
+        if (info.status !== 429 && info.status < 500) break;
+      }
+    }
+    if (responseText) break;
+  }
+
+  if (!responseText) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Gagal mendeteksi momen viral dari transkrip.');
+  }
+
+  const parsed = JSON.parse(
+    responseText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim()
+  ) as Record<string, unknown>;
+
+  const rawClips = Array.isArray(parsed.clips) ? parsed.clips : [];
+  const clips: DetectedViralClip[] = rawClips
+    .slice(0, 10)
+    .map((item, idx) => {
+      const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      const rawStart = Number(obj.start_sec ?? 0);
+      const safeStart = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+      const rawEnd = Number(obj.end_sec ?? safeStart + minSec);
+      let safeEnd = Number.isFinite(rawEnd) ? Math.max(safeStart + 5, rawEnd) : safeStart + minSec;
+      if (totalDurationSec > 0) {
+        safeEnd = Math.min(totalDurationSec, safeEnd);
+      }
+      const rawScore = Number(obj.viral_score ?? 70);
+      const safeScore = Number.isFinite(rawScore) ? Math.min(100, Math.max(0, Math.round(rawScore))) : 70;
+      const rawStyle = String(obj.suggested_style || 'podcast_clip').trim();
+      const suggestedStyle = ALLOWED_CLIPPER_STYLES.has(rawStyle) ? rawStyle : 'podcast_clip';
+
+      return {
+        id: `clip_${Date.now().toString(36)}_${idx + 1}`,
+        title: String(obj.title || `Klip Viral #${idx + 1}`).trim().slice(0, 80),
+        hook_text: String(obj.hook_text || '').trim().slice(0, 220),
+        start_sec: Number(safeStart.toFixed(2)),
+        end_sec: Number(safeEnd.toFixed(2)),
+        viral_score: safeScore,
+        reason_id: String(obj.reason_id || '').trim().slice(0, 240),
+        suggested_style: suggestedStyle,
+        excerpt_summary: String(obj.excerpt_summary || '').trim().slice(0, 320),
+      };
+    })
+    .filter((c) => c.end_sec > c.start_sec + 3);
+
+  clips.sort((a, b) => b.viral_score - a.viral_score);
+  return { clips };
+}
+

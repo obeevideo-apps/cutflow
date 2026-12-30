@@ -20,6 +20,7 @@ import {
   Loader2,
   HardDrive,
   UserRound,
+  Scissors,
 } from 'lucide-react';
 import {
   formatProjectDuration,
@@ -53,6 +54,7 @@ interface ProjectsGalleryProps {
   onOpenCloudProject: (item: CloudGalleryItem) => void;
   onDuplicateCloudToLocal?: (item: CloudGalleryItem) => void;
   onOpenCharacters?: () => void;
+  onOpenAiClipper?: () => void;
   characterCount?: number;
   busyProjectId?: string | null;
 }
@@ -83,6 +85,7 @@ export function ProjectsGallery({
   onEmptyTrash,
   onOpenCloudProject,
   onOpenCharacters,
+  onOpenAiClipper,
   characterCount = 0,
   busyProjectId,
 }: ProjectsGalleryProps) {
@@ -277,6 +280,18 @@ export function ProjectsGallery({
                       {characterCount > 0 && (
                         <span className="text-[#F97316] font-semibold">({characterCount})</span>
                       )}
+                    </button>
+                  )}
+
+                  {onOpenAiClipper && (
+                    <button
+                      type="button"
+                      onClick={onOpenAiClipper}
+                      title="Potong video panjang 16:9 menjadi draf klip vertikal 9:16 otomatis"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#EA580C]/40 bg-[#EA580C]/10 hover:bg-[#EA580C]/20 hover:border-[#F97316]/60 text-xs font-medium text-[#FDBA74] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Scissors className="w-3.5 h-3.5 text-[#F97316]" />
+                      <span>AI Clipper</span>
                     </button>
                   )}
 
