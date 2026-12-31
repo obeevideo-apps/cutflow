@@ -1,5 +1,8 @@
 node_modules
 dist
+dev-dist
+.aistudio
+public/assets/aistudio
 .env
 .env.local
 .env.*.local
